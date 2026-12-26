@@ -21,7 +21,7 @@ except Exception:
 TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 ASCII_CHARS = " .:-=+*#%@"
-FONT_SIZE = 10
+FONT_SIZE = 6
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -30,7 +30,7 @@ DEFAULT_BRIGHTNESS = 0.0
 DEFAULT_CONTRAST = 1.08
 DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
-DEFAULT_INTENSITY = 0.30
+DEFAULT_PLAYBACK_SPEED = 1.0
 DEFAULT_ASCII_MODE = True
 
 # Zoom limits
@@ -159,8 +159,10 @@ class VideoPrefetcher:
 
     def __init__(self, cap, first_frame=None):
         self.cap = cap
-        self.q = queue.Queue(maxsize=16)
+        self.q = queue.Queue(maxsize=10)
         self.stop_event = threading.Event()
+        self.speed_lock = threading.Lock()
+        self.playback_speed = DEFAULT_PLAYBACK_SPEED
         self.src_fps = cap.get(cv2.CAP_PROP_FPS)
         if self.src_fps <= 0:
             self.src_fps = 30.0
@@ -168,6 +170,18 @@ class VideoPrefetcher:
         self.first_frame = enhance_video_frame(_optimize_video_frame(first_frame)) if first_frame is not None else None
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+
+    def set_speed(self, speed):
+        clamped = max(0.5, min(3.0, float(speed)))
+        with self.speed_lock:
+            changed = abs(clamped - self.playback_speed) > 0.01
+            self.playback_speed = clamped
+        if changed:
+            while not self.q.empty():
+                try:
+                    self.q.get_nowait()
+                except queue.Empty:
+                    break
 
     def _read_enhanced(self):
         ok, fr = self.cap.read()
@@ -193,13 +207,16 @@ class VideoPrefetcher:
         if next_fr is None:
             next_fr, next_idx = prev_fr, prev_idx
 
-        step = min(1.0, max(0.05, self.src_fps / float(TARGET_VIDEO_FPS)))
         alpha = 0.0
 
         while not self.stop_event.is_set():
             if self.q.full():
                 self.stop_event.wait(0.001)
                 continue
+
+            with self.speed_lock:
+                cur_speed = self.playback_speed
+            step = max(0.02, (self.src_fps / float(TARGET_VIDEO_FPS)) * cur_speed)
 
             if alpha <= 0.02:
                 out = prev_fr
@@ -393,7 +410,7 @@ class ProcessingSettings:
         self.contrast = DEFAULT_CONTRAST
         self.sharpness = DEFAULT_SHARPNESS
         self.clarity = DEFAULT_CLARITY
-        self.intensity = DEFAULT_INTENSITY
+        self.playback_speed = DEFAULT_PLAYBACK_SPEED
         self.rotation_steps = 0
 
     def reset_tools(self):
@@ -418,7 +435,7 @@ class ProcessingSettings:
             abs(self.contrast - DEFAULT_CONTRAST) > 0.01,
             abs(self.sharpness - DEFAULT_SHARPNESS) > 0.01,
             abs(self.clarity - DEFAULT_CLARITY) > 0.01,
-            abs(self.intensity - DEFAULT_INTENSITY) > 0.01,
+            abs(self.playback_speed - DEFAULT_PLAYBACK_SPEED) > 0.01,
             (self.rotation_steps % 4) != 0,
         ])
 
@@ -452,7 +469,7 @@ def apply_image_processing(frame_bgr, settings):
         and settings.sharpness <= 0.01
         and not settings.grayscale
     )
-    if no_filter or settings.intensity <= 0.005:
+    if no_filter:
         return base
 
     out = base.astype(np.float32)
@@ -468,10 +485,10 @@ def apply_image_processing(frame_bgr, settings):
     if settings.clarity > 0.01:
         lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
-        clip = 0.6 + settings.clarity * 2.2
+        clip = 0.8 + settings.clarity * 2.4
         clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(8, 8))
         l_enhanced = clahe.apply(l_ch)
-        l_blend = cv2.addWeighted(l_ch, max(0.0, 1.0 - settings.clarity * 0.5), l_enhanced, min(1.0, settings.clarity * 0.5), 0)
+        l_blend = cv2.addWeighted(l_ch, max(0.0, 1.0 - settings.clarity * 0.55), l_enhanced, min(1.0, settings.clarity * 0.55), 0)
         work = cv2.cvtColor(cv2.merge([l_blend, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
     # 3. Sharpness (Unsharp Mask)
@@ -483,10 +500,6 @@ def apply_image_processing(frame_bgr, settings):
     if settings.grayscale:
         gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
         work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-
-    # 5. Master Processing Intensity Blend
-    if settings.intensity < 0.995:
-        work = cv2.addWeighted(base, 1.0 - settings.intensity, work, settings.intensity, 0)
 
     return work
 
@@ -859,23 +872,34 @@ def draw_toggle_row(screen, ui, rect, label, checked, hovered=False):
 
 def draw_slider(
     screen, ui, area_rect, label, value, vmin, vmax, fmt,
-    active=False, visual_t=None, is_modified=False, mini_hover=False
+    active=False, visual_t=None, is_modified=False, mini_hover=False, disabled=False
 ):
-    lbl = ui.text(label, "body", COL_TEXT_MUTED)
-    val_txt = ui.text(fmt(value), "mono", COL_ACCENT_HOVER if active else COL_TEXT)
+    lbl = ui.text(label, "body", COL_TEXT_DIM if disabled else COL_TEXT_MUTED)
+    val_col = COL_TEXT_DIM if disabled else (COL_ACCENT_HOVER if active else COL_TEXT)
+    val_txt = ui.text(fmt(value), "mono", val_col)
     screen.blit(lbl, (area_rect.x, area_rect.y))
     screen.blit(val_txt, (area_rect.right - val_txt.get_width(), area_rect.y))
 
     btn_sz = 24
     track_w = max(60, area_rect.w - btn_sz - 10)
     track = pygame.Rect(area_rect.x, area_rect.y + 25, track_w, 6)
-    pygame.draw.rect(screen, COL_TRACK, track, border_radius=3)
+    pygame.draw.rect(screen, (32, 37, 50) if disabled else COL_TRACK, track, border_radius=3)
 
     target_t = max(0.0, min(1.0, (value - vmin) / max(1e-6, vmax - vmin)))
     t = target_t if visual_t is None else max(0.0, min(1.0, visual_t))
     fw = int(round(track.w * t))
     if fw > 0:
-        pygame.draw.rect(screen, COL_ACCENT_HOVER if active else COL_ACCENT, (track.x, track.y, fw, track.h), border_radius=3)
+        bar_col = COL_BORDER_LIGHT if disabled else (COL_ACCENT_HOVER if active else COL_ACCENT)
+        pygame.draw.rect(screen, bar_col, (track.x, track.y, fw, track.h), border_radius=3)
+
+    if disabled:
+        pygame.draw.circle(screen, COL_TEXT_DIM, (track.x + fw, track.centery), 6)
+        mini_rect = pygame.Rect(area_rect.right - btn_sz, track.centery - btn_sz // 2, btn_sz, btn_sz)
+        screen.blit(ui.mini_reset_buttons[(False, False)], mini_rect.topleft)
+        dim_ov = pygame.Surface((btn_sz, btn_sz), pygame.SRCALPHA)
+        dim_ov.fill((15, 17, 23, 120))
+        screen.blit(dim_ov, mini_rect.topleft)
+        return track, pygame.Rect(0, 0, 0, 0), pygame.Rect(0, 0, 0, 0)
 
     knob_surf, knob_half = ui.knob_active if active else ui.knob_idle
     screen.blit(knob_surf, (track.x + fw - knob_half, track.centery - knob_half))
@@ -1060,7 +1084,7 @@ def run_viewer(color_mode=True):
     credit_surf = credit_font.render("Designed By Jeetu 2.0", True, (176, 188, 214))
     _def_settings = ProcessingSettings()
     SLIDER_SPEC = {
-        "intensity": ("intensity", 0.0, 1.0, False),
+        "speed": ("playback_speed", 0.5, 3.0, False),
         "brightness": ("brightness", -100.0, 100.0, False),
         "contrast": ("contrast", 0.2, 2.5, False),
         "sharpness": ("sharpness", 0.0, 2.0, False),
@@ -1197,7 +1221,8 @@ def run_viewer(color_mode=True):
                     raise ValueError("Failed to read video for export.")
                 p0 = apply_image_processing(fr0, snap)
                 oh, ow = p0.shape[:2]
-                writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), vfps, (ow, oh))
+                out_fps = max(1.0, vfps * max(0.5, snap.playback_speed))
+                writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), out_fps, (ow, oh))
                 writer.write(p0)
                 idx = 1
                 while True:
@@ -1262,12 +1287,23 @@ def run_viewer(color_mode=True):
         )
 
     def apply_slider_value(key, mx, use_proxy=True):
-        nonlocal ascii_dirty
+        nonlocal ascii_dirty, status_msg
         track, _, _ = slider_hit_rects[key]
+        if track.w <= 0:
+            return
         t = max(0.0, min(1.0, (mx - track.x) / max(1, track.w)))
         slider_visual[key] = t
-        if key == "intensity":
-            settings.intensity = t
+        if key == "speed":
+            if is_image:
+                return
+            snapped = max(0.5, min(3.0, round((0.5 + t * 2.5) * 2.0) / 2.0))
+            settings.playback_speed = snapped
+            slider_visual[key] = (snapped - 0.5) / 2.5
+            if prefetcher is not None:
+                prefetcher.set_speed(snapped)
+            spd_txt = f"{int(snapped)}x" if abs(snapped - round(snapped)) < 0.05 else f"{snapped:.1f}x"
+            status_msg = f"Playback Speed: {spd_txt}"
+            return
         elif key == "brightness":
             settings.brightness = -100.0 + t * 200.0
         elif key == "contrast":
@@ -1294,17 +1330,24 @@ def run_viewer(color_mode=True):
 
     def reset_single_slider(key):
         nonlocal ascii_dirty, status_msg
+        if key == "speed" and is_image:
+            return
         attr, vmin, vmax, _ = SLIDER_SPEC[key]
         old_val = float(getattr(settings, attr))
         def_val = getattr(_def_settings, attr)
         slider_visual[key] = max(0.0, min(1.0, (old_val - vmin) / max(1e-6, vmax - vmin)))
         setattr(settings, attr, def_val)
-        if key in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
+        if key == "speed":
+            if prefetcher is not None:
+                prefetcher.set_speed(def_val)
+            status_msg = "Reset playback speed to 1x"
+        elif key in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
             view_cache.clear()
             ascii_dirty = True
+            status_msg = f"Reset {key.replace('_', ' ')} to default"
         else:
             reprocess_current(use_proxy=False)
-        status_msg = f"Reset {key.replace('_', ' ')} to default"
+            status_msg = f"Reset {key.replace('_', ' ')} to default"
 
     # Optional CLI argument auto-opens workspace
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
@@ -1393,12 +1436,16 @@ def run_viewer(color_mode=True):
                         active_tab = "settings"
                     elif clickable_rects.get("nav_reset") and clickable_rects["nav_reset"].collidepoint(event.pos):
                         settings.reset_processing()
+                        if prefetcher is not None:
+                            prefetcher.set_speed(settings.playback_speed)
                         slider_visual.clear()
                         reset_zoom()
                         reprocess_current()
                         status_msg = "RESET ALL SETTINGS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_main") and clickable_rects["btn_reset_main"].collidepoint(event.pos):
                         settings.reset_changes()
+                        if prefetcher is not None:
+                            prefetcher.set_speed(settings.playback_speed)
                         slider_visual.clear()
                         reset_zoom()
                         reprocess_current()
@@ -1423,11 +1470,12 @@ def run_viewer(color_mode=True):
                         reset_zoom()
                         reprocess_current()
                     elif clickable_rects.get("btn_auto_enhance") and clickable_rects["btn_auto_enhance"].collidepoint(event.pos):
-                        settings.clarity = 0.85
-                        settings.sharpness = 0.45
-                        settings.contrast = 1.12
+                        settings.clarity = 1.35
+                        settings.sharpness = 0.90
+                        settings.contrast = 1.24
+                        settings.brightness = 8.0
                         slider_visual.clear()
-                        reprocess_current()
+                        reprocess_current(use_proxy=False)
                         status_msg = "APPLIED AUTO CLARITY PRESET"
                     elif clickable_rects.get("btn_export_video") and clickable_rects["btn_export_video"].collidepoint(event.pos):
                         start_video_export()
@@ -1476,6 +1524,8 @@ def run_viewer(color_mode=True):
                         zoom_to_original_100()
                     elif event.key == pygame.K_r:
                         settings.reset_processing()
+                        if prefetcher is not None:
+                            prefetcher.set_speed(settings.playback_speed)
                         slider_visual.clear()
                         reset_zoom()
                         reprocess_current()
@@ -1495,7 +1545,7 @@ def run_viewer(color_mode=True):
                 finished_key = active_slider
                 active_slider = None
                 last_slider_x = None
-                if is_image and finished_key not in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
+                if is_image and finished_key not in ("speed", "ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
                     reprocess_current(use_proxy=False)
 
         # Smooth zoom/pan interpolation
@@ -1680,8 +1730,10 @@ def run_viewer(color_mode=True):
                 ry += 6
                 for old_k in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
                     slider_hit_rects.pop(old_k, None)
+                speed_fmt = lambda v: f"{int(round(v))}x" if abs(v - round(v)) < 0.05 else f"{v:.1f}x"
+                speed_lbl = "Playback Speed (Video Only)" if is_image else "Playback Speed"
                 sliders = [
-                    ("intensity", "Processing Intensity", settings.intensity, 0.0, 1.0, lambda v: f"{int(round(v * 100))}%"),
+                    ("speed", speed_lbl, settings.playback_speed, 0.5, 3.0, speed_fmt),
                     ("brightness", "Brightness", settings.brightness, -100.0, 100.0, lambda v: f"{v:+.0f}"),
                     ("contrast", "Contrast", settings.contrast, 0.2, 2.5, lambda v: f"{v:.2f}x"),
                     ("sharpness", "Sharpness", settings.sharpness, 0.0, 2.0, lambda v: f"{int(round(v * 50))}%"),
@@ -1689,8 +1741,9 @@ def run_viewer(color_mode=True):
                 ]
                 for skey, slbl, sval, vmin, vmax, sfmt in sliders:
                     sr = pygame.Rect(rx, ry, rw, 40)
-                    vis_t = slider_visual.get(skey)
-                    if active_slider != skey and vis_t is not None:
+                    is_dis = bool(skey == "speed" and is_image)
+                    vis_t = None if is_dis else slider_visual.get(skey)
+                    if not is_dis and active_slider != skey and vis_t is not None:
                         target_t = max(0.0, min(1.0, (sval - vmin) / max(1e-6, vmax - vmin)))
                         vis_t += (target_t - vis_t) * 0.45
                         if abs(vis_t - target_t) < 0.002:
@@ -1699,11 +1752,11 @@ def run_viewer(color_mode=True):
                         else:
                             slider_visual[skey] = vis_t
                     prev_mrect = slider_hit_rects.get(skey, (None, None, None))[2]
-                    m_hover = bool(prev_mrect is not None and prev_mrect.collidepoint(mouse_pos) and active_slider is None)
+                    m_hover = bool(not is_dis and prev_mrect is not None and prev_mrect.collidepoint(mouse_pos) and active_slider is None)
                     slider_hit_rects[skey] = draw_slider(
                         screen, ui, sr, slbl, sval, vmin, vmax, sfmt,
                         active_slider == skey, visual_t=vis_t,
-                        is_modified=slider_is_modified(skey), mini_hover=m_hover,
+                        is_modified=slider_is_modified(skey), mini_hover=m_hover, disabled=is_dis,
                     )
                     ry += 48
 
@@ -1758,7 +1811,7 @@ def run_viewer(color_mode=True):
                     ry += 36
 
             elif active_tab == "settings":
-                for old_k in ("intensity", "brightness", "contrast", "sharpness", "clarity"):
+                for old_k in ("speed", "brightness", "contrast", "sharpness", "clarity"):
                     slider_hit_rects.pop(old_k, None)
                 eng_sliders = [
                     ("ascii_cols", "ASCII Grid Columns", settings.ascii_cols, 40, 200, lambda v: f"{int(v)}"),

@@ -10,7 +10,7 @@
 
   const DEFAULTS = {
     grayscale: false,
-    intensity: 0.30,
+    speed: 1.0,
     brightness: 0.0,
     contrast: 1.08,
     sharpness: 0.20,
@@ -18,14 +18,22 @@
     rotationSteps: 0,
     asciiMode: true,
     asciiCols: 120,
-    asciiFontSize: 10,
+    asciiFontSize: 6,
     brightnessBoost: 1.25,
     colorGamma: 0.82,
     saturationBoost: 1.12,
   };
 
   const CHANGES_SLIDERS = [
-    { key: "intensity", label: "Processing Intensity", min: 0, max: 1, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
+    {
+      key: "speed",
+      label: "Playback Speed",
+      min: 0.5,
+      max: 3.0,
+      step: 0.5,
+      fmt: v => `${Math.abs(v - Math.round(v)) < 0.05 ? Math.round(v) : v.toFixed(1)}x`,
+      videoOnly: true,
+    },
     { key: "brightness", label: "Brightness", min: -100, max: 100, step: 1, fmt: v => `${v >= 0 ? "+" : ""}${Math.round(v)}` },
     { key: "contrast", label: "Contrast", min: 0.2, max: 2.5, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
     { key: "sharpness", label: "Sharpness", min: 0, max: 2.0, step: 0.01, fmt: v => `${Math.round(v * 50)}%` },
@@ -167,11 +175,13 @@
     for (const s of specs) {
       const wrap = document.createElement("div");
       wrap.className = "slider-item";
+      wrap.id = `slider-wrap-${s.key}`;
 
       const head = document.createElement("div");
       head.className = "slider-head";
       const lbl = document.createElement("span");
       lbl.className = "slider-label";
+      lbl.id = `lbl-${s.key}`;
       lbl.textContent = s.label;
       const val = document.createElement("span");
       val.className = "slider-val";
@@ -193,8 +203,17 @@
 
       input.addEventListener("pointerdown", () => { state.activeSlider = s.key; });
       input.addEventListener("input", () => {
+        if (s.videoOnly && state.isImage) return;
         state.settings[s.key] = parseFloat(input.value);
-        if (["intensity", "brightness", "contrast", "sharpness", "clarity"].includes(s.key)) {
+        if (s.key === "speed") {
+          if (!state.isImage) {
+            el.hiddenVideo.playbackRate = state.settings.speed;
+            state.statusText = `Playback Speed: ${s.fmt(state.settings.speed)}`;
+          }
+          syncUIState();
+          return;
+        }
+        if (["brightness", "contrast", "sharpness", "clarity"].includes(s.key)) {
           state.analysisDirty = true;
         }
         syncUIState();
@@ -202,7 +221,7 @@
       });
       const finishDrag = () => {
         state.activeSlider = null;
-        requestRender(true);
+        if (s.key !== "speed") requestRender(true);
       };
       input.addEventListener("pointerup", finishDrag);
       input.addEventListener("change", finishDrag);
@@ -214,8 +233,15 @@
       resetBtn.title = `Reset ${s.label} to default`;
       resetBtn.innerHTML = '<svg><use href="#icon-reset"/></svg>';
       resetBtn.addEventListener("click", () => {
+        if (s.videoOnly && state.isImage) return;
         state.settings[s.key] = DEFAULTS[s.key];
         input.value = DEFAULTS[s.key];
+        if (s.key === "speed") {
+          if (!state.isImage) el.hiddenVideo.playbackRate = DEFAULTS.speed;
+          state.statusText = "Reset Playback Speed to 1x";
+          syncUIState();
+          return;
+        }
         state.analysisDirty = true;
         state.statusText = `Reset ${s.label} to default`;
         syncUIState();
@@ -233,14 +259,29 @@
     el.chkAscii.checked = state.settings.asciiMode;
 
     for (const s of ALL_SLIDER_SPECS) {
+      const wrap = document.getElementById(`slider-wrap-${s.key}`);
+      const lbl = document.getElementById(`lbl-${s.key}`);
       const inp = document.getElementById(`slider-${s.key}`);
       const val = document.getElementById(`val-${s.key}`);
       const rbtn = document.getElementById(`reset-${s.key}`);
-      if (inp && Number(inp.value) !== Number(state.settings[s.key])) {
-        inp.value = state.settings[s.key];
+      const isDisabled = Boolean(s.videoOnly && state.isImage);
+      if (isDisabled) state.settings[s.key] = DEFAULTS[s.key];
+      if (wrap) wrap.classList.toggle("slider-disabled", isDisabled);
+      if (lbl) lbl.textContent = isDisabled ? `${s.label} (Video Only)` : s.label;
+      if (inp) {
+        inp.disabled = isDisabled;
+        if (Number(inp.value) !== Number(state.settings[s.key])) {
+          inp.value = state.settings[s.key];
+        }
       }
       if (val) val.textContent = s.fmt(state.settings[s.key]);
-      if (rbtn) rbtn.classList.toggle("modified", sliderIsModified(s.key));
+      if (rbtn) {
+        rbtn.disabled = isDisabled;
+        rbtn.classList.toggle("modified", !isDisabled && sliderIsModified(s.key));
+      }
+    }
+    if (!state.isImage && el.hiddenVideo) {
+      el.hiddenVideo.playbackRate = state.settings.speed;
     }
 
     el.btnResetChanges.disabled = !(hasChangesModified() || state.zoom > 1.005);
@@ -513,9 +554,7 @@
   function processPixels(srcImageData) {
     const { data, width, height } = srcImageData;
     const s = state.settings;
-    const alpha = Math.max(0, Math.min(1, s.intensity));
     if (
-      alpha <= 0.001 &&
       !s.grayscale &&
       Math.abs(s.brightness) < 0.5 &&
       Math.abs(s.contrast - 1.0) < 0.01 &&
@@ -529,9 +568,9 @@
     const len = data.length;
     const bri = s.brightness;
     const con = s.contrast;
-    const clarBoost = s.clarity * 0.16;
+    const clarBoost = s.clarity * 0.22;
 
-    // 1. Luminance / Grayscale + Contrast + Brightness + Adaptive Clarity S-curve
+    // 1. Grayscale + Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
     for (let i = 0; i < len; i += 4) {
       let r = data[i];
       let g = data[i + 1];
@@ -542,34 +581,28 @@
         r = g = b = l;
       }
 
-      if (alpha > 0.001) {
-        let nr = (r - 128) * con + 128 + bri;
-        let ng = (g - 128) * con + 128 + bri;
-        let nb = (b - 128) * con + 128 + bri;
+      let nr = (r - 128) * con + 128 + bri;
+      let ng = (g - 128) * con + 128 + bri;
+      let nb = (b - 128) * con + 128 + bri;
 
-        if (clarBoost > 0.002) {
-          // Mild local-tone S-curve contrast preserving highlights & shadows
-          const lum = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255.0;
-          const sCurve = lum + clarBoost * Math.sin(Math.PI * Math.max(0, Math.min(1, lum)) * 2 - Math.PI) * 0.25;
-          const delta = (sCurve - lum) * 180.0;
-          nr += delta;
-          ng += delta;
-          nb += delta;
-        }
-
-        r = r * (1 - alpha) + nr * alpha;
-        g = g * (1 - alpha) + ng * alpha;
-        b = b * (1 - alpha) + nb * alpha;
+      if (clarBoost > 0.002) {
+        const lum = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255.0;
+        const clampedL = Math.max(0, Math.min(1, lum));
+        const sCurve = clampedL + clarBoost * Math.sin(Math.PI * clampedL * 2 - Math.PI) * 0.28;
+        const delta = (sCurve - lum) * 195.0;
+        nr += delta;
+        ng += delta;
+        nb += delta;
       }
 
-      out[i] = r < 0 ? 0 : r > 255 ? 255 : r;
-      out[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
-      out[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+      out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+      out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
       out[i + 3] = 255;
     }
 
-    // 2. Fast Unsharp Clarity / Sharpness Detail Pass (when > 0.05 & non-empty)
-    const sharpAmt = Math.min(1.4, (s.sharpness * 0.45 + s.clarity * 0.25) * alpha);
+    // 2. Fast Unsharp Clarity / Sharpness Detail Pass
+    const sharpAmt = Math.min(1.6, s.sharpness * 0.55 + s.clarity * 0.30);
     if (sharpAmt > 0.04 && width > 4 && height > 4) {
       const sharpOut = new Uint8ClampedArray(out);
       const stride = width * 4;
@@ -1122,13 +1155,14 @@
 
   el.btnAutoClarity.addEventListener("click", () => {
     state.settings.contrast = 1.24;
-    state.settings.sharpness = 0.85;
-    state.settings.clarity = 0.90;
-    state.settings.intensity = 0.85;
+    state.settings.brightness = 8.0;
+    state.settings.sharpness = 0.90;
+    state.settings.clarity = 1.35;
     state.analysisDirty = true;
     state.statusText = "Auto Clarity Preset applied";
     syncUIState();
     requestRender(true);
+    renderFrame();
   });
 
   el.btnExportMedia.addEventListener("click", () => {

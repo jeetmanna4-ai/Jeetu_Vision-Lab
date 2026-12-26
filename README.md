@@ -47,10 +47,10 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 - **Left Sidebar**: Navigate between **Upload / Replace**, **Processing Tools**, **Analysis**, **Changes**, **Settings**, **Remove File**, and **RESET**.
 - **Centre Workspace**: Displays your image or automatically enhanced & frame-interpolated **160 FPS** looping video with mouse-wheel cursor-centered **Zoom** (up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
 - **Right Sidebar**:
-  - **Changes & Controls**: **Grayscale**, **Processing Intensity** (`30%` default), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
-  - **Processing Tools**: **ASCII Pixel Engine** toggle (enabled by default), **Auto Clarity Preset**, background **Export Processed Video** with live progress bar, and a **Reset Tools** button.
+  - **Changes & Controls**: **Grayscale**, **Playback Speed** (`0.5x`–`3x`, `1x` default, enabled only when a video is loaded), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
+  - **Processing Tools**: **ASCII Pixel Engine** toggle (enabled by default), working **Auto Clarity Preset**, background **Export Processed Video** / PNG snapshot, and a **Reset Tools** button.
   - **Analysis**: Live RGB/Luminance histogram and quantitative metrics (Resolution, Aspect Ratio, Mean Brightness, RMS Contrast, Laplacian Sharpness, Edge Density).
-  - **Settings**: Customize ASCII Grid Columns (`120` default), Font Size (`10pt` default), Color Boost (`1.25x` default), Gamma (`0.82` default), Saturation (`1.12x` default), a dedicated mini **Reset** button beside every slider, and a **Reset Settings** button.
+  - **Settings**: Customize ASCII Grid Columns (`120` default), Font Size (`6pt` default), Color Boost (`1.25x` default), Gamma (`0.82` default), Saturation (`1.12x` default), a dedicated mini **Reset** button beside every slider, and a **Reset Settings** button.
 - Bottom-right workspace credit: **`Designed By Jeetu 2.0`**.
 
 ### 3. Keyboard Shortcuts

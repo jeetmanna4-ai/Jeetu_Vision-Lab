@@ -519,6 +519,13 @@ html, body {
   cursor: pointer;
 }
 
+.slider-range:disabled { cursor: not-allowed; opacity: 0.45; }
+.slider-range:disabled::-webkit-slider-thumb { cursor: not-allowed; border-color: var(--text-dim); background: var(--text-muted); }
+.slider-range:disabled::-moz-range-thumb { cursor: not-allowed; border-color: var(--text-dim); background: var(--text-muted); }
+.slider-item.slider-disabled .slider-label,
+.slider-item.slider-disabled .slider-val { color: var(--text-dim); }
+.mini-reset-btn:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
+
 /* Circular Supersampled-look Mini Slider Reset Button */
 .mini-reset-btn {
   width: 26px;
