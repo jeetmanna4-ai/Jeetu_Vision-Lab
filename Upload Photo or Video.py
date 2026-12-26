@@ -30,7 +30,7 @@ DEFAULT_BRIGHTNESS = 0.0
 DEFAULT_CONTRAST = 1.08
 DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
-DEFAULT_PLAYBACK_SPEED = 1.0
+DEFAULT_PLAYBACK_SPEED = 2.0
 DEFAULT_ASCII_MODE = True
 
 # Zoom limits
@@ -1340,7 +1340,7 @@ def run_viewer(color_mode=True):
         if key == "speed":
             if prefetcher is not None:
                 prefetcher.set_speed(def_val)
-            status_msg = "Reset playback speed to 1x"
+            status_msg = "Reset playback speed to 2x"
         elif key in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
             view_cache.clear()
             ascii_dirty = True

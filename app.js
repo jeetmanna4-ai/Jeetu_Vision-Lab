@@ -10,7 +10,7 @@
 
   const DEFAULTS = {
     grayscale: false,
-    speed: 1.0,
+    speed: 2.0,
     brightness: 0.0,
     contrast: 1.08,
     sharpness: 0.20,
@@ -238,7 +238,7 @@
         input.value = DEFAULTS[s.key];
         if (s.key === "speed") {
           if (!state.isImage) el.hiddenVideo.playbackRate = DEFAULTS.speed;
-          state.statusText = "Reset Playback Speed to 1x";
+          state.statusText = "Reset Playback Speed to 2x";
           syncUIState();
           return;
         }
