@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0F1117">
+  <title>Jeetu Vision Lab — Image & Video Analysis Platform</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <input id="file-input" type="file" accept="image/*,video/*,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.tif,.mp4,.avi,.mov,.mkv,.webm" hidden>
+
+  <!-- Hidden reusable SVG symbol definitions (4x crisp Reset & UI Icons) -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="icon-reset" viewBox="0 0 24 24">
+      <path d="M5.6 17.6A8.5 8.5 0 1 0 5.3 6.7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <polygon points="3.5,9.8 4.2,3.4 9.7,6.8" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-rotate" viewBox="0 0 24 24">
+      <path d="M18.4 17.6A8.5 8.5 0 1 1 18.7 6.7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <polygon points="20.5,9.8 19.8,3.4 14.3,6.8" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-upload" viewBox="0 0 24 24">
+      <path d="M12 15V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-tools" viewBox="0 0 24 24">
+      <path d="M4 6h5m5 0h6M4 12h11m5 0h0M4 18h6m5 0h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="11.5" cy="6" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="17.5" cy="12" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle cx="12.5" cy="18" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/>
+    </symbol>
+    <symbol id="icon-analysis" viewBox="0 0 24 24">
+      <path d="M4 20h16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+      <rect x="5.5" y="11" width="3" height="6.5" rx="1" fill="currentColor"/>
+      <rect x="10.5" y="5" width="3" height="12.5" rx="1" fill="currentColor"/>
+      <rect x="15.5" y="8" width="3" height="9.5" rx="1" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-changes" viewBox="0 0 24 24">
+      <path d="M11 3l1.9 5.3L18 10.2l-5.1 1.9L11 17.5l-1.9-5.4L4 10.2l5.1-1.9z" fill="currentColor"/>
+      <path d="M18.5 3.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    </symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24">
+      <path d="M4 7h16M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7m-8 0v12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7M10 11.5v5M14 11.5v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="icon-save" viewBox="0 0 24 24">
+      <path d="M12 3v11m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24">
+      <path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+    </symbol>
+  </svg>
+
+  <!-- ==================== SCREEN 1: UPLOAD VIEW ==================== -->
+  <div id="upload-screen" class="screen active">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-title">Jeetu Vision Lab</span>
+        <span class="brand-sub hide-xs">Image &amp; Video Analysis Platform</span>
+      </div>
+    </header>
+
+    <main class="upload-main">
+      <section class="upload-card">
+        <!-- Empty Dropzone State -->
+        <div id="upload-dropzone" class="dropzone" role="button" tabindex="0" aria-label="Upload Image or Video">
+          <div class="hero-circle">
+            <svg class="hero-icon"><use href="#icon-upload"/></svg>
+          </div>
+          <h1>Upload Image or Video for Analysis</h1>
+          <p class="drop-sub">Tap to choose a file or drag and drop anywhere here</p>
+          <p class="drop-formats">Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV</p>
+          <button id="btn-choose-file" class="btn btn-primary btn-lg" type="button">
+            <svg class="ic"><use href="#icon-upload"/></svg>
+            <span>Choose File</span>
+          </button>
+        </div>
+
+        <!-- Loaded Preview State -->
+        <div id="upload-preview-wrap" class="upload-preview-wrap hidden">
+          <div class="preview-stage">
+            <img id="preview-img" class="hidden" alt="Uploaded media preview">
+            <video id="preview-video" class="hidden" playsinline muted loop controls></video>
+          </div>
+          <div id="preview-meta" class="preview-meta"></div>
+          <div class="preview-actions">
+            <div class="preview-actions-left">
+              <button id="btn-up-remove" class="btn btn-danger" type="button">
+                <svg class="ic"><use href="#icon-trash"/></svg>
+                <span>Remove</span>
+              </button>
+              <button id="btn-up-replace" class="btn btn-default" type="button">
+                <svg class="ic"><use href="#icon-upload"/></svg>
+                <span>Replace</span>
+              </button>
+            </div>
+            <button id="btn-up-run" class="btn btn-primary btn-run" type="button">
+              <svg class="ic"><use href="#icon-analysis"/></svg>
+              <span>Run with Jeetu Vision Lab</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="credit-badge">Designed By Jeetu 2.0</div>
+  </div>
+
+  <!-- ==================== SCREEN 2: WORKSPACE VIEW ==================== -->
+  <div id="workspace-screen" class="screen">
+    <header class="topbar workspace-topbar">
+      <div class="brand-group">
+        <span class="brand-title">Jeetu Vision Lab</span>
+        <span id="ws-kind-badge" class="kind-badge">IMAGE</span>
+        <span id="ws-filename" class="filename-text"></span>
+      </div>
+      <div class="topbar-mobile-actions show-mobile">
+        <button id="btn-mob-upload" class="btn btn-sm btn-default" type="button" title="Upload / Replace">
+          <svg class="ic"><use href="#icon-upload"/></svg>
+          <span class="hide-xxs">New</span>
+        </button>
+        <button id="btn-mob-reset" class="btn btn-sm btn-danger" type="button" title="Reset All">
+          <svg class="ic"><use href="#icon-reset"/></svg>
+          <span>RESET</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace-shell">
+      <!-- Desktop / Laptop Left Navigation Sidebar -->
+      <aside class="left-sidebar">
+        <nav class="nav-list" aria-label="Workspace Navigation">
+          <button id="nav-upload" class="nav-btn" type="button">
+            <svg class="ic"><use href="#icon-upload"/></svg><span>Upload / Replace</span>
+          </button>
+          <button class="nav-btn" data-tab="tools" type="button">
+            <svg class="ic"><use href="#icon-tools"/></svg><span>Processing Tools</span>
+          </button>
+          <button class="nav-btn" data-tab="analysis" type="button">
+            <svg class="ic"><use href="#icon-analysis"/></svg><span>Analysis</span>
+          </button>
+          <button class="nav-btn active" data-tab="changes" type="button">
+            <svg class="ic"><use href="#icon-changes"/></svg><span>Changes</span>
+          </button>
+          <button class="nav-btn" data-tab="settings" type="button">
+            <svg class="ic"><use href="#icon-settings"/></svg><span>Settings</span>
+          </button>
+        </nav>
+
+        <div class="left-bottom">
+          <button id="btn-ws-remove" class="btn btn-default btn-full" type="button">
+            <svg class="ic"><use href="#icon-trash"/></svg><span>Remove File</span>
+          </button>
+          <button id="btn-ws-reset-all" class="btn btn-danger btn-full" type="button">
+            <svg class="ic"><use href="#icon-reset"/></svg><span>RESET</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Centre Media Viewport + Zoom Bar -->
+      <main class="centre-column">
+        <div id="viewport-wrap" class="viewport-wrap">
+          <canvas id="viewer-canvas"></canvas>
+        </div>
+
+        <div class="control-bar">
+          <div class="zoom-controls">
+            <button id="btn-zoom-out" class="btn btn-icon" type="button" aria-label="Zoom out">-</button>
+            <span id="zoom-pct" class="zoom-pct">100%</span>
+            <button id="btn-zoom-in" class="btn btn-icon" type="button" aria-label="Zoom in">+</button>
+            <button id="btn-zoom-fit" class="btn btn-sm btn-default" type="button">Fit</button>
+            <button id="btn-zoom-100" class="btn btn-sm btn-default" type="button">100%</button>
+            <button id="btn-video-mute" class="btn btn-sm btn-default hidden" type="button">Unmute</button>
+          </div>
+          <div id="status-bar-text" class="status-bar-text"></div>
+        </div>
+      </main>
+
+      <!-- Right Sidebar (Desktop/Laptop) / Collapsible Bottom Sheet (Mobile) -->
+      <aside id="control-panel" class="right-panel">
+        <div class="mobile-sheet-header show-mobile">
+          <div class="sheet-drag-bar"></div>
+          <button id="btn-sheet-close" class="sheet-close-btn" type="button" aria-label="Close panel">
+            <svg class="ic"><use href="#icon-close"/></svg>
+          </button>
+        </div>
+
+        <h2 id="panel-title" class="panel-title">Changes &amp; Controls</h2>
+
+        <div class="panel-scroll">
+          <!-- TAB: CHANGES -->
+          <section id="tab-changes" class="tab-section active">
+            <label class="toggle-row" for="chk-grayscale">
+              <span>Grayscale</span>
+              <span class="switch">
+                <input id="chk-grayscale" type="checkbox">
+                <span class="switch-pill"></span>
+              </span>
+            </label>
+
+            <div class="sliders-stack" id="changes-sliders"></div>
+
+            <div class="btn-row-2">
+              <button id="btn-rotate" class="btn btn-default" type="button">
+                <svg class="ic"><use href="#icon-rotate"/></svg><span>Rotate 90&deg;</span>
+              </button>
+              <button id="btn-reset-changes" class="btn btn-danger" type="button">
+                <svg class="ic"><use href="#icon-reset"/></svg><span>Reset</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- TAB: TOOLS -->
+          <section id="tab-tools" class="tab-section">
+            <label class="toggle-row" for="chk-ascii">
+              <span>ASCII Pixel Engine</span>
+              <span class="switch">
+                <input id="chk-ascii" type="checkbox" checked>
+                <span class="switch-pill"></span>
+              </span>
+            </label>
+
+            <button id="btn-auto-clarity" class="btn btn-default btn-full" type="button">
+              <svg class="ic"><use href="#icon-changes"/></svg><span>Auto Clarity Preset</span>
+            </button>
+
+            <button id="btn-export-media" class="btn btn-primary btn-full" type="button">
+              <svg class="ic"><use href="#icon-save"/></svg><span id="export-btn-label">Download Snapshot PNG</span>
+            </button>
+
+            <button id="btn-reset-tools" class="btn btn-danger btn-full" type="button">
+              <svg class="ic"><use href="#icon-reset"/></svg><span>Reset Tools</span>
+            </button>
+          </section>
+
+          <!-- TAB: ANALYSIS -->
+          <section id="tab-analysis" class="tab-section">
+            <div class="hist-box">
+              <canvas id="hist-canvas" width="268" height="124"></canvas>
+            </div>
+            <div id="analysis-metrics" class="metrics-list"></div>
+          </section>
+
+          <!-- TAB: ENGINE SETTINGS -->
+          <section id="tab-settings" class="tab-section">
+            <div class="sliders-stack" id="settings-sliders"></div>
+            <button id="btn-reset-settings" class="btn btn-danger btn-full" type="button">
+              <svg class="ic"><use href="#icon-reset"/></svg><span>Reset Settings</span>
+            </button>
+          </section>
+        </div>
+
+        <div class="panel-footer">
+          <span class="credit-inline">Designed By Jeetu 2.0</span>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Mobile Bottom Tab Bar -->
+    <nav class="mobile-bottom-nav show-mobile" aria-label="Mobile Navigation">
+      <button class="mob-nav-btn active" data-mob-tab="changes" type="button">
+        <svg class="ic"><use href="#icon-changes"/></svg><span>Changes</span>
+      </button>
+      <button class="mob-nav-btn" data-mob-tab="tools" type="button">
+        <svg class="ic"><use href="#icon-tools"/></svg><span>Tools</span>
+      </button>
+      <button class="mob-nav-btn" data-mob-tab="analysis" type="button">
+        <svg class="ic"><use href="#icon-analysis"/></svg><span>Analysis</span>
+      </button>
+      <button class="mob-nav-btn" data-mob-tab="settings" type="button">
+        <svg class="ic"><use href="#icon-settings"/></svg><span>Settings</span>
+      </button>
+      <button id="btn-mob-remove" class="mob-nav-btn mob-nav-danger" type="button">
+        <svg class="ic"><use href="#icon-trash"/></svg><span>Remove</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Toast Error/Info Banner -->
+  <div id="toast-banner" class="toast-banner hidden"></div>
+
+  <!-- Hidden Video Source Element -->
+  <video id="hidden-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="position:fixed;left:-9999px;width:1px;height:1px;opacity:0"></video>
+
+  <script src="app.js"></script>
+</body>
+</html>

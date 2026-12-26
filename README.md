@@ -1,57 +1,66 @@
-# 🎨 Ascii-Pixel
+# 🎨 Jeetu Vision Lab — Interactive Image & Video Analysis Platform
 
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=25&pause=1000&color=00E5FF&center=true&vCenter=true&width=500&lines=Pixels+to+Characters;Colourful+ASCII+Animations;Every+Frame+Tells+a+Story!" alt="Animated typing banner" />
-</p>
-
-<p align="center">
-  <img src="assets/ascii-demo.gif" width="90%" alt="ChromASCII Demo" />
-</p>
-
-<p align="center">
-  <b>Turning pixels into colourful characters.</b>
-  <br/>
-  Transforming ordinary videos into colourful ASCII animations while preserving their original RGB colours.
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.x-00E5FF?style=for-the-badge&logo=python&logoColor=white" />
-  <img src="https://img.shields.io/badge/OpenCV-Processing-7B68EE?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/Pygame-Rendering-FF9F43?style=for-the-badge" />
-</p>
+A cross-platform **Image & Video Analysis Platform** optimized for **mobile browsers**, **laptops**, and **Windows desktop** — powered by HTML5 Canvas/JS (GitHub Pages ready) alongside the Python OpenCV, NumPy, Pillow, and Pygame desktop application.
 
 ---
 
-### ✨ Features
+## 📁 Files in This Repository
 
-- 🎨 Original RGB colour preservation
-- 🔤 Pixel-to-ASCII conversion
-- 🎬 Real-time video animation
-- ⚙️ Adjustable ASCII resolution
-- ⚡ Smooth frame rendering
-
-### 🛠️ Built With
-
-- Python
-- OpenCV
-- NumPy
-- Pygame
-
-### 🚀 Run Locally
-
-```bash
-pip install opencv-python numpy pygame
-python ascii_video.py
-```
+- **`index.html`**, **`styles.css`**, **`app.js`** — Fully responsive Web Application (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
+- **`Upload Photo or Video.py`** — Standalone Desktop Python application (Upload Interface + 3-Pane Analysis Workspace + OpenCV/NumPy Processing & 160 FPS ASCII Engine).
+- **`LICENSE`** — MIT License (Copyright © 2026 Jeetu).
+- **`README.md`** — Setup and usage guide.
 
 ---
 
-<p align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:00E5FF,100:7B68EE&height=100&section=footer" width="100%" />
-</p>
+## 🌐 Run on Mobile & Laptop (Website / GitHub Pages)
 
-<p align="center">
-  <i>Every pixel tells a story, one character at a time.</i>
-  <br/><br/>
-  Made with ❤️ and Python
-</p>
+- Open **`index.html`** directly via any static host or **GitHub Pages** (`Settings → Pages → Deploy from main branch`), or run locally with:
+  ```bash
+  python -m http.server 8000
+  ```
+- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom** (up to `200x`) on laptop, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
+
+---
+
+## 💻 Run as Python Desktop App
+
+1. Install dependencies (if not already installed):
+   ```bash
+   pip install opencv-python numpy pillow pygame
+   ```
+2. Launch the application:
+   ```bash
+   python "Upload Photo or Video.py"
+   ```
+   *(Optional: pass a file directly with `python "Upload Photo or Video.py" "path/to/file.mp4"`.)*
+
+---
+
+## 🖥️ Application Workflow & Features
+
+### 1. Initial Upload Screen
+- Click **Choose File** or **drag and drop** an image (`PNG`, `JPG`, `JPEG`, `WEBP`, `BMP`, `TIFF`) or video (`MP4`, `AVI`, `MOV`, `MKV`, `WEBM`).
+- Automatically detects **Image** vs. **Video** and displays a preview with **Remove**, **Replace**, and **Run with Jeetu Vision Lab**.
+
+### 2. Three-Pane Analysis Workspace
+- **Left Sidebar**: Navigate between **Upload / Replace**, **Processing Tools**, **Analysis**, **Changes**, **Settings**, **Remove File**, and **RESET**.
+- **Centre Workspace**: Displays your image or automatically enhanced & frame-interpolated **160 FPS** looping video with mouse-wheel cursor-centered **Zoom** (up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
+- **Right Sidebar**:
+  - **Changes & Controls**: **Grayscale**, **Processing Intensity** (`30%` default), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
+  - **Processing Tools**: **ASCII Pixel Engine** toggle (enabled by default), **Auto Clarity Preset**, background **Export Processed Video** with live progress bar, and a **Reset Tools** button.
+  - **Analysis**: Live RGB/Luminance histogram and quantitative metrics (Resolution, Aspect Ratio, Mean Brightness, RMS Contrast, Laplacian Sharpness, Edge Density).
+  - **Settings**: Customize ASCII Grid Columns (`120` default), Font Size (`10pt` default), Color Boost (`1.25x` default), Gamma (`0.82` default), Saturation (`1.12x` default), a dedicated mini **Reset** button beside every slider, and a **Reset Settings** button.
+- Bottom-right workspace credit: **`Designed By Jeetu 2.0`**.
+
+### 3. Keyboard Shortcuts
+- **`0`** or **`F`** — Fit to Screen
+- **`1`** — Zoom to `100%` Original Size
+- **`R`** — Reset all settings to defaults
+- **`ESC`** — Exit application
+
+---
+
+## 📄 License
+
+This project is licensed under the [MIT License](LICENSE) — Copyright (c) 2026 **Jeetu**.
