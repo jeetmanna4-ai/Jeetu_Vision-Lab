@@ -96,6 +96,38 @@ def choose_media_file(initial_dir=None):
     return file_path
 
 
+def choose_save_path(default_name, is_image=True, initial_dir=None):
+    """Open a native file save dialog for high-quality image or video output."""
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    if is_image:
+        file_path = filedialog.asksaveasfilename(
+            title="Save High-Quality Image",
+            initialdir=initial_dir or os.getcwd(),
+            initialfile=default_name,
+            defaultextension=".png",
+            filetypes=[
+                ("PNG Lossless (*.png)", "*.png"),
+                ("JPEG High Quality (*.jpg)", "*.jpg *.jpeg"),
+                ("WEBP High Quality (*.webp)", "*.webp"),
+            ],
+        )
+    else:
+        file_path = filedialog.asksaveasfilename(
+            title="Save High-Quality Video",
+            initialdir=initial_dir or os.getcwd(),
+            initialfile=default_name,
+            defaultextension=".mp4",
+            filetypes=[
+                ("MP4 Video (*.mp4)", "*.mp4"),
+                ("AVI Video (*.avi)", "*.avi"),
+            ],
+        )
+    root.destroy()
+    return file_path
+
+
 def load_image_upright(media_path):
     """Load a photo and apply EXIF orientation metadata so it is upright."""
     try:
@@ -380,6 +412,33 @@ def render_ascii_frame(
     surface.blit(ascii_pg, (ox, oy))
 
     return at_pixel_limit
+
+
+def render_hq_ascii_bgr(proc_bgr, settings, glyph_data, max_cols=None):
+    """Thread-safe vectorized NumPy high-quality BGR ASCII renderer for HQ image/video saving."""
+    _, cell_w, cell_h, glyph_masks = glyph_data
+    fh, fw = proc_bgr.shape[:2]
+    cols = max(40, min(240, max_cols or settings.ascii_cols))
+    rows = max(8, int(round(cols * fh / max(1, fw) * cell_w / max(1, cell_h))))
+    interp = cv2.INTER_LANCZOS4 if (fw < cols or fh < rows) else cv2.INTER_AREA
+    small = cv2.resize(proc_bgr, (cols, rows), interpolation=interp)
+
+    if not settings.grayscale:
+        rgb, gray = boost_color_frame(
+            small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
+        )
+        color_grid = rgb.astype(np.uint16)
+    else:
+        raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+        color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+
+    max_index = len(ASCII_CHARS) - 1
+    idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+    cell_masks = glyph_masks[idx_grid]
+    lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
+    out_rgb = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+    return cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
 
 
 def save_screenshot(surface_or_frame, media_path, suffix="_analyzed"):
@@ -1199,14 +1258,21 @@ def run_viewer(color_mode=True):
         if enter_workspace:
             screen_mode = "workspace"
 
-    def start_video_export():
+    def start_video_export(out_path=None):
         nonlocal bg_busy, bg_progress, bg_task_label, status_msg
         if is_image or media_path is None or bg_busy:
             return
         base = os.path.splitext(os.path.basename(media_path))[0]
-        out_path = os.path.join(os.path.dirname(media_path) or os.getcwd(), f"{base}_processed.mp4")
+        if not out_path:
+            out_path = os.path.join(os.path.dirname(media_path) or os.getcwd(), f"{base}_HQ.mp4")
         snap = ProcessingSettings()
         snap.__dict__.update(settings.__dict__)
+
+        # Pre-bake glyph masks on the main thread if ASCII mode is active so worker uses pure NumPy/OpenCV safely
+        hq_glyph_data = None
+        if snap.ascii_mode:
+            hq_font_pt = max(10, min(28, int(round(snap.ascii_font_size * 1.8))))
+            hq_glyph_data = get_font_for_zoom(1.0, ascii_font_cache, ASCII_CHARS, hq_font_pt)
 
         def worker():
             nonlocal bg_busy, bg_progress, status_msg
@@ -1220,6 +1286,8 @@ def run_viewer(color_mode=True):
                 if not ret0:
                     raise ValueError("Failed to read video for export.")
                 p0 = apply_image_processing(fr0, snap)
+                if snap.ascii_mode and hq_glyph_data is not None:
+                    p0 = render_hq_ascii_bgr(p0, snap, hq_glyph_data)
                 oh, ow = p0.shape[:2]
                 out_fps = max(1.0, vfps * max(0.5, snap.playback_speed))
                 writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), out_fps, (ow, oh))
@@ -1229,14 +1297,17 @@ def run_viewer(color_mode=True):
                     ok, fr = vcap.read()
                     if not ok:
                         break
-                    writer.write(apply_image_processing(fr, snap))
+                    pf = apply_image_processing(fr, snap)
+                    if snap.ascii_mode and hq_glyph_data is not None:
+                        pf = render_hq_ascii_bgr(pf, snap, hq_glyph_data)
+                    writer.write(pf)
                     idx += 1
                     with bg_lock:
                         bg_progress = min(1.0, idx / vcount)
                 writer.release()
                 vcap.release()
                 with bg_lock:
-                    status_msg = f"Exported video: {os.path.basename(out_path)}"
+                    status_msg = f"SAVED HQ VIDEO: {os.path.basename(out_path).upper()}"
             except Exception as exc:
                 set_error(f"Export failed: {exc}")
             finally:
@@ -1247,8 +1318,43 @@ def run_viewer(color_mode=True):
         with bg_lock:
             bg_busy = True
             bg_progress = 0.0
-            bg_task_label = "Exporting Processed Video..."
+            bg_task_label = "Saving HQ Video"
         threading.Thread(target=worker, daemon=True).start()
+
+    def save_high_quality_media():
+        nonlocal status_msg
+        if raw_frame is None or bg_busy:
+            return
+        base = os.path.splitext(os.path.basename(media_path or "jeetu_vision"))[0]
+        init_dir = os.path.dirname(media_path) if media_path else os.getcwd()
+        if is_image:
+            out_path = choose_save_path(f"{base}_HQ.png", is_image=True, initial_dir=init_dir)
+            if not out_path:
+                return
+            try:
+                proc_full = apply_image_processing(raw_frame, settings)
+                if settings.ascii_mode:
+                    hq_pt = max(12, min(32, settings.ascii_font_size * 2))
+                    glyph_data = get_font_for_zoom(1.0, ascii_font_cache, ASCII_CHARS, hq_pt)
+                    export_bgr = render_hq_ascii_bgr(proc_full, settings, glyph_data)
+                else:
+                    export_bgr = proc_full
+                ext = os.path.splitext(out_path)[1].lower()
+                if ext in (".jpg", ".jpeg"):
+                    ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_JPEG_QUALITY, 98])
+                elif ext == ".webp":
+                    ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_WEBP_QUALITY, 98])
+                else:
+                    ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                if not ok:
+                    raise IOError("Failed to write output image.")
+                status_msg = f"SAVED HQ IMAGE: {os.path.basename(out_path).upper()}"
+            except Exception as exc:
+                set_error(f"Save failed: {exc}")
+        else:
+            out_path = choose_save_path(f"{base}_HQ.mp4", is_image=False, initial_dir=init_dir)
+            if out_path:
+                start_video_export(out_path=out_path)
 
     def clamp_pan(px, py, z, fw, fh):
         vw = fw / max(1.0, z)
@@ -1478,7 +1584,9 @@ def run_viewer(color_mode=True):
                         reprocess_current(use_proxy=False)
                         status_msg = "APPLIED AUTO CLARITY PRESET"
                     elif clickable_rects.get("btn_export_video") and clickable_rects["btn_export_video"].collidepoint(event.pos):
-                        start_video_export()
+                        save_high_quality_media()
+                    elif clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
+                        save_high_quality_media()
                     elif clickable_rects.get("zoom_out") and clickable_rects["zoom_out"].collidepoint(event.pos):
                         apply_zoom_at(1.0 / ZOOM_STEP, last_fit_rect.centerx, last_fit_rect.centery)
                     elif clickable_rects.get("zoom_in") and clickable_rects["zoom_in"].collidepoint(event.pos):
@@ -1655,7 +1763,17 @@ def run_viewer(color_mode=True):
             bt = ui.text(kind_tag, "badge", COL_ACCENT_HOVER)
             screen.blit(bt, (badge_r.centerx - bt.get_width() // 2, badge_r.centery - bt.get_height() // 2))
 
-            fname = ui.truncate(os.path.basename(media_path or "").upper(), "semi", max(100, win_w - 420))
+            # Top-right High-Quality Save button
+            r_save = pygame.Rect(win_w - 116, 8, 100, 32)
+            draw_button(
+                screen, ui, r_save,
+                "Save" if not bg_busy else "Saving...", "save", "primary",
+                r_save.collidepoint(mouse_pos) and not bg_busy, enabled=not bg_busy,
+            )
+            clickable_rects["btn_save_hq"] = r_save
+
+            max_fn_w = max(80, r_save.x - badge_r.right - (290 if bg_busy else 28))
+            fname = ui.truncate(os.path.basename(media_path or "").upper(), "semi", max_fn_w)
             fname_surf = ui.text(fname, "semi", COL_TEXT)
             screen.blit(fname_surf, (badge_r.right + 12, TOPBAR_H // 2 - fname_surf.get_height() // 2))
 
@@ -1664,7 +1782,7 @@ def run_viewer(color_mode=True):
                 with bg_lock:
                     prog = bg_progress
                     lbl = bg_task_label
-                pbar = pygame.Rect(win_w - 160, 18, 140, 12)
+                pbar = pygame.Rect(r_save.x - 156, 18, 140, 12)
                 ui.rounded_rect(screen, pbar, 6, COL_TRACK, COL_BORDER)
                 pygame.draw.rect(screen, COL_GREEN, (pbar.x, pbar.y, max(6, int(pbar.w * prog)), pbar.h), border_radius=6)
                 pt = ui.text(f"{lbl} {int(prog * 100)}%", "small", COL_TEXT_MUTED)

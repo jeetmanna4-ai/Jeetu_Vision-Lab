@@ -109,6 +109,13 @@ html, body {
   text-overflow: ellipsis;
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 /* ---------------- Buttons & Icons ---------------- */
 .ic {
   width: 16px;
@@ -750,17 +757,19 @@ html, body {
   .mob-nav-danger { color: var(--red-fg); }
 
   .panel-footer { text-align: center; padding-top: 10px; }
-  .topbar-mobile-actions { gap: 6px; align-items: center; }
   .preview-actions { flex-direction: column; align-items: stretch; }
   .preview-actions-left { display: grid; grid-template-columns: 1fr 1fr; }
   .btn-run { width: 100%; }
 }
 
 @media (max-width: 480px) {
-  .topbar { padding: 0 10px; gap: 8px; }
+  .topbar { padding: 0 10px; gap: 6px; }
   .brand-group { gap: 6px; }
-  .brand-title { font-size: 14px; }
-  .filename-text { font-size: 12px; max-width: 90px; }
+  .brand-title { font-size: 13px; }
+  .kind-badge { font-size: 10px; padding: 2px 5px; }
+  .filename-text { font-size: 11px; max-width: 52px; }
+  .topbar-actions { gap: 5px; }
+  .topbar-actions .btn-sm { padding: 0 8px; min-height: 30px; height: 30px; font-size: 11px; }
   .slider-range { min-width: 0; width: 100%; }
   .right-panel, .workspace-shell, .upload-card, .dropzone { min-width: 0; max-width: 100%; }
   .hide-xs { display: none; }

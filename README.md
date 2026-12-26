@@ -45,6 +45,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ### 2. Three-Pane Analysis Workspace
 - **Left Sidebar**: Navigate between **Upload / Replace**, **Processing Tools**, **Analysis**, **Changes**, **Settings**, **Remove File**, and **RESET**.
+- **Top-Right High-Quality Save**: Click **Save** at the top-right corner anytime to export the current picture (lossless PNG) or video (high-quality MP4/WebM preserving active adjustments, speed, and ASCII Pixel Engine).
 - **Centre Workspace**: Displays your image or automatically enhanced & frame-interpolated **160 FPS** looping video with mouse-wheel cursor-centered **Zoom** (up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
 - **Right Sidebar**:
   - **Changes & Controls**: **Grayscale**, **Playback Speed** (`0.5x`–`3x`, `2x` default, enabled only when a video is loaded), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.

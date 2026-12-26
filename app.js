@@ -99,6 +99,7 @@
     upRun: document.getElementById("btn-up-run"),
     wsKind: document.getElementById("ws-kind-badge"),
     wsFilename: document.getElementById("ws-filename"),
+    topSave: document.getElementById("btn-top-save"),
     mobUpload: document.getElementById("btn-mob-upload"),
     mobReset: document.getElementById("btn-mob-reset"),
     mobRemove: document.getElementById("btn-mob-remove"),
@@ -291,7 +292,7 @@
     el.mobReset.disabled = !hasAnyActiveChange();
     el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
     el.statusText.textContent = state.statusText;
-    el.exportLabel.textContent = state.isImage ? "Download Snapshot PNG" : "Download Current Frame PNG";
+    el.exportLabel.textContent = state.isImage ? "Save High Quality Image" : "Save High Quality Video";
   }
 
   function switchTab(tab, openSheetOnMobile = true) {
@@ -683,14 +684,18 @@
     return entry;
   }
 
-  function renderAsciiSurface(procImageData, targetW, targetH) {
+  function renderAsciiSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
     const s = state.settings;
-    const fontSize = Math.min(72, Math.max(6, Math.round(s.asciiFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
+    const fontSize = forceFontSize != null
+      ? Math.min(72, Math.max(6, Math.round(forceFontSize)))
+      : Math.min(72, Math.max(6, Math.round(s.asciiFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
     const { cw, ch, masks } = getGlyphAtlas(fontSize);
-    const cols = state.zoom <= 1.001
-      ? Math.max(16, Math.min(200, Math.round(s.asciiCols * Math.min(1.0, targetW / 540))))
-      : Math.max(8, Math.floor(targetW / cw));
-    const rows = state.zoom <= 1.001
+    const cols = forceCols != null
+      ? Math.max(16, Math.min(240, Math.round(forceCols)))
+      : (state.zoom <= 1.001
+        ? Math.max(16, Math.min(200, Math.round(s.asciiCols * Math.min(1.0, targetW / 540))))
+        : Math.max(8, Math.floor(targetW / cw)));
+    const rows = (forceCols != null || state.zoom <= 1.001)
       ? Math.max(8, Math.round((cols * procImageData.height * cw) / Math.max(1, procImageData.width * ch)))
       : Math.max(8, Math.floor(targetH / ch));
 
@@ -1165,19 +1170,178 @@
     renderFrame();
   });
 
-  el.btnExportMedia.addEventListener("click", () => {
-    el.viewerCanvas.toBlob(blob => {
-      if (!blob) return;
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
-      a.download = `${base}_ANALYZED.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-      state.statusText = `Downloaded ${a.download}`;
+  let isExportingMedia = false;
+
+  function renderHQCanvasFromRotated(srcCanvas, targetCanvas, maxSide = 2560) {
+    const fw = srcCanvas.width || state.srcWidth;
+    const fh = srcCanvas.height || state.srcHeight;
+    if (!fw || !fh) return;
+    const sc = Math.min(1.0, maxSide / Math.max(fw, fh));
+    const pw = Math.max(8, Math.round(fw * sc));
+    const ph = Math.max(8, Math.round(fh * sc));
+
+    workCanvas.width = pw;
+    workCanvas.height = ph;
+    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+    wctx.imageSmoothingEnabled = true;
+    wctx.drawImage(srcCanvas, 0, 0, fw, fh, 0, 0, pw, ph);
+    const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
+
+    if (state.settings.asciiMode) {
+      const hqFont = Math.max(16, Math.min(32, Math.round(state.settings.asciiFontSize * 2.5)));
+      const { canvas: asc, outW, outH } = renderAsciiSurface(procData, pw, ph, hqFont, state.settings.asciiCols);
+      targetCanvas.width = outW;
+      targetCanvas.height = outH;
+      const tctx = targetCanvas.getContext("2d");
+      tctx.drawImage(asc, 0, 0);
+    } else {
+      targetCanvas.width = pw;
+      targetCanvas.height = ph;
+      targetCanvas.getContext("2d").putImageData(procData, 0, 0);
+    }
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    const a = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2500);
+  }
+
+  function setSaveBusy(busy, labelText = "Save") {
+    isExportingMedia = busy;
+    if (el.topSave) {
+      el.topSave.disabled = busy;
+      const sp = el.topSave.querySelector("span");
+      if (sp) sp.textContent = labelText;
+    }
+    if (el.btnExportMedia) el.btnExportMedia.disabled = busy;
+  }
+
+  function saveHighQualityMedia() {
+    if (isExportingMedia || !state.srcWidth || !state.srcHeight) return;
+    const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
+
+    if (state.isImage) {
+      setSaveBusy(true, "Saving...");
+      const hqCanvas = document.createElement("canvas");
+      renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.asciiMode ? 1280 : 3840);
+      hqCanvas.toBlob(blob => {
+        setSaveBusy(false, "Save");
+        if (!blob) {
+          showToast("Failed to save high-quality image.");
+          return;
+        }
+        const dlName = `${base}_HQ.png`;
+        triggerBlobDownload(blob, dlName);
+        state.statusText = `Saved HQ Image (${hqCanvas.width}x${hqCanvas.height}): ${dlName}`;
+        syncUIState();
+      }, "image/png", 1.0);
+      return;
+    }
+
+    // High-Quality Video Export via MediaRecorder when available (falls back to HQ frame PNG)
+    const canRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
+    if (!canRecord || !Number.isFinite(el.hiddenVideo.duration) || el.hiddenVideo.duration <= 0) {
+      const snapCanvas = document.createElement("canvas");
+      renderHQCanvasFromRotated(rotCanvas, snapCanvas, 2560);
+      snapCanvas.toBlob(blob => {
+        if (blob) {
+          triggerBlobDownload(blob, `${base}_HQ_FRAME.png`);
+          state.statusText = `Saved HQ Frame PNG: ${base}_HQ_FRAME.png`;
+          syncUIState();
+        }
+      }, "image/png", 1.0);
+      return;
+    }
+
+    const mimeCandidates = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
+    const mimeType = mimeCandidates.find(m => MediaRecorder.isTypeSupported(m)) || "";
+    const hqVidCanvas = document.createElement("canvas");
+    renderHQCanvasFromRotated(rotCanvas, hqVidCanvas, 1280);
+    const stream = hqVidCanvas.captureStream(30);
+    const opts = mimeType ? { mimeType, videoBitsPerSecond: 12000000 } : { videoBitsPerSecond: 12000000 };
+    const recorder = new MediaRecorder(stream, opts);
+    const chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+    const wasLoop = el.hiddenVideo.loop;
+    const prevRate = el.hiddenVideo.playbackRate;
+    setSaveBusy(true, "Saving...");
+    state.statusText = "Recording High Quality Video...";
+    syncUIState();
+
+    let recActive = true;
+    const finishRecording = () => {
+      if (!recActive) return;
+      recActive = false;
+      el.hiddenVideo.loop = wasLoop;
+      el.hiddenVideo.playbackRate = prevRate;
+      el.hiddenVideo.play().catch(() => {});
+      if (recorder.state !== "inactive") recorder.stop();
+    };
+
+    recorder.onstop = () => {
+      setSaveBusy(false, "Save");
+      const outMime = recorder.mimeType || "video/webm";
+      const ext = outMime.includes("mp4") ? "mp4" : "webm";
+      const dlName = `${base}_HQ.${ext}`;
+      const blob = new Blob(chunks, { type: outMime });
+      triggerBlobDownload(blob, dlName);
+      state.statusText = `Saved HQ Video: ${dlName}`;
       syncUIState();
-    });
-  });
+    };
+
+    el.hiddenVideo.pause();
+    el.hiddenVideo.loop = false;
+    el.hiddenVideo.currentTime = 0;
+    el.hiddenVideo.playbackRate = state.settings.speed;
+    el.hiddenVideo.addEventListener("ended", finishRecording, { once: true });
+
+    const maxWaitMs = Math.min(30000, Math.max(2500, Math.ceil((el.hiddenVideo.duration / Math.max(0.5, state.settings.speed)) * 1000) + 1200));
+    setTimeout(finishRecording, maxWaitMs);
+
+    recorder.start(100);
+    el.hiddenVideo.play().catch(() => {});
+
+    const pumpVideoFrame = () => {
+      if (!recActive) return;
+      if (el.hiddenVideo.readyState >= 2) {
+        origCanvas.width = state.srcWidth;
+        origCanvas.height = state.srcHeight;
+        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
+        refreshRotatedCanvas();
+        const fw = rotCanvas.width || state.srcWidth;
+        const fh = rotCanvas.height || state.srcHeight;
+        const sc = Math.min(1.0, 1280 / Math.max(fw, fh));
+        const pw = Math.max(8, Math.round(fw * sc));
+        const ph = Math.max(8, Math.round(fh * sc));
+        workCanvas.width = pw;
+        workCanvas.height = ph;
+        const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+        wctx.drawImage(rotCanvas, 0, 0, fw, fh, 0, 0, pw, ph);
+        const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
+        if (state.settings.asciiMode) {
+          const hqFont = Math.max(10, Math.min(20, Math.round(state.settings.asciiFontSize * 1.6)));
+          const { canvas: asc } = renderAsciiSurface(procData, pw, ph, hqFont, state.settings.asciiCols);
+          if (hqVidCanvas.width === asc.width && hqVidCanvas.height === asc.height) {
+            hqVidCanvas.getContext("2d").drawImage(asc, 0, 0);
+          }
+        } else if (hqVidCanvas.width === pw && hqVidCanvas.height === ph) {
+          hqVidCanvas.getContext("2d").putImageData(procData, 0, 0);
+        }
+      }
+      if (recActive) requestAnimationFrame(pumpVideoFrame);
+    };
+    requestAnimationFrame(pumpVideoFrame);
+  }
+
+  if (el.topSave) el.topSave.addEventListener("click", saveHighQualityMedia);
+  el.btnExportMedia.addEventListener("click", saveHighQualityMedia);
 
   el.btnResetTools.addEventListener("click", () => {
     state.settings.asciiMode = DEFAULTS.asciiMode;
