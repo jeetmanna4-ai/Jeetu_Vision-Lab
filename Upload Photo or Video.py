@@ -377,7 +377,7 @@ def _compute_emoji_reveal_alpha(zoom):
 
 
 def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
-    """Build and cache 512px high-resolution emoji color RGBA + silhouette alpha mask."""
+    """Build and cache 512px high-resolution emoji color RGBA + silhouette alpha mask (+ 128px mip)."""
     key = (bool(wide_mode), bool(color_mode), tok)
     cached = _HI_RES_EMOJI_CACHE.get(key)
     if cached is not None:
@@ -416,11 +416,15 @@ def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
             except Exception:
                 rgba_arr = None
 
+    mid_h = 128
+    mid_w = max(16, int(round(mid_h * (tex_w / max(1, tex_h)))))
     if rgba_arr is None:
         sil_u16 = _rasterize_custom_glyph_mask(tok, tex_w, tex_h)
         sil_u8 = np.clip(sil_u16, 0, 255).astype(np.uint8)
         col_u8 = np.dstack([np.full((tex_h, tex_w), 255, dtype=np.uint8)] * 3 + [sil_u8])
-        res = (False, sil_u8, col_u8)
+        mid_sil = cv2.resize(sil_u8, (mid_w, mid_h), interpolation=cv2.INTER_AREA)
+        mid_col = cv2.resize(col_u8, (mid_w, mid_h), interpolation=cv2.INTER_AREA)
+        res = (False, sil_u8, col_u8, mid_sil, mid_col)
     else:
         al = rgba_arr[:, :, 3].astype(np.float32)
         op = rgba_arr[:, :, 3] > 180
@@ -442,7 +446,9 @@ def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
             rgba_arr = np.dstack([g, g, g, rgba_arr[:, :, 3]])
         max_diff = int(np.max(np.abs(rgba_arr[:, :, 0].astype(np.int16) - rgba_arr[:, :, 1].astype(np.int16))))
         is_c = bool(tok_is_emoji or max_diff > 12)
-        res = (is_c, sil_u8, rgba_arr)
+        mid_sil = cv2.resize(sil_u8, (mid_w, mid_h), interpolation=cv2.INTER_AREA)
+        mid_col = cv2.resize(rgba_arr, (mid_w, mid_h), interpolation=cv2.INTER_AREA)
+        res = (is_c, sil_u8, rgba_arr, mid_sil, mid_col)
 
     if len(_HI_RES_EMOJI_CACHE) > 48:
         _HI_RES_EMOJI_CACHE.clear()
@@ -590,7 +596,7 @@ def _build_word_strip_slices(phrase, cell_w, cell_h):
 
 
 def _get_hi_res_word_block(phrase, slices, cell_w, cell_h):
-    """Build 512px high-resolution proportional word strip aligned across `slices` for >=64x deep zoom."""
+    """Build periodically-padded 512px + 128px proportional word strips aligned across `slices`."""
     word_str = _normalize_custom_phrase(phrase)
     key = (slices, cell_w, cell_h, word_str)
     cached = _HI_WORD_CACHE.get(key)
@@ -619,7 +625,17 @@ def _get_hi_res_word_block(phrase, slices, cell_w, cell_h):
         block_im.paste(resized, (dx, dy))
         mask_u8 = np.array(block_im, dtype=np.uint8)[:, :, 3]
 
-    res = (slices, slice_w, tex_h, block_w, mask_u8)
+    hi_pad = min(16, block_w)
+    hi_padded = np.concatenate([mask_u8[:, -hi_pad:], mask_u8, mask_u8[:, :hi_pad]], axis=1)
+
+    mid_h = 128
+    mid_sl_w = max(16, int(round(mid_h * (slice_w / max(1, tex_h)))))
+    mid_bw = max(mid_sl_w, slices * mid_sl_w)
+    mid_mask = cv2.resize(mask_u8, (mid_bw, mid_h), interpolation=cv2.INTER_AREA)
+    mid_pad = min(8, mid_bw)
+    mid_padded = np.concatenate([mid_mask[:, -mid_pad:], mid_mask, mid_mask[:, :mid_pad]], axis=1)
+
+    res = (slices, slice_w, tex_h, block_w, hi_pad, hi_padded, mid_sl_w, mid_h, mid_bw, mid_pad, mid_padded)
     if len(_HI_WORD_CACHE) > 32:
         _HI_WORD_CACHE.clear()
     _HI_WORD_CACHE[key] = res
@@ -745,7 +761,7 @@ def _pick_font_for_token(token, size):
 
 def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
     """Rasterize a letter, digit, symbol, or emoji proportionally centered into (cell_h, cell_w) uint16 mask."""
-    hi_font = max(48, int(round(cell_h * 3.0)))
+    hi_font = min(640, max(48, int(round(cell_h * 3.0))))
     fn, font_obj, draw_tok = _pick_font_for_token(token, hi_font)
     tmp_size = hi_font * 2
     img = Image.new("RGBA", (tmp_size, tmp_size), (0, 0, 0, 0))
@@ -963,7 +979,7 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, 
             m, is_c, c_sp = seen[tok]
         else:
             if _is_emoji_token(tok):
-                is_c, hi_sil, hi_col = _get_hi_res_emoji_sprite(tok, has_wide)
+                is_c, hi_sil, hi_col, _, _ = _get_hi_res_emoji_sprite(tok, has_wide)
                 ref_emoji_fill = float(np.mean(hi_sil)) / 255.0
                 interp_d = cv2.INTER_AREA if cell_w < hi_sil.shape[1] else cv2.INTER_CUBIC
                 m = cv2.resize(hi_sil, (cell_w, cell_h), interpolation=interp_d).astype(np.uint16)
@@ -1062,63 +1078,125 @@ def _render_deep_vision_texture(
     reveal_alpha = _compute_emoji_reveal_alpha(zoom)
     sil_fade = 1.0 if reveal_alpha <= 0.75 else max(0.0, 1.0 - (reveal_alpha - 0.75) / 0.25)
 
+    use_tile_cache = (tile_w < 44.0 and tile_h < 56.0)
+    tile_warp_cache = {}
+    glyph_assets = {}
+    col_geom = []
+    for c_i, tx in enumerate(range(ix_start, ix_end + 1)):
+        dx = ((tx - tx0) / vis_cols) * win_w
+        ix0 = max(0, min(win_w, int(round(dx))))
+        ix1 = max(0, min(win_w, int(round(dx + tile_w))))
+        cw_dst = ix1 - ix0
+        col_geom.append((dx, ix0, ix1, cw_dst))
+
     for r_i, ty in enumerate(range(iy_start, iy_end + 1)):
         dy = ((ty - ty0) / vis_rows) * win_h
-        iy0 = max(0, int(math.floor(dy)))
-        iy1 = min(win_h, int(math.ceil(dy + tile_h)))
+        iy0 = max(0, min(win_h, int(round(dy))))
+        iy1 = max(0, min(win_h, int(round(dy + tile_h))))
         ch_dst = iy1 - iy0
         if ch_dst <= 0:
             continue
+        dy_off = dy - iy0
+        qy = int(round(dy_off * 4.0)) if use_tile_cache else 0
 
-        for c_i, tx in enumerate(range(ix_start, ix_end + 1)):
+        for c_i, (dx, ix0, ix1, cw_dst) in enumerate(col_geom):
+            if cw_dst <= 0:
+                continue
             c_slot = int(tile_idx[r_i, c_i])
             if c_slot < 0:
                 continue
-            dx = ((tx - tx0) / vis_cols) * win_w
-            ix0 = max(0, int(math.floor(dx)))
-            ix1 = min(win_w, int(math.ceil(dx + tile_w)))
-            cw_dst = ix1 - ix0
-            if cw_dst <= 0:
-                continue
+            dx_off = dx - ix0
 
             if hi_word_block is not None:
-                _slices, sl_w, w_th, _bw, hi_block_u8 = hi_word_block
-                sx_sc = tile_w / max(1, sl_w)
-                sy_sc = tile_h / max(1, w_th)
-                m_aff = np.array([[sx_sc, 0.0, (dx - ix0) - sx_sc * (c_slot * sl_w)], [0.0, sy_sc, dy - iy0]], dtype=np.float32)
-                interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_CUBIC
-                w_sil = cv2.warpAffine(hi_block_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-                a_s = (w_sil.astype(np.float32) / 255.0)[:, :, None]
+                if use_tile_cache:
+                    wkey = ("w", c_slot, cw_dst, ch_dst, int(round(dx_off * 8.0)), qy)
+                    a_s = tile_warp_cache.get(wkey)
+                else:
+                    a_s = None
+                if a_s is None:
+                    _sl, hi_sl_w, hi_th, _hi_bw, hi_pad, hi_p_u8, mid_sl_w, mid_th, _mid_bw, mid_pad, mid_p_u8 = hi_word_block
+                    if tile_h < 64.0:
+                        sl_w, w_th, p_pad, p_strip = mid_sl_w, mid_th, mid_pad, mid_p_u8
+                    else:
+                        sl_w, w_th, p_pad, p_strip = hi_sl_w, hi_th, hi_pad, hi_p_u8
+                    sub_strip = p_strip[:, c_slot * sl_w:(c_slot + 1) * sl_w + 2 * p_pad]
+                    sx_sc = tile_w / max(1, sl_w)
+                    sy_sc = tile_h / max(1, w_th)
+                    use_dx = (int(round(dx_off * 8.0)) * 0.125) if use_tile_cache else dx_off
+                    use_dy = (qy * 0.25) if use_tile_cache else dy_off
+                    m_aff = np.array([[sx_sc, 0.0, use_dx - sx_sc * p_pad], [0.0, sy_sc, use_dy]], dtype=np.float32)
+                    interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_LINEAR
+                    w_sil = cv2.warpAffine(sub_strip, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                    a_s = (w_sil.astype(np.float32) * (1.0 / 255.0))[:, :, None]
+                    if use_tile_cache:
+                        tile_warp_cache[wkey] = a_s
                 fg_c = tile_rgb[r_i, c_i][None, None, :]
-                roi = out_rgb[iy0:iy1, ix0:ix1]
-                out_rgb[iy0:iy1, ix0:ix1] = (1.0 - a_s) * roi + a_s * fg_c
+                out_rgb[iy0:iy1, ix0:ix1] = a_s * fg_c
                 continue
 
-            tok_str = custom_tokens[c_slot] if is_custom else vision_chars[c_slot]
-            is_c_tex, sil_u8, col_rgba = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False, color_mode)
-            th, tw = sil_u8.shape
-            sx_sc = tile_w / max(1, tw)
-            sy_sc = tile_h / max(1, th)
-            m_aff = np.array([[sx_sc, 0.0, dx - ix0], [0.0, sy_sc, dy - iy0]], dtype=np.float32)
-            interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_CUBIC
+            g_asset = glyph_assets.get(c_slot)
+            if g_asset is None:
+                tok_str = custom_tokens[c_slot] if is_custom else vision_chars[c_slot]
+                is_c_tex, hi_sil, hi_col, mid_sil, mid_col = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False, color_mode)
+                sil_u8, col_rgba = (mid_sil, mid_col) if tile_h < 64.0 else (hi_sil, hi_col)
+                g_asset = (is_c_tex, sil_u8, col_rgba)
+                glyph_assets[c_slot] = g_asset
+            is_c_tex, sil_u8, col_rgba = g_asset
 
-            roi = out_rgb[iy0:iy1, ix0:ix1]
             tok_rev = reveal_alpha if is_c_tex else 0.0
             tok_sil_w = sil_fade if is_c_tex else 1.0
 
-            if tok_sil_w > 0.004:
-                w_sil = cv2.warpAffine(sil_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-                a_s = (w_sil.astype(np.float32) * (tok_sil_w / 255.0))[:, :, None]
+            if tok_rev <= 0.002:
+                if use_tile_cache:
+                    wkey = ("s", c_slot, cw_dst, ch_dst, int(round(dx_off * 4.0)), qy)
+                    a_s = tile_warp_cache.get(wkey)
+                else:
+                    a_s = None
+                if a_s is None:
+                    th, tw = sil_u8.shape
+                    sx_sc = tile_w / max(1, tw)
+                    sy_sc = tile_h / max(1, th)
+                    use_dx = (int(round(dx_off * 4.0)) * 0.25) if use_tile_cache else dx_off
+                    use_dy = (qy * 0.25) if use_tile_cache else dy_off
+                    m_aff = np.array([[sx_sc, 0.0, use_dx], [0.0, sy_sc, use_dy]], dtype=np.float32)
+                    interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_LINEAR
+                    w_sil = cv2.warpAffine(sil_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                    a_s = (w_sil.astype(np.float32) * (tok_sil_w / 255.0))[:, :, None]
+                    if use_tile_cache:
+                        tile_warp_cache[wkey] = a_s
                 fg_c = tile_rgb[r_i, c_i][None, None, :]
-                roi = (1.0 - a_s) * roi + a_s * fg_c
-
-            if tok_rev > 0.002:
-                w_col = cv2.warpAffine(col_rgba, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
-                a_c = (w_col[:, :, 3].astype(np.float32) * (tok_rev / 255.0))[:, :, None]
-                e_rgb = w_col[:, :, :3].astype(np.float32)
-                roi = (1.0 - a_c) * roi + a_c * e_rgb
-
-            out_rgb[iy0:iy1, ix0:ix1] = roi
+                out_rgb[iy0:iy1, ix0:ix1] = a_s * fg_c
+            else:
+                if use_tile_cache:
+                    wkey = ("e", c_slot, cw_dst, ch_dst, int(round(dx_off * 4.0)), qy)
+                    cached_e = tile_warp_cache.get(wkey)
+                else:
+                    cached_e = None
+                if cached_e is None:
+                    th, tw = sil_u8.shape
+                    sx_sc = tile_w / max(1, tw)
+                    sy_sc = tile_h / max(1, th)
+                    use_dx = (int(round(dx_off * 4.0)) * 0.25) if use_tile_cache else dx_off
+                    use_dy = (qy * 0.25) if use_tile_cache else dy_off
+                    m_aff = np.array([[sx_sc, 0.0, use_dx], [0.0, sy_sc, use_dy]], dtype=np.float32)
+                    interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_LINEAR
+                    a_s = None
+                    if tok_sil_w > 0.004:
+                        w_sil = cv2.warpAffine(sil_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                        a_s = (w_sil.astype(np.float32) * (tok_sil_w / 255.0))[:, :, None]
+                    w_col = cv2.warpAffine(col_rgba, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+                    a_c = (w_col[:, :, 3].astype(np.float32) * (tok_rev / 255.0))[:, :, None]
+                    keep_c = 1.0 - a_c
+                    premul_e = w_col[:, :, :3].astype(np.float32) * a_c
+                    cached_e = (a_s, keep_c, premul_e)
+                    if use_tile_cache:
+                        tile_warp_cache[wkey] = cached_e
+                a_s, keep_c, premul_e = cached_e
+                if a_s is not None:
+                    sil_rgb = a_s * tile_rgb[r_i, c_i][None, None, :]
+                    out_rgb[iy0:iy1, ix0:ix1] = sil_rgb * keep_c + premul_e
+                else:
+                    out_rgb[iy0:iy1, ix0:ix1] = premul_e
 
     out_u8 = np.clip(out_rgb, 0, 255).astype(np.uint8)
     vision_pg = pygame.image.frombuffer(out_u8.tobytes(), (win_w, win_h), "RGB")
@@ -2159,25 +2237,47 @@ def render_workspace_media(
             id(proc_bgr), fit_rect.size, round(zoom, 6), round(pan_x, 6), round(pan_y, 6),
             settings.black_white, settings.vision_font_size, settings.brightness_boost,
             settings.color_gamma, settings.saturation_boost, settings.custom_pixel_chars, settings.vision_cols,
+            bool(fast_mode and zoom >= Z_TEX_RENDER),
         )
         if vision_dirty or view_cache is None or view_cache.get("vision_key") != v_key:
-            at_pixel_limit = render_vision_frame(
-                proc_bgr,
-                vision_surf,
-                vision_font_cache,
-                0,
-                0,
-                VISION_CHARS,
-                color_mode=not settings.black_white,
-                zoom=zoom,
-                pan_x=pan_x,
-                pan_y=pan_y,
-                base_font_size=settings.vision_font_size,
-                boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
-                view_cache=view_cache,
-                custom_chars=settings.custom_pixel_chars,
-                vision_cols=settings.vision_cols,
-            )
+            use_fast_deep = bool(fast_mode and zoom >= Z_TEX_RENDER and (fit_rect.w * fit_rect.h) > 220_000)
+            if use_fast_deep:
+                fsc = max(0.45, min(0.65, math.sqrt(220_000.0 / max(1, fit_rect.w * fit_rect.h))))
+                fw_s = max(64, int(round(fit_rect.w * fsc)))
+                fh_s = max(64, int(round(fit_rect.h * fsc)))
+                fast_surf = view_cache.get("fast_deep_surf") if view_cache is not None else None
+                if fast_surf is None or fast_surf.get_size() != (fw_s, fh_s):
+                    fast_surf = pygame.Surface((fw_s, fh_s))
+                    if view_cache is not None:
+                        view_cache["fast_deep_surf"] = fast_surf
+                custom_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
+                at_pixel_limit = _render_deep_vision_texture(
+                    proc_bgr, fast_surf, vision_font_cache, VISION_CHARS,
+                    not settings.black_white, zoom, pan_x, pan_y,
+                    settings.vision_font_size,
+                    (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
+                    custom_toks, ref_win_w=fit_rect.w, vision_cols=settings.vision_cols,
+                    custom_raw=settings.custom_pixel_chars,
+                )
+                pygame.transform.smoothscale(fast_surf, fit_rect.size, vision_surf)
+            else:
+                at_pixel_limit = render_vision_frame(
+                    proc_bgr,
+                    vision_surf,
+                    vision_font_cache,
+                    0,
+                    0,
+                    VISION_CHARS,
+                    color_mode=not settings.black_white,
+                    zoom=zoom,
+                    pan_x=pan_x,
+                    pan_y=pan_y,
+                    base_font_size=settings.vision_font_size,
+                    boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
+                    view_cache=view_cache,
+                    custom_chars=settings.custom_pixel_chars,
+                    vision_cols=settings.vision_cols,
+                )
             if view_cache is not None:
                 view_cache["vision_key"] = v_key
                 view_cache["vision_limit"] = at_pixel_limit
@@ -2783,8 +2883,8 @@ def run_viewer():
         vh = fh / max(1.0, z)
         return max(0.0, min(max(0.0, fw - vw), px)), max(0.0, min(max(0.0, fh - vh), py))
 
-    def apply_zoom_at(zoom_factor, mx, my):
-        nonlocal target_zoom, target_pan_x, target_pan_y
+    def apply_zoom_at(zoom_factor, mx, my, immediate=False):
+        nonlocal current_zoom, target_zoom, current_pan_x, current_pan_y, target_pan_x, target_pan_y, vision_dirty
         if proc_frame is None:
             return
         fh, fw = proc_frame.shape[:2]
@@ -2804,6 +2904,11 @@ def run_viewer():
             new_vw = fw / new_zoom
             new_vh = fh / new_zoom
             target_pan_x, target_pan_y = clamp_pan(wx - nx * new_vw, wy - ny * new_vh, new_zoom, fw, fh)
+        if immediate:
+            current_zoom = target_zoom
+            current_pan_x = target_pan_x
+            current_pan_y = target_pan_y
+            vision_dirty = True
 
     def set_zoom_centered(new_zoom, immediate=False):
         nonlocal current_zoom, target_zoom, current_pan_x, current_pan_y, target_pan_x, target_pan_y, vision_dirty
@@ -2837,12 +2942,12 @@ def run_viewer():
         next_z = max(MIN_ZOOM, min(MAX_ZOOM, (cur_pct + delta_pct) / 100.0))
         set_zoom_centered(next_z, immediate=True)
 
-    def apply_zoom_slider_x(mx):
+    def apply_zoom_slider_x(mx, immediate=True):
         track = clickable_rects.get("zoom_slider_track")
         if track is None or track.w <= 0:
             return
         t = max(0.0, min(1.0, (mx - track.x) / max(1, track.w)))
-        set_zoom_centered(t_to_zoom(t))
+        set_zoom_centered(t_to_zoom(t), immediate=immediate)
 
     def zoom_to_original_100():
         nonlocal target_zoom, target_pan_x, target_pan_y, vision_dirty, status_msg
@@ -2971,6 +3076,9 @@ def run_viewer():
     running = True
     last_pointer_pos = (0, 0)
     current_cursor_kind = "arrow"
+    wheel_fast_until = 0.0
+    prev_wheel_fast = False
+    was_zoom_animating = False
 
     while running:
         win_w, win_h = screen.get_size()
@@ -3000,7 +3108,8 @@ def run_viewer():
                 else:
                     ws_rect = clickable_rects.get("workspace")
                     if ws_rect and ws_rect.collidepoint(mouse_pos) and event.y != 0:
-                        apply_zoom_at(ZOOM_STEP ** event.y, mouse_pos[0], mouse_pos[1])
+                        apply_zoom_at(ZOOM_STEP ** event.y, mouse_pos[0], mouse_pos[1], immediate=True)
+                        wheel_fast_until = time.perf_counter() + 0.12
             elif event.type == pygame.TEXTINPUT and screen_mode == "workspace" and shape_input_focused:
                 if len(shape_input_text) < 48:
                     shape_input_text += event.text
@@ -3338,32 +3447,41 @@ def run_viewer():
                     else:
                         held_zoom_last_t = now_h
 
-        # Smooth zoom/pan interpolation (linear in 1/zoom viewport space preserves exact focal anchor)
+        now_t = time.perf_counter()
+        dt_loop = min(0.08, max(0.0, now_t - last_loop_t))
+        last_loop_t = now_t
+
+        # Snappy time-based zoom/pan interpolation (linear in 1/zoom preserves exact focal anchor)
         fw_now = proc_frame.shape[1] if proc_frame is not None else 1000
-        zoom_eps = max(1e-4, target_zoom * 1e-4)
-        pan_eps = min(0.01, (fw_now / max(1.0, target_zoom)) * 1e-4)
+        zoom_eps = max(1e-3, target_zoom * 3e-3)
+        pan_eps = min(0.05, (fw_now / max(1.0, target_zoom)) * 2e-3)
         zoom_animating = (
             abs(current_zoom - target_zoom) > zoom_eps
             or abs(current_pan_x - target_pan_x) > pan_eps
             or abs(current_pan_y - target_pan_y) > pan_eps
         )
         if zoom_animating:
+            z_alpha = min(1.0, 1.0 - math.exp(-38.0 * max(0.008, dt_loop)))
             inv_cur = 1.0 / max(MIN_ZOOM, current_zoom)
             inv_tgt = 1.0 / max(MIN_ZOOM, target_zoom)
-            inv_nxt = inv_cur + (inv_tgt - inv_cur) * 0.28
+            inv_nxt = inv_cur + (inv_tgt - inv_cur) * z_alpha
             current_zoom = max(MIN_ZOOM, min(MAX_ZOOM, 1.0 / max(1e-9, inv_nxt)))
-            current_pan_x += (target_pan_x - current_pan_x) * 0.28
-            current_pan_y += (target_pan_y - current_pan_y) * 0.28
+            current_pan_x += (target_pan_x - current_pan_x) * z_alpha
+            current_pan_y += (target_pan_y - current_pan_y) * z_alpha
             if abs(current_zoom - target_zoom) <= zoom_eps and abs(current_pan_x - target_pan_x) <= pan_eps and abs(current_pan_y - target_pan_y) <= pan_eps:
                 current_zoom = target_zoom
                 current_pan_x = target_pan_x
                 current_pan_y = target_pan_y
+                zoom_animating = False
             vision_dirty = True
+        elif was_zoom_animating:
+            vision_dirty = True
+        was_zoom_animating = zoom_animating
 
-        # Continuously loop video playback at 160 FPS when unpaused
-        now_t = time.perf_counter()
-        dt_loop = min(0.08, max(0.0, now_t - last_loop_t))
-        last_loop_t = now_t
+        wheel_fast_now = now_t < wheel_fast_until
+        if prev_wheel_fast and not wheel_fast_now:
+            vision_dirty = True
+        prev_wheel_fast = wheel_fast_now
 
         if screen_mode == "workspace" and not is_image and not is_paused and prefetcher is not None and raw_frame is not None:
             video_anim_time += dt_loop * max(0.5, settings.playback_speed)
@@ -3462,7 +3580,7 @@ def run_viewer():
             pygame.draw.rect(screen, (0, 0, 0), ws_rect)
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
-                fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
+                fast_draw = bool(active_slider or panning or zoom_animating or dragging_zoom_slider or held_zoom_dir != 0 or wheel_fast_now or not is_image)
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
@@ -3752,7 +3870,7 @@ def run_viewer():
             ui.glass_rect(screen, ws_rect, 12, (0, 0, 0, 240), (255, 255, 255, 32), 1)
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
-                fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
+                fast_draw = bool(active_slider or panning or zoom_animating or dragging_zoom_slider or held_zoom_dir != 0 or wheel_fast_now or not is_image)
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
@@ -3870,8 +3988,8 @@ def run_viewer():
         active_window = pygame.display.get_active()
         if not active_window:
             clock.tick(15)
-        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
-            clock.tick(24)
+        elif screen_mode == "workspace" and is_image and not zoom_animating and not wheel_fast_now and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
+            clock.tick(60)
         else:
             clock.tick(TARGET_VIDEO_FPS)
 

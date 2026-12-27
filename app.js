@@ -128,6 +128,8 @@
     panY: 0.0,
     targetPanX: 0.0,
     targetPanY: 0.0,
+    wheelFastUntil: 0,
+    lastZoomAnimMs: 0,
     activeSlider: null,
     settings: { ...DEFAULTS },
     statusText: "",
@@ -827,7 +829,7 @@
     ];
   }
 
-  function applyZoomAt(factor, clientX, clientY) {
+  function applyZoomAt(factor, clientX, clientY, immediate = false) {
     const dw = rotCanvas.width || state.srcWidth;
     const dh = rotCanvas.height || state.srcHeight;
     if (!dw || !dh) return;
@@ -860,6 +862,11 @@
       state.targetZoom = newZoom;
       state.targetPanX = npx;
       state.targetPanY = npy;
+    }
+    if (immediate) {
+      state.zoom = state.targetZoom;
+      state.panX = state.targetPanX;
+      state.panY = state.targetPanY;
     }
     state.mediaCacheDirty = true;
     syncZoomUIOnly();
@@ -1179,6 +1186,8 @@
     hiMaskCanvas.height = texH;
 
     let isColorTex = tokIsEmoji || maxDiff > 12;
+    const hiAlpha = new Uint8Array(texW * texH);
+    let hiColorRgba = new Uint8ClampedArray(texW * texH * 4);
     if (maxX >= minX && maxY >= minY) {
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
@@ -1198,7 +1207,7 @@
 
       const srcImg = cctx.getImageData(0, 0, texW, texH);
       const sd = srcImg.data;
-      const mctx = hiMaskCanvas.getContext("2d");
+      const mctx = hiMaskCanvas.getContext("2d", { willReadFrequently: true });
       const mImg = mctx.createImageData(texW, texH);
       const md = mImg.data;
       const hasDarkInterior = (maxLum > 85 && minLum < 45);
@@ -1213,41 +1222,50 @@
         md[p4] = 255;
         md[p4 + 1] = 255;
         md[p4 + 2] = 255;
+        let ma;
         if (a === 0) {
-          md[p4 + 3] = 0;
+          ma = 0;
         } else if (hasDarkInterior) {
           const lum = 0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2];
-          md[p4 + 3] = Math.min(255, Math.round(a * (0.32 + 0.68 * Math.min(1, lum / Math.max(1, maxLum)))));
+          ma = Math.min(255, Math.round(a * (0.32 + 0.68 * Math.min(1, lum / Math.max(1, maxLum)))));
         } else {
-          md[p4 + 3] = a;
+          ma = a;
         }
+        md[p4 + 3] = ma;
+        hiAlpha[p] = ma;
       }
       if (blackWhite) cctx.putImageData(srcImg, 0, 0);
+      hiColorRgba = sd;
       mctx.putImageData(mImg, 0, 0);
     }
 
-    const sp = { texW, texH, isEmoji: isColorTex, hiColorCanvas, hiMaskCanvas };
+    const sp = { texW, texH, isEmoji: isColorTex, hiColorCanvas, hiMaskCanvas, hiAlpha, hiColorRgba };
     if (texH > 128) {
       const midH = 128;
       const midW = Math.max(32, Math.round(midH * (texW / texH)));
       const midColorCanvas = document.createElement("canvas");
       midColorCanvas.width = midW;
       midColorCanvas.height = midH;
-      const mcctx = midColorCanvas.getContext("2d");
+      const mcctx = midColorCanvas.getContext("2d", { willReadFrequently: true });
       mcctx.imageSmoothingEnabled = true;
       mcctx.imageSmoothingQuality = "high";
       mcctx.drawImage(hiColorCanvas, 0, 0, texW, texH, 0, 0, midW, midH);
       const midMaskCanvas = document.createElement("canvas");
       midMaskCanvas.width = midW;
       midMaskCanvas.height = midH;
-      const mmctx = midMaskCanvas.getContext("2d");
+      const mmctx = midMaskCanvas.getContext("2d", { willReadFrequently: true });
       mmctx.imageSmoothingEnabled = true;
       mmctx.imageSmoothingQuality = "high";
       mmctx.drawImage(hiMaskCanvas, 0, 0, texW, texH, 0, 0, midW, midH);
+      const midMd = mmctx.getImageData(0, 0, midW, midH).data;
+      const midAlpha = new Uint8Array(midW * midH);
+      for (let p = 0; p < midW * midH; p++) midAlpha[p] = midMd[p * 4 + 3];
       sp.midW = midW;
       sp.midH = midH;
       sp.midColorCanvas = midColorCanvas;
       sp.midMaskCanvas = midMaskCanvas;
+      sp.midAlpha = midAlpha;
+      sp.midColorRgba = mcctx.getImageData(0, 0, midW, midH).data;
     }
     if (hiResAtlasCache.size > 48) hiResAtlasCache.clear();
     hiResAtlasCache.set(cacheKey, sp);
@@ -1553,7 +1571,7 @@
     const hiWordCanvas = document.createElement("canvas");
     hiWordCanvas.width = blockW;
     hiWordCanvas.height = texH;
-    const hctx = hiWordCanvas.getContext("2d");
+    const hctx = hiWordCanvas.getContext("2d", { willReadFrequently: true });
     hctx.clearRect(0, 0, blockW, texH);
 
     if (maxX >= minX && maxY >= minY) {
@@ -1574,18 +1592,25 @@
       hctx.drawImage(hiCanvas, minX, minY, bw, bh, dx, dy, drawW, drawH);
     }
 
+    const hd = hctx.getImageData(0, 0, blockW, texH).data;
+    const hiAlpha = new Uint8Array(blockW * texH);
+    for (let p = 0; p < blockW * texH; p++) hiAlpha[p] = hd[p * 4 + 3];
+
     const midH = 128;
     const midSliceW = Math.max(16, Math.round(midH * (sliceW / texH)));
     const midBlockW = Math.max(midSliceW, slices * midSliceW);
     const midWordCanvas = document.createElement("canvas");
     midWordCanvas.width = midBlockW;
     midWordCanvas.height = midH;
-    const mwc = midWordCanvas.getContext("2d");
+    const mwc = midWordCanvas.getContext("2d", { willReadFrequently: true });
     mwc.imageSmoothingEnabled = true;
     mwc.imageSmoothingQuality = "high";
     mwc.drawImage(hiWordCanvas, 0, 0, blockW, texH, 0, 0, midBlockW, midH);
+    const md = mwc.getImageData(0, 0, midBlockW, midH).data;
+    const midAlpha = new Uint8Array(midBlockW * midH);
+    for (let p = 0; p < midBlockW * midH; p++) midAlpha[p] = md[p * 4 + 3];
 
-    const res = { slices, sliceW, texH, blockW, hiWordCanvas, midSliceW, midH, midBlockW, midWordCanvas };
+    const res = { slices, sliceW, texH, blockW, hiWordCanvas, hiAlpha, midSliceW, midH, midBlockW, midWordCanvas, midAlpha };
     if (wordStripCache.size > 32) wordStripCache.clear();
     wordStripCache.set(cacheKey, res);
     return res;
@@ -2225,11 +2250,32 @@
     return [cr, cg, cb, Math.max(cr, cg, cb)];
   }
 
+  let _deepImgData = null;
+  let _deepU32 = null;
+  let _deepSx0 = new Int32Array(256);
+  let _deepSx1 = new Int32Array(256);
+  let _deepWx = new Float32Array(256);
+  let _deepSy0 = new Int32Array(256);
+  let _deepSy1 = new Int32Array(256);
+  let _deepWy = new Float32Array(256);
+
   function renderDeepVisionTexture(fit, fw, fh, dstCanvas = mediaCacheCanvas, refFitW = null) {
     const s = state.settings;
     const gridRefW = Math.max(1, refFitW || fit.w);
+    const isInteractive = dstCanvas === mediaCacheCanvas;
+    const isFastDeep = isInteractive && (
+      state.zoomAnimating || state.activeSlider === "zoom" || performance.now() < state.wheelFastUntil
+    );
+    let outW = fit.w;
+    let outH = fit.h;
+    if (isFastDeep && (fit.w * fit.h) > 220000) {
+      const fsc = Math.max(0.45, Math.min(0.65, Math.sqrt(220000 / Math.max(1, fit.w * fit.h))));
+      outW = Math.max(32, Math.round(fit.w * fsc));
+      outH = Math.max(32, Math.round(fit.h * fsc));
+    }
+
     const deepGrid = computeDeepWorldGrid(gridRefW, fw, fh, s.visionFontSize, s.visionCols, s.customPixelChars, state.zoom);
-    const { refCw, refCh, worldCols, worldRows, visCols, visRows, tokens: customTokens, isCustom, wideMode, wordMode } = deepGrid;
+    const { worldCols, worldRows, visCols, visRows, tokens: customTokens, isCustom, wideMode, wordMode } = deepGrid;
     const hiWordSp = wordMode
       ? (() => {
           const effBase = visionFontToEffectivePt(s.visionFontSize);
@@ -2262,19 +2308,23 @@
     const spanH = maxSrcY - minSrcY + 1;
     const srcPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(minSrcX, minSrcY, spanW, spanH).data;
 
-    dstCanvas.width = fit.w;
-    dstCanvas.height = fit.h;
+    ensureCanvasSize(dstCanvas, outW, outH);
     const mctx = dstCanvas.getContext("2d");
-    mctx.fillStyle = "#000000";
-    mctx.fillRect(0, 0, fit.w, fit.h);
-    mctx.imageSmoothingEnabled = true;
-    mctx.imageSmoothingQuality = "high";
+    if (!_deepImgData || _deepImgData.width !== outW || _deepImgData.height !== outH) {
+      _deepImgData = mctx.createImageData(outW, outH);
+      _deepU32 = IS_LITTLE_ENDIAN ? new Uint32Array(_deepImgData.data.buffer) : null;
+    }
+    const dst = _deepImgData.data;
+    const dst32 = _deepU32;
+    if (dst32) {
+      dst32.fill(0xFF000000);
+    } else {
+      for (let p = 0; p < outW * outH; p++) {
+        const p4 = p * 4;
+        dst[p4] = 0; dst[p4 + 1] = 0; dst[p4 + 2] = 0; dst[p4 + 3] = 255;
+      }
+    }
 
-    if (!tileTintCanvas) tileTintCanvas = document.createElement("canvas");
-    const ttctx = tileTintCanvas.getContext("2d");
-
-    const outW = fit.w;
-    const outH = fit.h;
     const tileW = outW / visCols;
     const tileH = outH / visRows;
     const maxIdx = VISION_CHARS.length - 1;
@@ -2282,28 +2332,125 @@
     const revealAlpha = computeEmojiRevealAlpha(state.zoom);
     const silFadeAlpha = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
 
+    if (_deepSy0.length < outH) {
+      _deepSy0 = new Int32Array(outH);
+      _deepSy1 = new Int32Array(outH);
+      _deepWy = new Float32Array(outH);
+    }
+    if (_deepSx0.length < outW) {
+      _deepSx0 = new Int32Array(outW);
+      _deepSx1 = new Int32Array(outW);
+      _deepWx = new Float32Array(outW);
+    }
+
     for (let ty = iyStart; ty <= iyEnd; ty++) {
       const sy = Math.min(fh - 1, Math.max(0, Math.floor(((ty + 0.5) / worldRows) * fh))) - minSrcY;
       const dy = ((ty - ty0) / visRows) * outH;
-      const vy0 = Math.max(0, dy);
-      const vy1 = Math.min(outH, dy + tileH);
-      const vh = vy1 - vy0;
-      if (vh <= 0.01) continue;
+      const iy0 = Math.max(0, Math.min(outH, Math.round(dy)));
+      const iy1 = Math.max(0, Math.min(outH, Math.round(dy + tileH)));
+      const chDst = iy1 - iy0;
+      if (chDst <= 0) continue;
 
+      if (hiWordSp) {
+        const useMid = tileH < 64 && hiWordSp.midAlpha;
+        const srcAlpha = useMid ? hiWordSp.midAlpha : hiWordSp.hiAlpha;
+        const srcSlW = useMid ? hiWordSp.midSliceW : hiWordSp.sliceW;
+        const srcTexH = useMid ? hiWordSp.midH : hiWordSp.texH;
+        const srcBlkW = useMid ? hiWordSp.midBlockW : hiWordSp.blockW;
+        const invTileW = 1.0 / tileW;
+        const invTileH = 1.0 / tileH;
+
+        for (let ry = 0; ry < chDst; ry++) {
+          const fy = ((iy0 + ry + 0.5 - dy) * invTileH) * srcTexH - 0.5;
+          if (fy <= -0.5 || fy >= srcTexH - 0.5) {
+            _deepSy0[ry] = -1;
+          } else {
+            const sy0 = Math.max(0, Math.min(srcTexH - 1, Math.floor(fy)));
+            _deepSy0[ry] = sy0;
+            _deepSy1[ry] = Math.min(srcTexH - 1, sy0 + 1);
+            _deepWy[ry] = Math.max(0.0, Math.min(1.0, fy - sy0));
+          }
+        }
+
+        for (let tx = ixStart; tx <= ixEnd; tx++) {
+          const sxPx = Math.min(fw - 1, Math.max(0, Math.floor(((tx + 0.5) / worldCols) * fw))) - minSrcX;
+          const pIdx = (sy * spanW + sxPx) * 4;
+          const [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
+          if (gray <= 6) continue;
+
+          const wordSlot = ((tx % tokenLen) + tokenLen) % tokenLen;
+          const dx = ((tx - tx0) / visCols) * outW;
+          const ix0 = Math.max(0, Math.min(outW, Math.round(dx)));
+          const ix1 = Math.max(0, Math.min(outW, Math.round(dx + tileW)));
+          const cwDst = ix1 - ix0;
+          if (cwDst <= 0) continue;
+
+          for (let rx = 0; rx < cwDst; rx++) {
+            const u = (ix0 + rx + 0.5 - dx) * invTileW;
+            let fx = (wordSlot + u) * srcSlW - 0.5;
+            fx = ((fx % srcBlkW) + srcBlkW) % srcBlkW;
+            const sx0 = Math.min(srcBlkW - 1, Math.floor(fx));
+            _deepSx0[rx] = sx0;
+            _deepSx1[rx] = sx0 + 1 < srcBlkW ? sx0 + 1 : 0;
+            _deepWx[rx] = fx - sx0;
+          }
+
+          const solidCol32 = dst32 ? (0xFF000000 | (cb << 16) | (cg << 8) | cr) : 0;
+          for (let ry = 0; ry < chDst; ry++) {
+            const sy0 = _deepSy0[ry];
+            if (sy0 < 0) continue;
+            const sy1 = _deepSy1[ry];
+            const wy = _deepWy[ry];
+            const omWy = 1.0 - wy;
+            const row0 = sy0 * srcBlkW;
+            const row1 = sy1 * srcBlkW;
+            const dstRow = (iy0 + ry) * outW + ix0;
+
+            for (let rx = 0; rx < cwDst; rx++) {
+              const sx0 = _deepSx0[rx];
+              const sx1 = _deepSx1[rx];
+              const wx = _deepWx[rx];
+              const a00 = srcAlpha[row0 + sx0];
+              const a10 = srcAlpha[row0 + sx1];
+              const a01 = srcAlpha[row1 + sx0];
+              const a11 = srcAlpha[row1 + sx1];
+              const a = (a00 + (a10 - a00) * wx) * omWy + (a01 + (a11 - a01) * wx) * wy;
+              if (a <= 0.5) continue;
+              if (dst32) {
+                if (a >= 254.5) {
+                  dst32[dstRow + rx] = solidCol32;
+                } else {
+                  const w = a * (1.0 / 255.0);
+                  const rr = (cr * w + 0.5) | 0;
+                  const gg = (cg * w + 0.5) | 0;
+                  const bb = (cb * w + 0.5) | 0;
+                  dst32[dstRow + rx] = 0xFF000000 | (bb << 16) | (gg << 8) | rr;
+                }
+              } else {
+                const di = (dstRow + rx) * 4;
+                const w = a * (1.0 / 255.0);
+                dst[di] = Math.round(cr * w);
+                dst[di + 1] = Math.round(cg * w);
+                dst[di + 2] = Math.round(cb * w);
+                dst[di + 3] = 255;
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      const invTileW = 1.0 / tileW;
+      const invTileH = 1.0 / tileH;
       for (let tx = ixStart; tx <= ixEnd; tx++) {
         const sxPx = Math.min(fw - 1, Math.max(0, Math.floor(((tx + 0.5) / worldCols) * fw))) - minSrcX;
         const pIdx = (sy * spanW + sxPx) * 4;
-        let [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
+        const [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
 
         let tokStr = null;
-        let wordSlot = -1;
         if (isCustom) {
           if (gray <= 6) continue;
-          if (hiWordSp) {
-            wordSlot = ((tx % tokenLen) + tokenLen) % tokenLen;
-          } else {
-            tokStr = customTokens[tx % tokenLen];
-          }
+          tokStr = customTokens[tx % tokenLen];
         } else {
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
           if (dIdx === 0) continue;
@@ -2311,82 +2458,147 @@
         }
 
         const dx = ((tx - tx0) / visCols) * outW;
-        const vx0 = Math.max(0, dx);
-        const vx1 = Math.min(outW, dx + tileW);
-        const vw = vx1 - vx0;
-        if (vw <= 0.01) continue;
-
-        if (hiWordSp) {
-          const useMid = tileH < 64 && hiWordSp.midWordCanvas;
-          const srcCanvasW = useMid ? hiWordSp.midWordCanvas : hiWordSp.hiWordCanvas;
-          const srcSlW = useMid ? hiWordSp.midSliceW : hiWordSp.sliceW;
-          const srcTexH = useMid ? hiWordSp.midH : hiWordSp.texH;
-          const srcBlkW = useMid ? hiWordSp.midBlockW : hiWordSp.blockW;
-          const sxTex = wordSlot * srcSlW + Math.max(0, ((vx0 - dx) / tileW) * srcSlW);
-          const syTex = Math.max(0, ((vy0 - dy) / tileH) * srcTexH);
-          const swTex = Math.min(srcBlkW - sxTex, Math.max(0.01, (vw / tileW) * srcSlW));
-          const shTex = Math.min(srcTexH - syTex, Math.max(0.01, (vh / tileH) * srcTexH));
-          const cwT = Math.min(768, Math.max(1, Math.ceil(vw)));
-          const chT = Math.min(768, Math.max(1, Math.ceil(vh)));
-          if (tileTintCanvas.width !== cwT || tileTintCanvas.height !== chT) {
-            tileTintCanvas.width = cwT;
-            tileTintCanvas.height = chT;
-          }
-          ttctx.globalCompositeOperation = "copy";
-          ttctx.imageSmoothingEnabled = true;
-          ttctx.imageSmoothingQuality = "high";
-          ttctx.drawImage(srcCanvasW, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
-          ttctx.globalCompositeOperation = "source-in";
-          ttctx.fillStyle = `rgb(${cr},${cg},${cb})`;
-          ttctx.fillRect(0, 0, cwT, chT);
-          ttctx.globalCompositeOperation = "source-over";
-
-          mctx.globalAlpha = 1.0;
-          mctx.drawImage(tileTintCanvas, 0, 0, cwT, chT, vx0, vy0, vw, vh);
-          continue;
-        }
+        const ix0 = Math.max(0, Math.min(outW, Math.round(dx)));
+        const ix1 = Math.max(0, Math.min(outW, Math.round(dx + tileW)));
+        const cwDst = ix1 - ix0;
+        if (cwDst <= 0) continue;
 
         const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.blackWhite);
-        const useMid = tileH < 64 && sp.midMaskCanvas;
+        const useMid = tileH < 64 && sp.midAlpha;
         const srcTexW = useMid ? sp.midW : sp.texW;
         const srcTexH = useMid ? sp.midH : sp.texH;
-        const srcMaskC = useMid ? sp.midMaskCanvas : sp.hiMaskCanvas;
-        const srcColorC = useMid ? sp.midColorCanvas : sp.hiColorCanvas;
-        const sxTex = Math.max(0, ((vx0 - dx) / tileW) * srcTexW);
-        const syTex = Math.max(0, ((vy0 - dy) / tileH) * srcTexH);
-        const swTex = Math.min(srcTexW - sxTex, Math.max(0.01, (vw / tileW) * srcTexW));
-        const shTex = Math.min(srcTexH - syTex, Math.max(0.01, (vh / tileH) * srcTexH));
+        const srcAlpha = useMid ? sp.midAlpha : sp.hiAlpha;
+        const srcCol = useMid ? sp.midColorRgba : sp.hiColorRgba;
 
         const tokReveal = sp.isEmoji ? revealAlpha : 0.0;
         const tokSilWeight = sp.isEmoji ? silFadeAlpha : 1.0;
 
-        if (tokSilWeight > 0.004) {
-          const cwT = Math.min(768, Math.max(1, Math.ceil(vw)));
-          const chT = Math.min(768, Math.max(1, Math.ceil(vh)));
-          if (tileTintCanvas.width !== cwT || tileTintCanvas.height !== chT) {
-            tileTintCanvas.width = cwT;
-            tileTintCanvas.height = chT;
+        for (let ry = 0; ry < chDst; ry++) {
+          const fy = ((iy0 + ry + 0.5 - dy) * invTileH) * srcTexH - 0.5;
+          if (fy <= -0.5 || fy >= srcTexH - 0.5) {
+            _deepSy0[ry] = -1;
+          } else {
+            const sy0 = Math.max(0, Math.min(srcTexH - 1, Math.floor(fy)));
+            _deepSy0[ry] = sy0;
+            _deepSy1[ry] = Math.min(srcTexH - 1, sy0 + 1);
+            _deepWy[ry] = Math.max(0.0, Math.min(1.0, fy - sy0));
           }
-          ttctx.globalCompositeOperation = "copy";
-          ttctx.imageSmoothingEnabled = true;
-          ttctx.imageSmoothingQuality = "high";
-          ttctx.drawImage(srcMaskC, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
-          ttctx.globalCompositeOperation = "source-in";
-          ttctx.fillStyle = `rgb(${cr},${cg},${cb})`;
-          ttctx.fillRect(0, 0, cwT, chT);
-          ttctx.globalCompositeOperation = "source-over";
-
-          mctx.globalAlpha = tokSilWeight;
-          mctx.drawImage(tileTintCanvas, 0, 0, cwT, chT, vx0, vy0, vw, vh);
+        }
+        for (let rx = 0; rx < cwDst; rx++) {
+          const fx = ((ix0 + rx + 0.5 - dx) * invTileW) * srcTexW - 0.5;
+          if (fx <= -0.5 || fx >= srcTexW - 0.5) {
+            _deepSx0[rx] = -1;
+          } else {
+            const sx0 = Math.max(0, Math.min(srcTexW - 1, Math.floor(fx)));
+            _deepSx0[rx] = sx0;
+            _deepSx1[rx] = Math.min(srcTexW - 1, sx0 + 1);
+            _deepWx[rx] = Math.max(0.0, Math.min(1.0, fx - sx0));
+          }
         }
 
-        if (tokReveal > 0.002) {
-          mctx.globalAlpha = tokReveal;
-          mctx.drawImage(srcColorC, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
+        const solidCol32 = dst32 ? (0xFF000000 | (cb << 16) | (cg << 8) | cr) : 0;
+        if (tokReveal <= 0.002) {
+          for (let ry = 0; ry < chDst; ry++) {
+            const sy0 = _deepSy0[ry];
+            if (sy0 < 0) continue;
+            const sy1 = _deepSy1[ry];
+            const wy = _deepWy[ry];
+            const omWy = 1.0 - wy;
+            const row0 = sy0 * srcTexW;
+            const row1 = sy1 * srcTexW;
+            const dstRow = (iy0 + ry) * outW + ix0;
+
+            for (let rx = 0; rx < cwDst; rx++) {
+              const sx0 = _deepSx0[rx];
+              if (sx0 < 0) continue;
+              const sx1 = _deepSx1[rx];
+              const wx = _deepWx[rx];
+              const a00 = srcAlpha[row0 + sx0];
+              const a10 = srcAlpha[row0 + sx1];
+              const a01 = srcAlpha[row1 + sx0];
+              const a11 = srcAlpha[row1 + sx1];
+              const a = ((a00 + (a10 - a00) * wx) * omWy + (a01 + (a11 - a01) * wx) * wy) * tokSilWeight;
+              if (a <= 0.5) continue;
+              if (dst32) {
+                if (a >= 254.5) {
+                  dst32[dstRow + rx] = solidCol32;
+                } else {
+                  const w = a * (1.0 / 255.0);
+                  const rr = (cr * w + 0.5) | 0;
+                  const gg = (cg * w + 0.5) | 0;
+                  const bb = (cb * w + 0.5) | 0;
+                  dst32[dstRow + rx] = 0xFF000000 | (bb << 16) | (gg << 8) | rr;
+                }
+              } else {
+                const di = (dstRow + rx) * 4;
+                const w = a * (1.0 / 255.0);
+                dst[di] = Math.round(cr * w);
+                dst[di + 1] = Math.round(cg * w);
+                dst[di + 2] = Math.round(cb * w);
+                dst[di + 3] = 255;
+              }
+            }
+          }
+        } else {
+          for (let ry = 0; ry < chDst; ry++) {
+            const sy0 = _deepSy0[ry];
+            if (sy0 < 0) continue;
+            const sy1 = _deepSy1[ry];
+            const wy = _deepWy[ry];
+            const omWy = 1.0 - wy;
+            const row0 = sy0 * srcTexW;
+            const row1 = sy1 * srcTexW;
+            const dstRow = (iy0 + ry) * outW + ix0;
+
+            for (let rx = 0; rx < cwDst; rx++) {
+              const sx0 = _deepSx0[rx];
+              if (sx0 < 0) continue;
+              const sx1 = _deepSx1[rx];
+              const wx = _deepWx[rx];
+              let r1 = 0, g1 = 0, b1 = 0;
+              if (tokSilWeight > 0.004) {
+                const a00 = srcAlpha[row0 + sx0];
+                const a10 = srcAlpha[row0 + sx1];
+                const a01 = srcAlpha[row1 + sx0];
+                const a11 = srcAlpha[row1 + sx1];
+                const a = ((a00 + (a10 - a00) * wx) * omWy + (a01 + (a11 - a01) * wx) * wy) * tokSilWeight;
+                if (a > 0.5) {
+                  const w = a * (1.0 / 255.0);
+                  r1 = cr * w; g1 = cg * w; b1 = cb * w;
+                }
+              }
+              const p00 = (row0 + sx0) * 4;
+              const p10 = (row0 + sx1) * 4;
+              const p01 = (row1 + sx0) * 4;
+              const p11 = (row1 + sx1) * 4;
+              const omWx = 1.0 - wx;
+              const w00 = omWx * omWy, w10 = wx * omWy, w01 = omWx * wy, w11 = wx * wy;
+              const ea = srcCol[p00 + 3] * w00 + srcCol[p10 + 3] * w10 + srcCol[p01 + 3] * w01 + srcCol[p11 + 3] * w11;
+              if (ea > 0.5) {
+                const er = srcCol[p00] * w00 + srcCol[p10] * w10 + srcCol[p01] * w01 + srcCol[p11] * w11;
+                const eg = srcCol[p00 + 1] * w00 + srcCol[p10 + 1] * w10 + srcCol[p01 + 1] * w01 + srcCol[p11 + 1] * w11;
+                const eb = srcCol[p00 + 2] * w00 + srcCol[p10 + 2] * w10 + srcCol[p01 + 2] * w01 + srcCol[p11 + 2] * w11;
+                const colA = (ea * tokReveal) * (1.0 / 255.0);
+                const keep = 1.0 - colA;
+                r1 = r1 * keep + er * colA;
+                g1 = g1 * keep + eg * colA;
+                b1 = b1 * keep + eb * colA;
+              }
+              const rr = Math.min(255, Math.max(0, Math.round(r1)));
+              const gg = Math.min(255, Math.max(0, Math.round(g1)));
+              const bb = Math.min(255, Math.max(0, Math.round(b1)));
+              if (dst32) {
+                dst32[dstRow + rx] = 0xFF000000 | (bb << 16) | (gg << 8) | rr;
+              } else {
+                const di = (dstRow + rx) * 4;
+                dst[di] = rr; dst[di + 1] = gg; dst[di + 2] = bb; dst[di + 3] = 255;
+              }
+            }
+          }
         }
       }
     }
-    mctx.globalAlpha = 1.0;
+    mctx.putImageData(_deepImgData, 0, 0);
   }
 
   function renderDirectExtremePixels(fit, fw, fh, dstCanvas = mediaCacheCanvas) {
@@ -2544,10 +2756,10 @@
       }
     }
 
-    // Smooth zoom/pan interpolation (linear in 1/zoom viewport space keeps cursor anchor exact)
+    // Snappy time-based zoom/pan interpolation (linear in 1/zoom keeps cursor anchor exact)
     const fwNow = rotCanvas.width || state.srcWidth || 1000;
-    const zoomEps = Math.max(1e-4, state.targetZoom * 1e-4);
-    const panEps = Math.min(0.01, (fwNow / Math.max(1.0, state.targetZoom)) * 1e-4);
+    const zoomEps = Math.max(1e-3, state.targetZoom * 3e-3);
+    const panEps = Math.min(0.05, (fwNow / Math.max(1.0, state.targetZoom)) * 2e-3);
     let zoomAnimating =
       Math.abs(state.zoom - state.targetZoom) > zoomEps ||
       Math.abs(state.panX - state.targetPanX) > panEps ||
@@ -2555,12 +2767,15 @@
 
     const wasZoomAnimating = Boolean(state.zoomAnimating);
     if (zoomAnimating) {
+      const dtSec = Math.min(0.06, Math.max(0.008, (tStart - (state.lastZoomAnimMs || (tStart - 16))) * 0.001));
+      state.lastZoomAnimMs = tStart;
+      const zAlpha = Math.min(1.0, 1.0 - Math.exp(-38.0 * dtSec));
       const invCur = 1.0 / Math.max(MIN_ZOOM, state.zoom);
       const invTarget = 1.0 / Math.max(MIN_ZOOM, state.targetZoom);
-      const invNext = invCur + (invTarget - invCur) * 0.30;
+      const invNext = invCur + (invTarget - invCur) * zAlpha;
       state.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, 1.0 / Math.max(1e-9, invNext)));
-      state.panX += (state.targetPanX - state.panX) * 0.30;
-      state.panY += (state.targetPanY - state.panY) * 0.30;
+      state.panX += (state.targetPanX - state.panX) * zAlpha;
+      state.panY += (state.targetPanY - state.panY) * zAlpha;
       if (
         Math.abs(state.zoom - state.targetZoom) <= zoomEps &&
         Math.abs(state.panX - state.targetPanX) <= panEps &&
@@ -2570,6 +2785,7 @@
         state.panX = state.targetPanX;
         state.panY = state.targetPanY;
         zoomAnimating = false;
+        state.lastZoomAnimMs = 0;
       }
       state.zoomAnimating = zoomAnimating;
       state.mediaCacheDirty = true;
@@ -2586,11 +2802,14 @@
           setSliderFill(el.zoomSlider, zv, 0, 1000);
         }
       }
-    } else if (wasZoomAnimating) {
-      state.zoomAnimating = false;
-      state.lastHighResForce = true;
-      state.mediaCacheDirty = true;
-      renderQueued = true;
+    } else {
+      state.lastZoomAnimMs = 0;
+      if (wasZoomAnimating) {
+        state.zoomAnimating = false;
+        state.lastHighResForce = true;
+        state.mediaCacheDirty = true;
+        renderQueued = true;
+      }
     }
 
     const needDraw = renderQueued || state.lastHighResForce || videoAdvanced;
@@ -2714,11 +2933,18 @@
   el.viewerCanvas.addEventListener("pointerup", endPointer);
   el.viewerCanvas.addEventListener("pointercancel", endPointer);
 
+  let wheelSettleTimer = null;
   el.viewerCanvas.addEventListener("wheel", e => {
     e.preventDefault();
     const steps = -e.deltaY / 100;
     if (steps !== 0) {
-      applyZoomAt(Math.pow(ZOOM_STEP, Math.max(-3, Math.min(3, steps))), e.clientX, e.clientY);
+      state.wheelFastUntil = performance.now() + 120;
+      applyZoomAt(Math.pow(ZOOM_STEP, Math.max(-3, Math.min(3, steps))), e.clientX, e.clientY, true);
+      clearTimeout(wheelSettleTimer);
+      wheelSettleTimer = setTimeout(() => {
+        state.wheelFastUntil = 0;
+        if (state.mode === "workspace") requestRender(true);
+      }, 130);
     }
   }, { passive: false });
 
