@@ -33,7 +33,7 @@ COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
 
 DEFAULT_BRIGHTNESS = 0.0
-DEFAULT_CONTRAST = 1.0
+DEFAULT_CONTRAST = 1.20
 DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
 DEFAULT_PLAYBACK_SPEED = 1.0
@@ -1043,8 +1043,7 @@ def _render_deep_vision_texture(
         rgb, gray = boost_color_frame(tile_bgr, b_boost, c_gamma, s_boost)
         tile_rgb = rgb.astype(np.float32)
     else:
-        raw_gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+        gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY)
         tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.float32)
 
     if is_custom:
@@ -1230,8 +1229,7 @@ def render_vision_frame(
             rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
             color_grid = rgb.astype(np.uint16)
         else:
-            raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
         bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
@@ -1319,14 +1317,13 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
     interp = cv2.INTER_LANCZOS4 if (fw < cols or fh < rows) else cv2.INTER_AREA
     small = cv2.resize(proc_bgr, (cols, rows), interpolation=interp)
 
-    if not settings.grayscale:
+    if not (settings.grayscale or settings.black_white):
         rgb, gray = boost_color_frame(
             small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
         )
         color_grid = rgb.astype(np.uint16)
     else:
-        raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
     c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
@@ -1403,6 +1400,19 @@ def save_screenshot(surface_or_frame, media_path, suffix="_analyzed"):
 # Modular Processing & Analysis Engine (OpenCV + NumPy)
 # ===========================================================================
 
+_U8_GRID = np.arange(256, dtype=np.float32) / 255.0
+# Grayscale LUT: deep black floor, realistic silver-gray midtones, bright whitish highlights
+_GRAY_TONE_LUT = np.clip(
+    np.round(((1.0 - (_U8_GRID ** 0.78)) * (_U8_GRID ** 1.18) + (_U8_GRID ** 0.78) * (1.0 - (1.0 - _U8_GRID) ** 1.85)) * 255.0),
+    0, 255,
+).astype(np.uint8)
+# Black & White LUT: crisp high-contrast monochrome (deep black shadows + clean white highlights)
+_BW_TONE_LUT = np.clip(
+    np.round(((_U8_GRID ** 1.95) / np.maximum(1e-8, (_U8_GRID ** 1.95) + ((1.0 - _U8_GRID) ** 1.95))) * 255.0),
+    0, 255,
+).astype(np.uint8)
+
+
 class ProcessingSettings:
     """Holds all live image/video processing and engine configuration."""
 
@@ -1411,6 +1421,7 @@ class ProcessingSettings:
 
     def reset_changes(self):
         self.grayscale = False
+        self.black_white = False
         self.brightness = DEFAULT_BRIGHTNESS
         self.contrast = DEFAULT_CONTRAST
         self.sharpness = DEFAULT_SHARPNESS
@@ -1437,6 +1448,7 @@ class ProcessingSettings:
     def has_changes_modified(self):
         return any([
             self.grayscale,
+            self.black_white,
             abs(self.brightness - DEFAULT_BRIGHTNESS) > 0.5,
             abs(self.contrast - DEFAULT_CONTRAST) > 0.01,
             abs(self.sharpness - DEFAULT_SHARPNESS) > 0.01,
@@ -1477,6 +1489,7 @@ def apply_image_processing(frame_bgr, settings):
         and settings.clarity <= 0.01
         and settings.sharpness <= 0.01
         and not settings.grayscale
+        and not settings.black_white
     )
     if no_filter:
         return base
@@ -1505,9 +1518,12 @@ def apply_image_processing(frame_bgr, settings):
         blurred = cv2.GaussianBlur(work, (0, 0), sigmaX=1.2)
         work = cv2.addWeighted(work, 1.0 + settings.sharpness * 0.95, blurred, -settings.sharpness * 0.95, 0)
 
-    # 4. Grayscale
-    if settings.grayscale:
-        gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+    # 4. Monochrome Tone (Black & White vs Realistic Whitish Grayscale)
+    if getattr(settings, "black_white", False):
+        gray = _BW_TONE_LUT[cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)]
+        work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    elif settings.grayscale:
+        gray = _GRAY_TONE_LUT[cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)]
         work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
     return work
@@ -2156,7 +2172,7 @@ def render_workspace_media(
             vision_dirty = True
         v_key = (
             id(proc_bgr), fit_rect.size, round(zoom, 6), round(pan_x, 6), round(pan_y, 6),
-            settings.grayscale, settings.vision_font_size, settings.brightness_boost,
+            settings.grayscale, settings.black_white, settings.vision_font_size, settings.brightness_boost,
             settings.color_gamma, settings.saturation_boost, settings.custom_pixel_chars, settings.vision_cols,
         )
         if vision_dirty or view_cache is None or view_cache.get("vision_key") != v_key:
@@ -2167,7 +2183,7 @@ def render_workspace_media(
                 0,
                 0,
                 VISION_CHARS,
-                color_mode=not settings.grayscale,
+                color_mode=not (settings.grayscale or settings.black_white),
                 zoom=zoom,
                 pan_x=pan_x,
                 pan_y=pan_y,
@@ -2713,7 +2729,7 @@ def run_viewer(color_mode=True):
                 custom_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
                 _render_deep_vision_texture(
                     proc_full, exp_surf, vision_font_cache, VISION_CHARS,
-                    not settings.grayscale, current_zoom, current_pan_x, current_pan_y,
+                    not (settings.grayscale or settings.black_white), current_zoom, current_pan_x, current_pan_y,
                     settings.vision_font_size,
                     (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
                     custom_toks, ref_win_w=ref_w, vision_cols=settings.vision_cols, custom_raw=settings.custom_pixel_chars,
@@ -3147,8 +3163,16 @@ def run_viewer(color_mode=True):
                         status_msg = "RESET ENGINE SETTINGS TO DEFAULT"
                     elif clickable_rects.get("tog_gray") and clickable_rects["tog_gray"].collidepoint(event.pos):
                         settings.grayscale = not settings.grayscale
+                        if settings.grayscale:
+                            settings.black_white = False
                         reprocess_current()
                         status_msg = "Grayscale: ON" if settings.grayscale else "Grayscale: OFF"
+                    elif clickable_rects.get("tog_bw") and clickable_rects["tog_bw"].collidepoint(event.pos):
+                        settings.black_white = not settings.black_white
+                        if settings.black_white:
+                            settings.grayscale = False
+                        reprocess_current()
+                        status_msg = "Black & White: ON" if settings.black_white else "Black & White: OFF"
                     elif clickable_rects.get("tog_vision") and clickable_rects["tog_vision"].collidepoint(event.pos):
                         settings.vision_mode = not settings.vision_mode
                         if settings.vision_mode and not any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars)):
@@ -3542,6 +3566,7 @@ def run_viewer(color_mode=True):
             if active_tab == "changes":
                 toggles = [
                     ("tog_gray", "Grayscale", settings.grayscale),
+                    ("tog_bw", "Black & White", settings.black_white),
                 ]
                 for tkey, tlbl, tval in toggles:
                     tr = pygame.Rect(rx, ry, rw, 34)

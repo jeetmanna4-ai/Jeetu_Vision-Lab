@@ -61,9 +61,10 @@
 
   const DEFAULTS = {
     grayscale: false,
+    blackWhite: false,
     speed: 1.0,
     brightness: 0.0,
-    contrast: 1.0,
+    contrast: 1.20,
     sharpness: 0.20,
     clarity: 0.20,
     rotationSteps: 0,
@@ -75,6 +76,25 @@
     colorGamma: 0.82,
     saturationBoost: 1.12,
   };
+
+  // Precomputed 256-entry tonal curves for realistic Grayscale (whitish highlights + black blacks)
+  // and punchy Black & White monochrome (deep blacks + crisp whites)
+  const GRAY_TONE_LUT = new Uint8Array(256);
+  const BW_TONE_LUT = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const u = i / 255.0;
+    const w = Math.pow(u, 0.78);
+    const toe = Math.pow(u, 1.18);
+    const lift = 1.0 - Math.pow(1.0 - u, 1.85);
+    const gy = Math.max(0, Math.min(1, (1.0 - w) * toe + w * lift));
+    GRAY_TONE_LUT[i] = Math.round(gy * 255.0);
+
+    const p = 1.95;
+    const up = Math.pow(u, p);
+    const vp = Math.pow(1.0 - u, p);
+    const bw = Math.max(0, Math.min(1, up / Math.max(1e-8, up + vp)));
+    BW_TONE_LUT[i] = Math.round(bw * 255.0);
+  }
 
   const CHANGES_SLIDERS = [
     {
@@ -179,6 +199,7 @@
     sheetClose: document.getElementById("btn-sheet-close"),
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
+    chkBW: document.getElementById("chk-blackwhite"),
     chkVision: document.getElementById("chk-vision"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
@@ -221,6 +242,7 @@
   function hasChangesModified() {
     return (
       state.settings.grayscale !== DEFAULTS.grayscale ||
+      state.settings.blackWhite !== DEFAULTS.blackWhite ||
       state.settings.rotationSteps % 4 !== 0 ||
       CHANGES_SLIDERS.some(s => sliderIsModified(s.key))
     );
@@ -371,6 +393,7 @@
 
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
+    if (el.chkBW) el.chkBW.checked = state.settings.blackWhite;
     el.chkVision.checked = state.settings.visionMode;
     if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
     if (el.btnMaximize) {
@@ -796,8 +819,9 @@
   function processPixels(srcImageData) {
     const { data, width, height } = srcImageData;
     const s = state.settings;
+    const monoLut = s.blackWhite ? BW_TONE_LUT : (s.grayscale ? GRAY_TONE_LUT : null);
     if (
-      !s.grayscale &&
+      !monoLut &&
       Math.abs(s.brightness) < 0.5 &&
       Math.abs(s.contrast - 1.0) < 0.01 &&
       s.sharpness < 0.01 &&
@@ -817,20 +841,11 @@
     const con = s.contrast;
     const clarBoost = s.clarity * 0.22;
 
-    // 1. Grayscale + Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
+    // 1. Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
     for (let i = 0; i < len; i += 4) {
-      let r = data[i];
-      let g = data[i + 1];
-      let b = data[i + 2];
-
-      if (s.grayscale) {
-        const l = 0.299 * r + 0.587 * g + 0.114 * b;
-        r = g = b = l;
-      }
-
-      let nr = (r - 128) * con + 128 + bri;
-      let ng = (g - 128) * con + 128 + bri;
-      let nb = (b - 128) * con + 128 + bri;
+      let nr = (data[i] - 128) * con + 128 + bri;
+      let ng = (data[i + 1] - 128) * con + 128 + bri;
+      let nb = (data[i + 2] - 128) * con + 128 + bri;
 
       if (clarBoost > 0.002) {
         const lum = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255.0;
@@ -842,13 +857,19 @@
         nb += delta;
       }
 
-      out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
-      out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
-      out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
+      if (monoLut && !needSharp) {
+        const li = Math.max(0, Math.min(255, Math.round(0.299 * nr + 0.587 * ng + 0.114 * nb)));
+        const mv = monoLut[li];
+        out[i] = out[i + 1] = out[i + 2] = mv;
+      } else {
+        out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+        out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+        out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
+      }
       out[i + 3] = 255;
     }
 
-    // 2. Fast Unsharp Clarity / Sharpness Detail Pass
+    // 2. Fast Unsharp Clarity / Sharpness Detail Pass + Final Monochrome Tone LUT
     if (needSharp) {
       const sharpOut = new Uint8ClampedArray(out);
       const stride = width * 4;
@@ -866,6 +887,28 @@
             ) * 0.25;
             const v = center + (center - blurAvg) * sharpAmt;
             sharpOut[idx + c] = v < 0 ? 0 : v > 255 ? 255 : v;
+          }
+          if (monoLut) {
+            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
+            const mv = monoLut[li];
+            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = mv;
+          }
+        }
+      }
+      if (monoLut) {
+        // Apply monochrome LUT cleanly to 1px border ring as well
+        for (let x = 0; x < width; x++) {
+          for (const y of [0, height - 1]) {
+            const idx = (y * width + x) * 4;
+            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
+            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = monoLut[li];
+          }
+        }
+        for (let y = 1; y < height - 1; y++) {
+          for (const x of [0, width - 1]) {
+            const idx = (y * width + x) * 4;
+            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
+            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = monoLut[li];
           }
         }
       }
@@ -1752,7 +1795,7 @@
 
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
-    const isColor = !s.grayscale;
+    const isColor = !s.grayscale && !s.blackWhite;
 
     for (let ry = 0; ry < rows; ry++) {
       for (let cx = 0; cx < cols; cx++) {
@@ -1768,8 +1811,7 @@
           cr = brgb[0]; cg = brgb[1]; cb = brgb[2];
           gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
         } else {
-          const rf = (0.299 * r0 + 0.587 * g0 + 0.114 * b0) / 255.0;
-          gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
+          gray = Math.min(255, Math.max(0, Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0)));
           cr = cg = cb = gray;
         }
 
@@ -1988,10 +2030,6 @@
 
   function computeAdjustedTileColor(r0, g0, b0, s) {
     let r = r0, g = g0, b = b0;
-    if (s.grayscale) {
-      const l = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = g = b = l;
-    }
     if (Math.abs(s.contrast - 1.0) >= 0.01 || Math.abs(s.brightness) >= 0.5 || s.clarity >= 0.01) {
       const con = s.contrast;
       const bri = s.brightness;
@@ -2011,12 +2049,12 @@
     g = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
     b = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
 
-    if (!s.grayscale) {
+    if (!s.grayscale && !s.blackWhite) {
       const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
       return [cr, cg, cb, Math.max(cr, cg, cb)];
     }
-    const rf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-    const gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
+    const li = Math.min(255, Math.max(0, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+    const gray = s.blackWhite ? BW_TONE_LUT[li] : GRAY_TONE_LUT[li];
     return [gray, gray, gray, gray];
   }
 
@@ -2141,7 +2179,7 @@
           continue;
         }
 
-        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale);
+        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale || s.blackWhite);
         const useMid = tileH < 64 && sp.midMaskCanvas;
         const srcTexW = useMid ? sp.midW : sp.texW;
         const srcTexH = useMid ? sp.midH : sp.texH;
@@ -2278,7 +2316,7 @@
     const procH = Math.max(8, Math.round(fit.h * sc));
 
     const pKey = state.isImage
-      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
+      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.blackWhite ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
       : "";
     let procData;
     if (pKey && procCache.key === pKey && procCache.data) {
@@ -2568,10 +2606,22 @@
 
   el.chkGray.addEventListener("change", () => {
     state.settings.grayscale = el.chkGray.checked;
+    if (state.settings.grayscale) state.settings.blackWhite = false;
     state.analysisDirty = true;
+    state.statusText = state.settings.grayscale ? "Grayscale Mode: ON" : "Grayscale Mode: OFF";
     syncUIState();
     requestRender(true);
   });
+  if (el.chkBW) {
+    el.chkBW.addEventListener("change", () => {
+      state.settings.blackWhite = el.chkBW.checked;
+      if (state.settings.blackWhite) state.settings.grayscale = false;
+      state.analysisDirty = true;
+      state.statusText = state.settings.blackWhite ? "Black & White Mode: ON" : "Black & White Mode: OFF";
+      syncUIState();
+      requestRender(true);
+    });
+  }
   el.chkVision.addEventListener("change", () => {
     state.settings.visionMode = el.chkVision.checked;
     if (state.settings.visionMode && !hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars))) {
@@ -2687,6 +2737,7 @@
 
   el.btnResetChanges.addEventListener("click", () => {
     state.settings.grayscale = DEFAULTS.grayscale;
+    state.settings.blackWhite = DEFAULTS.blackWhite;
     state.settings.rotationSteps = 0;
     for (const s of CHANGES_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
     refreshRotatedCanvas();
