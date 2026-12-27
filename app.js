@@ -4,7 +4,7 @@
 
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
-  const EMOJI_FONT_SIZE = -6;
+  const EMOJI_FONT_SIZE = 0;
   const DEFAULT_ZOOM = 1.00;
   const MIN_ZOOM = 1.00;
   const MAX_ZOOM = 5000.0;
@@ -235,15 +235,8 @@
     histCanvas: document.getElementById("hist-canvas"),
     metricsList: document.getElementById("analysis-metrics"),
     toast: document.getElementById("toast-banner"),
-    exportProgWrap: document.getElementById("export-progress-wrap"),
-    exportProgLabel: document.getElementById("export-progress-label"),
-    exportProgPct: document.getElementById("export-progress-pct"),
-    exportProgFill: document.getElementById("export-progress-fill"),
-    exportCancelBtn: document.getElementById("btn-export-cancel"),
     hiddenVideo: document.getElementById("hidden-video"),
   };
-
-  let activeExportCancel = null;
 
   let toastTimer = null;
   function showToast(msg, kind = "error") {
@@ -496,11 +489,19 @@
       setSliderFill(el.zoomSlider, zv, 0, 1000);
     }
     el.statusText.textContent = state.statusText;
-    if (el.topSave && !el.topSave.disabled) {
-      const sp = el.topSave.querySelector("span");
-      if (sp) sp.textContent = state.isImage ? "Save Image" : "Save Video";
+    if (el.topSave) {
+      el.topSave.classList.toggle("hidden", !state.isImage);
+      if (state.isImage && !el.topSave.disabled) {
+        const sp = el.topSave.querySelector("span");
+        if (sp) sp.textContent = "Save Image";
+      }
     }
-    el.exportLabel.textContent = state.isImage ? "Download Snapshot PNG" : "Save High Quality Video (.MP4)";
+    if (el.btnExportMedia) {
+      el.btnExportMedia.classList.toggle("hidden", !state.isImage);
+    }
+    if (el.exportLabel) {
+      el.exportLabel.textContent = "Download Snapshot PNG";
+    }
   }
 
   function switchTab(tab, openSheetOnMobile = true) {
@@ -1600,9 +1601,9 @@
             const dstRow = ((baseY + my) * outW + baseX) * 4;
             for (let mx = 0; mx < cw; mx++) {
               const di = dstRow + mx * 4;
-              dst[di] = 6;
-              dst[di + 1] = 8;
-              dst[di + 2] = 12;
+              dst[di] = 0;
+              dst[di + 1] = 0;
+              dst[di + 2] = 0;
               dst[di + 3] = 255;
             }
           }
@@ -1627,11 +1628,11 @@
             } else if (mEff > 0.1) {
               const w = mEff / 255.0;
               const invW = 1.0 - w;
-              r1 = cr * w + 6 * invW;
-              g1 = cg * w + 8 * invW;
-              b1 = cb * w + 12 * invW;
+              r1 = cr * w + 0 * invW;
+              g1 = cg * w + 0 * invW;
+              b1 = cb * w + 0 * invW;
             } else {
-              r1 = 6; g1 = 8; b1 = 12;
+              r1 = 0; g1 = 0; b1 = 0;
             }
             if (useProgressiveEmoji) {
               const p4 = p * 4;
@@ -1681,7 +1682,7 @@
 
   function blitVisionCanvasToMediaCache(fit, visObj) {
     const mctx = mediaCacheCanvas.getContext("2d");
-    mctx.fillStyle = "#06080c";
+    mctx.fillStyle = "#000000";
     mctx.fillRect(0, 0, fit.w, fit.h);
     if (visObj.outW <= fit.w && visObj.outH <= fit.h) {
       const dx = Math.floor((fit.w - visObj.outW) / 2);
@@ -1765,7 +1766,7 @@
     const hw = el.histCanvas.width;
     const hh = el.histCanvas.height;
     hctx.clearRect(0, 0, hw, hh);
-    hctx.fillStyle = "rgba(6, 11, 22, 0.36)";
+    hctx.fillStyle = "#000000";
     hctx.fillRect(0, 0, hw, hh);
     let maxVal = 1;
     for (let i = 0; i < 64; i++) {
@@ -1861,7 +1862,7 @@
     return [gray, gray, gray, gray];
   }
 
-  function renderDeepVisionTexture(fit, fw, fh, nowMs) {
+  function renderDeepVisionTexture(fit, fw, fh, nowMs, dstCanvas = mediaCacheCanvas, refFitW = null) {
     const s = state.settings;
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const isCustom = customTokens.length > 0;
@@ -1869,7 +1870,8 @@
     const wideMode = isCustom ? hasWideOrEmojiToken(customTokens) : false;
     const { cw: texCw, ch: texCh } = getGlyphAtlas(refFontSize, customTokens);
 
-    const worldCols = Math.max(64, Math.round(Z_TEX_START * (fit.w / Math.max(1, texCw))));
+    const gridRefW = Math.max(1, refFitW || fit.w);
+    const worldCols = Math.max(64, Math.round(Z_TEX_START * (gridRefW / Math.max(1, texCw))));
     const worldRows = Math.max(64, Math.round(worldCols * (fh / Math.max(1, fw)) * (texCw / Math.max(1, texCh))));
     const visCols = worldCols / Math.max(1.0, state.zoom);
     const visRows = worldRows / Math.max(1.0, state.zoom);
@@ -1891,10 +1893,10 @@
     const spanH = maxSrcY - minSrcY + 1;
     const srcPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(minSrcX, minSrcY, spanW, spanH).data;
 
-    mediaCacheCanvas.width = fit.w;
-    mediaCacheCanvas.height = fit.h;
-    const mctx = mediaCacheCanvas.getContext("2d");
-    mctx.fillStyle = "#06080c";
+    dstCanvas.width = fit.w;
+    dstCanvas.height = fit.h;
+    const mctx = dstCanvas.getContext("2d");
+    mctx.fillStyle = "#000000";
     mctx.fillRect(0, 0, fit.w, fit.h);
     mctx.imageSmoothingEnabled = true;
     mctx.imageSmoothingQuality = "high";
@@ -2006,7 +2008,7 @@
     if (liveFlash) state.lastFlashMs = nowMs;
   }
 
-  function renderDirectExtremePixels(fit, fw, fh) {
+  function renderDirectExtremePixels(fit, fw, fh, dstCanvas = mediaCacheCanvas) {
     const s = state.settings;
     const vw = fw / Math.max(1.0, state.zoom);
     const vh = fh / Math.max(1.0, state.zoom);
@@ -2025,9 +2027,9 @@
     const rawPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(ix0, iy0, sw, sh);
     const procPatch = processPixels(rawPatch).data;
 
-    mediaCacheCanvas.width = fit.w;
-    mediaCacheCanvas.height = fit.h;
-    const mctx = mediaCacheCanvas.getContext("2d");
+    dstCanvas.width = fit.w;
+    dstCanvas.height = fit.h;
+    const mctx = dstCanvas.getContext("2d");
     const outImg = mctx.createImageData(fit.w, fit.h);
     const dst = outImg.data;
     const outW = fit.w;
@@ -2564,28 +2566,62 @@
     const fw = srcCanvas.width || state.srcWidth;
     const fh = srcCanvas.height || state.srcHeight;
     if (!fw || !fh) return;
-    const sc = Math.min(1.0, maxSide / Math.max(fw, fh));
-    const pw = Math.max(8, Math.round(fw * sc));
-    const ph = Math.max(8, Math.round(fh * sc));
 
-    workCanvas.width = pw;
-    workCanvas.height = ph;
+    const targetMax = (state.zoom > 1.001 || state.settings.visionMode)
+      ? Math.min(3840, Math.max(fw, fh, maxSide))
+      : Math.min(maxSide, Math.max(fw, fh));
+    const sc = targetMax / Math.max(1, fw, fh);
+    const ew = Math.max(8, Math.round(fw * sc));
+    const eh = Math.max(8, Math.round(fh * sc));
+
+    if (state.settings.visionMode && state.zoom >= Z_TEX_START) {
+      const refW = (state.cachedFit && state.cachedFit.w > 16) ? state.cachedFit.w : Math.max(320, Math.round(ew * 0.45));
+      renderDeepVisionTexture({ x: 0, y: 0, w: ew, h: eh }, fw, fh, performance.now(), targetCanvas, refW);
+      return;
+    }
+
+    if (!state.settings.visionMode && state.zoom > 1.001 && (fw / state.zoom) < Math.max(4, ew / 6)) {
+      renderDirectExtremePixels({ x: 0, y: 0, w: ew, h: eh }, fw, fh, targetCanvas);
+      return;
+    }
+
+    let sx = 0, sy = 0, sw = fw, sh = fh;
+    if (state.zoom > 1.001) {
+      sw = Math.max(1e-4, fw / state.zoom);
+      sh = Math.max(1e-4, fh / state.zoom);
+      sx = Math.max(0, Math.min(Math.max(0, fw - sw), state.panX));
+      sy = Math.max(0, Math.min(Math.max(0, fh - sh), state.panY));
+    }
+
+    workCanvas.width = ew;
+    workCanvas.height = eh;
     const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-    wctx.imageSmoothingEnabled = true;
-    wctx.drawImage(srcCanvas, 0, 0, fw, fh, 0, 0, pw, ph);
-    const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
+    wctx.imageSmoothingEnabled = state.zoom < 4.0;
+    wctx.imageSmoothingQuality = "high";
+    wctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, ew, eh);
+    const procData = processPixels(wctx.getImageData(0, 0, ew, eh));
 
     if (state.settings.visionMode) {
+      const refW = (state.cachedFit && state.cachedFit.w > 16) ? state.cachedFit.w : Math.max(320, Math.round(ew * 0.45));
       const effPt = visionFontToEffectivePt(state.settings.visionFontSize);
-      const hqFont = Math.max(6, Math.min(32, Math.round(effPt * 2.5)));
-      const { canvas: vis, outW, outH } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols, false);
-      targetCanvas.width = outW;
-      targetCanvas.height = outH;
+      const exportEff = state.zoom > 1.001
+        ? effPt * Math.pow(state.zoom, 0.42) * (ew / refW)
+        : Math.max(6, Math.min(32, Math.round(effPt * 2.5)));
+      const cols = state.zoom > 1.001 ? null : state.settings.visionCols;
+      const { canvas: vis, outW, outH } = renderVisionSurface(
+        procData, ew, eh, exportEff, cols, Boolean(state.settings.flashEnabled), performance.now()
+      );
+      targetCanvas.width = ew;
+      targetCanvas.height = eh;
       const tctx = targetCanvas.getContext("2d");
-      tctx.drawImage(vis, 0, 0);
+      tctx.fillStyle = "#000000";
+      tctx.fillRect(0, 0, ew, eh);
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = "high";
+      tctx.drawImage(vis, 0, 0, outW, outH, 0, 0, ew, eh);
     } else {
-      targetCanvas.width = pw;
-      targetCanvas.height = ph;
+      targetCanvas.width = ew;
+      targetCanvas.height = eh;
       targetCanvas.getContext("2d").putImageData(procData, 0, 0);
     }
   }
@@ -2601,607 +2637,35 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  function setExportProgress(pct, label) {
-    if (!el.exportProgWrap) return;
-    const cp = Math.max(0, Math.min(100, Math.round(pct)));
-    el.exportProgWrap.classList.remove("hidden");
-    if (el.exportProgLabel && label) el.exportProgLabel.textContent = label;
-    if (el.exportProgPct) el.exportProgPct.textContent = `${cp}%`;
-    if (el.exportProgFill) el.exportProgFill.style.width = `${cp}%`;
-  }
-
   function setSaveBusy(busy, labelText = null) {
     isExportingMedia = busy;
     if (el.topSave) {
       el.topSave.disabled = busy;
       const sp = el.topSave.querySelector("span");
-      if (sp) sp.textContent = labelText || (state.isImage ? "Save Image" : "Save Video");
+      if (sp) sp.textContent = labelText || "Save Image";
     }
     if (el.btnExportMedia) el.btnExportMedia.disabled = busy;
-    if (el.exportCancelBtn) {
-      el.exportCancelBtn.disabled = false;
-      const csp = el.exportCancelBtn.querySelector("span");
-      if (csp) csp.textContent = "Cancel";
-    }
-    if (!busy && el.exportProgWrap) {
-      el.exportProgWrap.classList.add("hidden");
-    }
   }
 
-  function detectSourceFpsFromMP4(arrayBuf) {
-    try {
-      const u8 = new Uint8Array(arrayBuf);
-      const dv = new DataView(arrayBuf);
-      const len = Math.min(u8.length, 4 * 1024 * 1024);
-      // Scan mdia boxes cleanly for vide handler + mdhd timescale + stts count/duration
-      for (let i = 0; i <= len - 40; i++) {
-        if (u8[i + 4] === 0x6d && u8[i + 5] === 0x64 && u8[i + 6] === 0x69 && u8[i + 7] === 0x61) {
-          const mdiaSize = dv.getUint32(i, false);
-          if (mdiaSize < 32 || i + mdiaSize > u8.length) continue;
-          let ts = 0, dur = 0, count = 0, isVideo = false;
-          const end = i + mdiaSize;
-          for (let j = i + 8; j <= end - 24; j++) {
-            if (u8[j + 4] === 0x68 && u8[j + 5] === 0x64 && u8[j + 6] === 0x6c && u8[j + 7] === 0x72) {
-              if (j + 20 <= end && u8[j + 16] === 0x76 && u8[j + 17] === 0x69 && u8[j + 18] === 0x64 && u8[j + 19] === 0x65) {
-                isVideo = true;
-              }
-            } else if (u8[j + 4] === 0x6d && u8[j + 5] === 0x64 && u8[j + 6] === 0x68 && u8[j + 7] === 0x64) {
-              const ver = u8[j + 8];
-              if (ver === 0 && j + 28 <= end) {
-                ts = dv.getUint32(j + 20, false);
-                dur = dv.getUint32(j + 24, false);
-              } else if (ver === 1 && j + 40 <= end) {
-                ts = dv.getUint32(j + 28, false);
-                dur = Number(dv.getBigUint64(j + 32, false));
-              }
-            } else if (u8[j + 4] === 0x73 && u8[j + 5] === 0x74 && u8[j + 6] === 0x74 && u8[j + 7] === 0x73) {
-              const entries = dv.getUint32(j + 12, false);
-              if (entries >= 1 && entries < 100000 && j + 16 + entries * 8 <= end) {
-                for (let k = 0; k < entries; k++) {
-                  count += dv.getUint32(j + 16 + k * 8, false);
-                }
-              }
-            }
-          }
-          if (isVideo && ts > 0 && dur > 0 && count > 1) {
-            const fps = (count * ts) / dur;
-            if (fps >= 12 && fps <= 120) return Math.round(fps * 100) / 100;
-          }
-        }
-      }
-    } catch (_) {
-      // Ignore header scan error and fall back cleanly
-    }
-    return 30;
-  }
+  function saveHighQualityMedia() {
+    if (!state.isImage || isExportingMedia || !state.srcWidth || !state.srcHeight) return;
+    const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
 
-  function renderFullResVisionFrame(procData, ew, eh, destCanvas) {
-    destCanvas.width = ew;
-    destCanvas.height = eh;
-    const dctx = destCanvas.getContext("2d");
-    dctx.fillStyle = "#06080c";
-    dctx.fillRect(0, 0, ew, eh);
-
-    const s = state.settings;
-    // Choose crisp glyph size preserving exact full resolution (1080p/4K) and small character detail
-    const customTokens = parseCustomGlyphTokens(s.customPixelChars);
-    const effPt = visionFontToEffectivePt(s.visionFontSize);
-    const minCols = Math.max(s.visionCols, Math.min(340, Math.floor(ew / Math.max(4, effPt))));
-    const targetCw = Math.max(4, Math.floor(ew / minCols));
-    let fontSize = Math.max(4, Math.min(36, Math.round(targetCw / 0.58)));
-    let atlas = getGlyphAtlas(fontSize, customTokens);
-    while (fontSize > 4 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
-      fontSize--;
-      atlas = getGlyphAtlas(fontSize, customTokens);
-    }
-    const cols = Math.max(16, Math.floor(ew / atlas.cw));
-    const { canvas: vis, outW, outH } = renderVisionSurface(procData, ew, eh, fontSize, cols, false);
-    const dx = Math.floor((ew - outW) / 2);
-    const dy = Math.floor((eh - outH) / 2);
-    if (outW <= ew && outH <= eh) {
-      dctx.imageSmoothingEnabled = false;
-      dctx.drawImage(vis, dx, dy);
-    } else {
-      dctx.imageSmoothingEnabled = true;
-      dctx.drawImage(vis, 0, 0, outW, outH, 0, 0, ew, eh);
-    }
-  }
-
-  async function pickSupportedAvcConfig(width, height, fps, bitrate) {
-    const px = width * height;
-    const codecs = px > 2100000
-      ? ["avc1.640033", "avc1.4D4033", "avc1.42E033", "avc1.640032", "avc1.64002A"]
-      : (px > 950000
-        ? ["avc1.64002A", "avc1.640028", "avc1.4D4028", "avc1.42E028", "avc1.640033"]
-        : ["avc1.640028", "avc1.64001F", "avc1.4D401F", "avc1.42E01E", "avc1.64002A"]);
-    for (const acc of ["no-preference", "prefer-software"]) {
-      for (const codec of codecs) {
-        const cfg = {
-          codec,
-          width,
-          height,
-          bitrate,
-          framerate: fps,
-          avc: { format: "avc" },
-          latencyMode: "quality",
-          hardwareAcceleration: acc,
-        };
-        try {
-          const res = await VideoEncoder.isConfigSupported(cfg);
-          if (res && res.supported) return res.config || cfg;
-        } catch (_) {}
-      }
-    }
-    return null;
-  }
-
-  async function encodeSyncedAudioAAC(rawArrayBuffer, speed, targetDurationSec, muxer) {
-    if (typeof AudioEncoder === "undefined") return;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-
-    let decoded = null;
-    const tmpCtx = new AudioCtx();
-    try {
-      decoded = await tmpCtx.decodeAudioData(rawArrayBuffer.slice(0));
-    } catch (_) {
-      await tmpCtx.close().catch(() => {});
-      return; // Source clip has no decodable audio track
-    }
-    await tmpCtx.close().catch(() => {});
-    if (!decoded || decoded.numberOfChannels <= 0 || decoded.length <= 0) return;
-
-    const outRate = 48000;
-    const outCh = Math.min(2, decoded.numberOfChannels);
-    const outLen = Math.max(1024, Math.ceil(targetDurationSec * outRate));
-    let finalBuf = decoded;
-
-    if (Math.abs(speed - 1.0) > 0.01 || decoded.sampleRate !== outRate || decoded.numberOfChannels > 2) {
-      const offCtx = new OfflineAudioContext(outCh, outLen, outRate);
-      const src = offCtx.createBufferSource();
-      src.buffer = decoded;
-      src.playbackRate.value = speed;
-      src.connect(offCtx.destination);
-      src.start(0);
-      finalBuf = await offCtx.startRendering();
-    }
-
-    const aacCfg = {
-      codec: "mp4a.40.2",
-      sampleRate: finalBuf.sampleRate,
-      numberOfChannels: outCh,
-      bitrate: 192000,
-    };
-    const sup = await AudioEncoder.isConfigSupported(aacCfg).catch(() => ({ supported: false }));
-    if (!sup || !sup.supported) return;
-
-    muxer.audioSampleRate = finalBuf.sampleRate;
-    muxer.audioChannels = outCh;
-    muxer.audioBitrate = 192000;
-
-    let aErr = null;
-    const aEnc = new AudioEncoder({
-      output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-      error: e => { aErr = e; },
-    });
-    aEnc.configure(aacCfg);
-
-    const chArrays = [];
-    for (let c = 0; c < outCh; c++) {
-      chArrays.push(finalBuf.getChannelData(Math.min(c, finalBuf.numberOfChannels - 1)));
-    }
-    const frameSize = 1024;
-    const totalSmp = finalBuf.length;
-    for (let off = 0; off < totalSmp && !aErr; off += frameSize) {
-      const n = Math.min(frameSize, totalSmp - off);
-      const planar = new Float32Array(n * outCh);
-      for (let c = 0; c < outCh; c++) {
-        planar.set(chArrays[c].subarray(off, off + n), c * n);
-      }
-      const ad = new AudioData({
-        format: "f32-planar",
-        sampleRate: finalBuf.sampleRate,
-        numberOfFrames: n,
-        numberOfChannels: outCh,
-        timestamp: Math.round((off / finalBuf.sampleRate) * 1000000),
-        data: planar,
-      });
-      aEnc.encode(ad);
-      ad.close();
-      if (aEnc.encodeQueueSize > 32) {
-        await new Promise(r => setTimeout(r, 0));
-      }
-    }
-    await aEnc.flush();
-    aEnc.close();
-    if (aErr) throw aErr;
-  }
-
-  function seekVideoTo(vid, targetSec) {
-    return new Promise((resolve, reject) => {
-      if (Math.abs(vid.currentTime - targetSec) < 0.001 && vid.readyState >= 2) {
-        resolve();
+    setSaveBusy(true, "Saving...");
+    const hqCanvas = document.createElement("canvas");
+    renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.visionMode ? 1920 : 3840);
+    hqCanvas.toBlob(blob => {
+      setSaveBusy(false);
+      if (!blob) {
+        showToast("Failed to save high-quality image.", "error");
         return;
       }
-      let done = false;
-      const cleanup = () => {
-        vid.removeEventListener("seeked", onSeek);
-        vid.removeEventListener("error", onErr);
-      };
-      const onSeek = () => {
-        if (done) return;
-        done = true;
-        cleanup();
-        resolve();
-      };
-      const onErr = () => {
-        if (done) return;
-        done = true;
-        cleanup();
-        reject(new Error("Video frame seek failed during MP4 export."));
-      };
-      vid.addEventListener("seeked", onSeek, { once: true });
-      vid.addEventListener("error", onErr, { once: true });
-      setTimeout(() => {
-        if (!done) {
-          done = true;
-          cleanup();
-          resolve();
-        }
-      }, 1500);
-      vid.currentTime = targetSec;
-    });
-  }
-
-  async function exportVideoViaMediaRecorderMP4(base, ew, eh, outFps, outBitrate, cancelToken = null) {
-    const mp4Mimes = [
-      "video/mp4;codecs=avc1.640028,mp4a.40.2",
-      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-      "video/mp4;codecs=avc1,mp4a.40.2",
-      "video/mp4;codecs=avc1",
-      "video/mp4",
-    ];
-    const mimeType = typeof MediaRecorder !== "undefined" ? mp4Mimes.find(m => MediaRecorder.isTypeSupported(m)) : "";
-    if (!mimeType) {
-      throw new Error("MP4 (H.264) video encoding is not supported in this browser.");
-    }
-
-    const hqVidCanvas = document.createElement("canvas");
-    hqVidCanvas.width = ew;
-    hqVidCanvas.height = eh;
-    const canvasStream = hqVidCanvas.captureStream(outFps);
-    const tracks = [...canvasStream.getVideoTracks()];
-
-    let audioCtx = null;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC && typeof el.hiddenVideo.captureStream === "function") {
-        const vStream = el.hiddenVideo.captureStream();
-        for (const at of vStream.getAudioTracks()) tracks.push(at);
-      } else if (AC) {
-        audioCtx = new AC();
-        const dest = audioCtx.createMediaStreamDestination();
-        const srcNode = audioCtx.createMediaElementSource(el.hiddenVideo);
-        srcNode.connect(dest);
-        for (const at of dest.stream.getAudioTracks()) tracks.push(at);
-      }
-    } catch (_) {}
-
-    const combinedStream = new MediaStream(tracks);
-    const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: outBitrate });
-    const chunks = [];
-    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-
-    const wasLoop = el.hiddenVideo.loop;
-    const wasMuted = el.hiddenVideo.muted;
-    const prevRate = el.hiddenVideo.playbackRate;
-    const duration = Math.max(0.1, el.hiddenVideo.duration || 1);
-    const speed = Math.max(0.5, state.settings.speed);
-    const expectedMs = (duration / speed) * 1000;
-
-    return await new Promise((resolve, reject) => {
-      let recActive = true;
-      let cancelledAbort = false;
-      const finish = (isCancel = false) => {
-        if (!recActive) return;
-        recActive = false;
-        if (isCancel) cancelledAbort = true;
-        el.hiddenVideo.pause();
-        el.hiddenVideo.loop = wasLoop;
-        el.hiddenVideo.muted = wasMuted;
-        el.hiddenVideo.playbackRate = prevRate;
-        if (audioCtx) audioCtx.close().catch(() => {});
-        if (recorder.state !== "inactive") recorder.stop();
-        for (const t of combinedStream.getTracks()) {
-          try { t.stop(); } catch (_) {}
-        }
-      };
-
-      if (cancelToken) cancelToken.onAbort = () => finish(true);
-
-      recorder.onerror = e => reject(new Error(e?.error?.message || "MediaRecorder MP4 export failed."));
-      recorder.onstop = () => {
-        if (cancelledAbort || (cancelToken && cancelToken.cancelled)) {
-          reject(new DOMException("Export cancelled by user.", "AbortError"));
-          return;
-        }
-        const blob = new Blob(chunks, { type: "video/mp4" });
-        if (!blob || blob.size < 256) {
-          reject(new Error("Recorded MP4 video was empty."));
-          return;
-        }
-        resolve({ blob, width: ew, height: eh, fps: outFps });
-      };
-
-      el.hiddenVideo.pause();
-      el.hiddenVideo.loop = false;
-      el.hiddenVideo.muted = true;
-      el.hiddenVideo.currentTime = 0;
-      el.hiddenVideo.playbackRate = speed;
-      el.hiddenVideo.addEventListener("ended", () => finish(false), { once: true });
-      setTimeout(() => finish(false), Math.min(60000, Math.ceil(expectedMs + 1500)));
-
-      const tStart = performance.now();
-      recorder.start(120);
-      el.hiddenVideo.play().catch(() => {});
-
-      const pump = () => {
-        if (!recActive) return;
-        if (cancelToken && cancelToken.cancelled) {
-          finish(true);
-          return;
-        }
-        if (el.hiddenVideo.readyState >= 2) {
-          origCanvas.width = state.srcWidth;
-          origCanvas.height = state.srcHeight;
-          origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
-          refreshRotatedCanvas();
-          const fw = rotCanvas.width || state.srcWidth;
-          const fh = rotCanvas.height || state.srcHeight;
-          workCanvas.width = ew;
-          workCanvas.height = eh;
-          const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-          wctx.imageSmoothingEnabled = false;
-          wctx.drawImage(rotCanvas, 0, 0, fw, fh, 0, 0, ew, eh);
-          const procData = processPixels(wctx.getImageData(0, 0, ew, eh));
-          if (state.settings.visionMode) {
-            renderFullResVisionFrame(procData, ew, eh, hqVidCanvas);
-          } else {
-            hqVidCanvas.getContext("2d").putImageData(procData, 0, 0);
-          }
-          const pct = Math.min(96, ((performance.now() - tStart) / Math.max(200, expectedMs)) * 96);
-          setExportProgress(pct, `Recording MP4 (${ew}x${eh})...`);
-        }
-        if (recActive) requestAnimationFrame(pump);
-      };
-      requestAnimationFrame(pump);
-    });
-  }
-
-  async function exportVideoAsMP4(cancelToken = null) {
-    if (!state.objectUrl) throw new Error("No uploaded video loaded.");
-    const duration = el.hiddenVideo.duration;
-    if (!Number.isFinite(duration) || duration <= 0) {
-      throw new Error("Video metadata is still loading. Please try again in a moment.");
-    }
-
-    const steps = ((state.settings.rotationSteps % 4) + 4) % 4;
-    const rw = steps % 2 === 1 ? state.srcHeight : state.srcWidth;
-    const rh = steps % 2 === 1 ? state.srcWidth : state.srcHeight;
-    const ew = Math.max(16, (rw & ~1) || 16);
-    const eh = Math.max(16, (rh & ~1) || 16);
-    const speed = Math.max(0.5, state.settings.speed);
-    const pxCount = ew * eh;
-    const targetBitrate = pxCount >= 8000000 ? 36000000 : (pxCount >= 2000000 ? 14000000 : (pxCount >= 900000 ? 8000000 : 5000000));
-    const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
-
-    setExportProgress(2, `Preparing MP4 (${ew}x${eh})...`);
-    const rawResp = await fetch(state.objectUrl);
-    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
-    const rawBuf = await rawResp.arrayBuffer();
-    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
-    const srcFps = detectSourceFpsFromMP4(rawBuf);
-    const outFps = Math.max(15, Math.min(60, Math.round(srcFps * 100) / 100));
-
-    // Tier 1: Deterministic WebCodecs H.264 + AAC + Standard Faststart ISO-BMFF MP4 Muxer
-    const avcCfg = (typeof VideoEncoder !== "undefined" && typeof JeetuMP4Muxer !== "undefined")
-      ? await pickSupportedAvcConfig(ew, eh, Math.round(outFps), targetBitrate)
-      : null;
-
-    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
-
-    if (!avcCfg) {
-      setExportProgress(8, `Encoding MP4 (${ew}x${eh})...`);
-      const res = await exportVideoViaMediaRecorderMP4(base, ew, eh, Math.round(outFps), targetBitrate, cancelToken);
-      return { ...res, filename: `${base}_HQ.mp4` };
-    }
-
-    const outDuration = Math.max(0.05, duration / speed);
-    const totalFrames = Math.max(1, Math.round(outDuration * outFps));
-    const frameDurUs = Math.round(1000000 / outFps);
-    const kfInterval = Math.max(1, Math.round(outFps * 2));
-
-    const muxer = new JeetuMP4Muxer({ width: ew, height: eh, fps: outFps });
-
-    setExportProgress(6, `Encoding Audio AAC (${ew}x${eh})...`);
-    await encodeSyncedAudioAAC(rawBuf, speed, outDuration, muxer);
-    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
-
-    let vErr = null;
-    const vEnc = new VideoEncoder({
-      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-      error: e => { vErr = e; },
-    });
-    vEnc.configure(avcCfg);
-
-    const expVid = document.createElement("video");
-    expVid.muted = true;
-    expVid.playsInline = true;
-    expVid.preload = "auto";
-    expVid.src = state.objectUrl;
-    await new Promise((res, rej) => {
-      expVid.addEventListener("loadeddata", () => res(), { once: true });
-      expVid.addEventListener("error", () => rej(new Error("Failed to decode video frames for MP4 export.")), { once: true });
-      setTimeout(res, 2000);
-    });
-
-    const expRotCanvas = document.createElement("canvas");
-    expRotCanvas.width = rw;
-    expRotCanvas.height = rh;
-    const rctx = expRotCanvas.getContext("2d", { willReadFrequently: true });
-
-    const expWorkCanvas = document.createElement("canvas");
-    expWorkCanvas.width = ew;
-    expWorkCanvas.height = eh;
-    const ectx = expWorkCanvas.getContext("2d", { willReadFrequently: true });
-
-    const hqFrameCanvas = document.createElement("canvas");
-    hqFrameCanvas.width = ew;
-    hqFrameCanvas.height = eh;
-
-    try {
-      for (let fIdx = 0; fIdx < totalFrames; fIdx++) {
-        if (cancelToken && cancelToken.cancelled) {
-          throw new DOMException("Export cancelled by user.", "AbortError");
-        }
-        if (vErr) throw vErr;
-        const srcTime = Math.min(Math.max(0, duration - 0.002), (fIdx / outFps) * speed);
-        await seekVideoTo(expVid, srcTime);
-        if (cancelToken && cancelToken.cancelled) {
-          throw new DOMException("Export cancelled by user.", "AbortError");
-        }
-
-        rctx.save();
-        rctx.clearRect(0, 0, rw, rh);
-        rctx.translate(rw / 2, rh / 2);
-        rctx.rotate((steps * Math.PI) / 2);
-        rctx.drawImage(expVid, -state.srcWidth / 2, -state.srcHeight / 2, state.srcWidth, state.srcHeight);
-        rctx.restore();
-
-        ectx.imageSmoothingEnabled = false;
-        ectx.drawImage(expRotCanvas, 0, 0, rw, rh, 0, 0, ew, eh);
-        const procData = processPixels(ectx.getImageData(0, 0, ew, eh));
-
-        if (state.settings.visionMode) {
-          renderFullResVisionFrame(procData, ew, eh, hqFrameCanvas);
-        } else {
-          hqFrameCanvas.getContext("2d").putImageData(procData, 0, 0);
-        }
-
-        const vf = new VideoFrame(hqFrameCanvas, {
-          timestamp: fIdx * frameDurUs,
-          duration: frameDurUs,
-        });
-        vEnc.encode(vf, { keyFrame: (fIdx % kfInterval) === 0 });
-        vf.close();
-
-        while (vEnc.encodeQueueSize > 6 && !vErr && !(cancelToken && cancelToken.cancelled)) {
-          await new Promise(r => setTimeout(r, 4));
-        }
-        if (cancelToken && cancelToken.cancelled) {
-          throw new DOMException("Export cancelled by user.", "AbortError");
-        }
-
-        const pct = 10 + ((fIdx + 1) / totalFrames) * 85;
-        setExportProgress(pct, `Encoding MP4 (${ew}x${eh}) • ${fIdx + 1}/${totalFrames}`);
-      }
-
-      if (cancelToken && cancelToken.cancelled) {
-        throw new DOMException("Export cancelled by user.", "AbortError");
-      }
-      setExportProgress(97, "Finalizing MP4 container...");
-      await vEnc.flush();
-      if (vErr) throw vErr;
-      vEnc.close();
-
-      if (cancelToken && cancelToken.cancelled) {
-        throw new DOMException("Export cancelled by user.", "AbortError");
-      }
-      const mp4Blob = muxer.finalizeBlob();
-      const head = new Uint8Array(await mp4Blob.slice(0, 12).arrayBuffer());
-      const boxName = String.fromCharCode(head[4], head[5], head[6], head[7]);
-      if (boxName !== "ftyp") {
-        throw new Error("MP4 container verification failed (missing ftyp header).");
-      }
-      setExportProgress(100, "MP4 Export Ready!");
-      return { blob: mp4Blob, width: ew, height: eh, fps: outFps, filename: `${base}_HQ.mp4` };
-    } finally {
-      try { if (vEnc.state !== "closed") vEnc.close(); } catch (_) {}
-      expVid.pause();
-      expVid.removeAttribute("src");
-      expVid.load();
-      expRotCanvas.width = 0;
-      expWorkCanvas.width = 0;
-      hqFrameCanvas.width = 0;
-    }
-  }
-
-  async function saveHighQualityMedia() {
-    if (isExportingMedia || !state.srcWidth || !state.srcHeight) return;
-    const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
-
-    if (state.isImage) {
-      setSaveBusy(true, "Saving...");
-      const hqCanvas = document.createElement("canvas");
-      renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.visionMode ? 1920 : 3840);
-      hqCanvas.toBlob(blob => {
-        setSaveBusy(false);
-        if (!blob) {
-          showToast("Failed to save high-quality image.", "error");
-          return;
-        }
-        const dlName = `${base}_HQ.png`;
-        triggerBlobDownload(blob, dlName);
-        state.statusText = `Saved HQ Image (${hqCanvas.width}x${hqCanvas.height}): ${dlName}`;
-        showToast(`Downloaded HQ Image: ${dlName}`, "success");
-        syncUIState();
-      }, "image/png", 1.0);
-      return;
-    }
-
-    const wasPlaying = !el.hiddenVideo.paused && !el.hiddenVideo.ended;
-    const cancelToken = { cancelled: false, onAbort: null };
-    activeExportCancel = cancelToken;
-    setSaveBusy(true, "Exporting...");
-    state.statusText = "Exporting High-Quality MP4 Video...";
-    syncUIState();
-
-    try {
-      const res = await exportVideoAsMP4(cancelToken);
-      if (cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
-      triggerBlobDownload(res.blob, res.filename);
-      const mb = (res.blob.size / (1024 * 1024)).toFixed(2);
-      state.statusText = `Saved MP4 (${res.width}x${res.height} @ ${res.fps}fps): ${res.filename}`;
-      showToast(`MP4 Ready (${res.width}x${res.height}, ${mb} MB): ${res.filename}`, "success");
-    } catch (err) {
-      if (cancelToken.cancelled || (err && err.name === "AbortError")) {
-        state.statusText = "Video export cancelled";
-        showToast("Video export cancelled — no incomplete file saved.", "error");
-      } else {
-        const msg = (err && err.message) ? err.message : "Failed to export MP4 video.";
-        state.statusText = `Export Failed: ${msg}`;
-        showToast(`Video Export Error: ${msg}`, "error");
-      }
-    } finally {
-      activeExportCancel = null;
-      setSaveBusy(false);
-      if (wasPlaying && !state.videoUserPaused && el.hiddenVideo.src) {
-        el.hiddenVideo.play().catch(() => {});
-      }
+      const dlName = `${base}_HQ.png`;
+      triggerBlobDownload(blob, dlName);
+      state.statusText = `Saved HQ Image (${hqCanvas.width}x${hqCanvas.height}): ${dlName}`;
+      showToast(`Downloaded HQ Image: ${dlName}`, "success");
       syncUIState();
-    }
-  }
-
-  if (el.exportCancelBtn) {
-    el.exportCancelBtn.addEventListener("click", () => {
-      if (!activeExportCancel) return;
-      activeExportCancel.cancelled = true;
-      el.exportCancelBtn.disabled = true;
-      const sp = el.exportCancelBtn.querySelector("span");
-      if (sp) sp.textContent = "Cancelling...";
-      if (el.exportProgLabel) el.exportProgLabel.textContent = "Cancelling export...";
-      if (typeof activeExportCancel.onAbort === "function") activeExportCancel.onAbort();
-    });
+    }, "image/png", 1.0);
   }
 
   if (el.topSave) el.topSave.addEventListener("click", saveHighQualityMedia);

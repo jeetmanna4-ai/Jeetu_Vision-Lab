@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#070B14">
+  <meta name="theme-color" content="#000000">
   <title>Jeetu Vision Lab — Image & Video Analysis Platform</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -150,9 +150,9 @@
         <span id="ws-filename" class="filename-text"></span>
       </div>
       <div class="topbar-actions">
-        <button id="btn-top-save" class="btn btn-sm btn-primary" type="button" title="Save High Quality Image or Video">
+        <button id="btn-top-save" class="btn btn-sm btn-primary" type="button" title="Save High Quality Image">
           <svg class="ic"><use href="#icon-save"/></svg>
-          <span>Save</span>
+          <span>Save Image</span>
         </button>
         <button id="btn-mob-upload" class="btn btn-sm btn-default show-mobile" type="button" title="Upload / Replace">
           <svg class="ic"><use href="#icon-upload"/></svg>
@@ -369,27 +369,12 @@
     </nav>
   </div>
 
-  <!-- Toast Error/Success Banner & Floating Export Progress -->
-  <div id="export-progress-wrap" class="export-progress-wrap hidden" role="status" aria-live="polite">
-    <div class="export-progress-head">
-      <span id="export-progress-label">Exporting MP4 Video...</span>
-      <div class="export-progress-actions">
-        <span id="export-progress-pct" class="export-progress-pct">0%</span>
-        <button id="btn-export-cancel" class="btn btn-danger btn-export-cancel" type="button" title="Cancel Video Export">
-          <svg class="ic"><use href="#icon-close"/></svg><span>Cancel</span>
-        </button>
-      </div>
-    </div>
-    <div class="export-progress-track">
-      <div id="export-progress-fill" class="export-progress-fill" style="width:0%"></div>
-    </div>
-  </div>
+  <!-- Toast Error/Success Banner -->
   <div id="toast-banner" class="toast-banner hidden"></div>
 
   <!-- Hidden Video Source Element -->
   <video id="hidden-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="position:fixed;left:-9999px;width:1px;height:1px;opacity:0"></video>
 
-  <script src="mp4_muxer.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

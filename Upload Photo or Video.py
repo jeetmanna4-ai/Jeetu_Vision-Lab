@@ -26,7 +26,7 @@ TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
 FONT_SIZE = 6
-EMOJI_FONT_SIZE = -6
+EMOJI_FONT_SIZE = 0
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -77,27 +77,27 @@ LEFT_SIDEBAR_W = 212
 RIGHT_SIDEBAR_W = 300
 CONTROL_BAR_H = 52
 
-# Transparent Frosted Glass Dashboard Palette (Obsidian + Cyan/Indigo Studio)
-COL_BG = (6, 10, 20)            # #060A14
-COL_PANEL = (14, 24, 46)        # #0E182E (blitted with alpha)
-COL_CARD = (24, 39, 70)         # #182746 (blitted with alpha)
-COL_CARD_HOVER = (38, 61, 108)  # #263D6C
-COL_BORDER = (52, 74, 118)      # subtle glass rim
-COL_BORDER_LIGHT = (98, 136, 198)
-COL_GLASS_RIM = (148, 187, 255)
-COL_ACCENT = (14, 165, 233)     # #0EA5E9 (Luminous Sky-Cyan)
+# Pure Pitch-Black Aesthetic Studio Palette
+COL_BG = (0, 0, 0)               # #000000
+COL_PANEL = (10, 10, 13)         # #0A0A0D
+COL_CARD = (20, 20, 25)          # #141419
+COL_CARD_HOVER = (34, 34, 42)    # #22222A
+COL_BORDER = (44, 44, 52)
+COL_BORDER_LIGHT = (76, 76, 88)
+COL_GLASS_RIM = (212, 216, 224)
+COL_ACCENT = (14, 165, 233)
 COL_ACCENT_HOVER = (56, 189, 248)
-COL_ACCENT_SOFT = (18, 48, 86)
-COL_INDIGO = (99, 102, 241)     # #6366F1
-COL_GREEN = (16, 185, 129)      # #10B981
-COL_GREEN_SOFT = (14, 52, 44)
-COL_AMBER = (245, 158, 11)      # #F59E0B
-COL_RED = (244, 63, 94)         # #F43F5E
-COL_RED_SOFT = (66, 22, 38)
-COL_TEXT = (248, 250, 252)      # #F8FAFC
-COL_TEXT_MUTED = (184, 199, 220)
-COL_TEXT_DIM = (124, 143, 168)
-COL_TRACK = (46, 66, 106)
+COL_ACCENT_SOFT = (18, 30, 46)
+COL_INDIGO = (56, 189, 248)
+COL_GREEN = (16, 185, 129)
+COL_GREEN_SOFT = (14, 42, 34)
+COL_AMBER = (245, 158, 11)
+COL_RED = (244, 63, 94)
+COL_RED_SOFT = (54, 18, 28)
+COL_TEXT = (250, 250, 252)       # #FAFAFC
+COL_TEXT_MUTED = (180, 184, 194)
+COL_TEXT_DIM = (118, 122, 134)
+COL_TRACK = (46, 46, 56)
 
 
 # ===========================================================================
@@ -642,10 +642,13 @@ def _vision_font_to_effective_pt(font_pt):
     return 1.68 + ((f + 10.0) / 14.0) * 2.32
 
 
-def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
+def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, direct_eff=None):
     """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized VISION rendering (default or custom glyphs)."""
-    eff_base = _vision_font_to_effective_pt(base_font_size)
-    scaled_eff = min(96.0, max(1.5, eff_base * (max(1.0, float(zoom)) ** 0.42)))
+    if direct_eff is not None:
+        scaled_eff = min(96.0, max(1.5, float(direct_eff)))
+    else:
+        eff_base = _vision_font_to_effective_pt(base_font_size)
+        scaled_eff = min(96.0, max(1.5, eff_base * (max(1.0, float(zoom)) ** 0.42)))
     is_custom = not (isinstance(vision_chars, str) and vision_chars == VISION_CHARS)
     tokens = parse_custom_glyph_tokens(vision_chars) if isinstance(vision_chars, str) else list(vision_chars)
     has_wide = any(_is_emoji_token(tok) or any(ord(c) >= 0x2000 for c in tok) for tok in tokens) if is_custom else False
@@ -790,6 +793,7 @@ def _render_deep_vision_texture(
     apply_flash,
     flash_params,
     custom_tokens,
+    ref_win_w=None,
 ):
     """Smooth ultra-deep renderer (>=64x..5000x): progressive reveal of exact high-res emoji texture beyond ~100x."""
     win_w, win_h = surface.get_size()
@@ -799,7 +803,8 @@ def _render_deep_vision_texture(
     _, ref_cw, ref_ch, _ = get_font_for_zoom(Z_TEX_START, font_cache, active_chars, base_font_size)
     fh, fw = frame.shape[:2]
 
-    world_cols = max(64, int(round(Z_TEX_START * (win_w / max(1, ref_cw)))))
+    grid_ref_w = max(1, int(ref_win_w)) if ref_win_w else win_w
+    world_cols = max(64, int(round(Z_TEX_START * (grid_ref_w / max(1, ref_cw)))))
     world_rows = max(64, int(round(world_cols * (fh / max(1, fw)) * (ref_cw / max(1, ref_ch)))))
     vis_cols = world_cols / max(1.0, zoom)
     vis_rows = world_rows / max(1.0, zoom)
@@ -857,7 +862,7 @@ def _render_deep_vision_texture(
             target = np.array([232.0, 247.0, 255.0], dtype=np.float32)[None, :] if color_mode else 255.0
             tile_rgb[ar, ac] = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255)
 
-    out_rgb = np.full((win_h, win_w, 3), (6.0, 8.0, 12.0), dtype=np.float32)
+    out_rgb = np.zeros((win_h, win_w, 3), dtype=np.float32)
     tile_w = win_w / max(1e-6, vis_cols)
     tile_h = win_h / max(1e-6, vis_rows)
     reveal_alpha = _compute_emoji_reveal_alpha(zoom)
@@ -937,6 +942,7 @@ def render_vision_frame(
     view_cache=None,
     flash_params=None,
     custom_chars="",
+    direct_eff=None,
 ):
     """Render a BGR OpenCV frame as vectorized crisp VISION art (supports custom shapes, extreme deep zoom & Flash Effect)."""
     win_w, win_h = surface.get_size()
@@ -961,7 +967,7 @@ def render_vision_frame(
         )
 
     active_chars = tuple(custom_tokens) if is_custom else vision_chars
-    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size)
+    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size, direct_eff=direct_eff)
     cols = max(8, win_w // cell_w) if (zoom <= 1.001 and base_cols <= 0) else (base_cols if zoom <= 1.001 else max(1, win_w // cell_w))
     rows = max(8, win_h // cell_h) if (zoom <= 1.001 and base_rows <= 0) else (base_rows if zoom <= 1.001 else max(1, win_h // cell_h))
 
@@ -1016,7 +1022,7 @@ def render_vision_frame(
             gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
             color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
-        bg_vec = np.array([6, 8, 12], dtype=np.float32)[None, None, None, None, :]
+        bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
         if is_custom:
             k_len = len(custom_tokens)
             col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
@@ -1085,7 +1091,7 @@ def render_vision_frame(
     else:
         out_img = base_img
 
-    surface.fill((6, 8, 12))
+    surface.fill((0, 0, 0))
     ox = max(0, (win_w - cols * cell_w) // 2)
     oy = max(0, (win_h - rows * cell_h) // 2)
     vision_pg = pygame.image.frombuffer(out_img.tobytes(), (cols * cell_w, rows * cell_h), "RGB")
@@ -1136,7 +1142,7 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
     out_rgb = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
     bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
     if exact_size is not None and (bgr.shape[1] != ew or bgr.shape[0] != eh):
-        canvas = np.full((eh, ew, 3), (12, 8, 6), dtype=np.uint8)
+        canvas = np.zeros((eh, ew, 3), dtype=np.uint8)
         ox = max(0, (ew - bgr.shape[1]) // 2)
         oy = max(0, (eh - bgr.shape[0]) // 2)
         cw_c = min(ew - ox, bgr.shape[1])
@@ -1427,9 +1433,9 @@ def _make_mini_reset_button(size, modified=False, hovered=False):
         border = (253, 164, 175, 255) if hovered else (244, 63, 94, 245)
         fg = (255, 255, 255) if hovered else (255, 228, 230)
     else:
-        fill = (48, 76, 128, 215) if hovered else (28, 45, 80, 192)
-        border = (56, 189, 248, 255) if hovered else (148, 187, 255, 96)
-        fg = (248, 250, 252) if hovered else (203, 213, 225)
+        fill = (38, 38, 46, 224) if hovered else (24, 24, 30, 210)
+        border = (56, 189, 248, 255) if hovered else (255, 255, 255, 56)
+        fg = (255, 255, 255) if hovered else (228, 228, 231)
 
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -1658,23 +1664,13 @@ def _make_slider_knob(radius, active=False):
 
 
 def make_ambient_backdrop(w, h):
-    """Build a refined dark digital-tech backdrop with restrained cyan/indigo/emerald depth & precision grid."""
+    """Build a pure pitch-black studio backdrop with subtle neutral center depth."""
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     xn = x / max(1, w)
     yn = y / max(1, h)
     canvas = np.zeros((h, w, 3), dtype=np.float32)
-    canvas[:, :, 0] = 5.0
-    canvas[:, :, 1] = 8.0
-    canvas[:, :, 2] = 17.0
-
-    # Tasteful dark tech radial glows without visual clutter
-    g1 = np.exp(-(((xn - 0.14) * 1.45) ** 2 + ((yn - 0.12) * 1.75) ** 2) * 3.6)
-    g2 = np.exp(-(((xn - 0.88) * 1.45) ** 2 + ((yn - 0.16) * 1.75) ** 2) * 3.6)
-    g3 = np.exp(-(((xn - 0.50) * 1.35) ** 2 + ((yn - 0.94) * 1.85) ** 2) * 4.0)
-    for ch_idx, (c1, c2, c3) in enumerate(((14.0, 99.0, 16.0), (165.0, 102.0, 185.0), (233.0, 241.0, 129.0))):
-        canvas[:, :, ch_idx] += g1 * (c1 * 0.15) + g2 * (c2 * 0.14) + g3 * (c3 * 0.08)
-
-    # Clean silky ambient backdrop with zero background grid lines behind UI
+    g = np.exp(-(((xn - 0.50) * 1.35) ** 2 + ((yn - 0.45) * 1.45) ** 2) * 3.2)
+    canvas += g[:, :, None] * 14.0
     rgb = np.clip(canvas, 0, 255).astype(np.uint8)
     return pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB").convert()
 
@@ -1793,10 +1789,10 @@ class UIKit:
 
 def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hovered=False, enabled=True):
     if not enabled:
-        bg, border, fg = (15, 23, 42, 92), (148, 187, 255, 26), COL_TEXT_DIM
+        bg, border, fg = (16, 16, 20, 140), (255, 255, 255, 18), COL_TEXT_DIM
     elif variant == "primary":
-        bg = (56, 189, 248, 220) if hovered else (24, 138, 238, 208)
-        border = (186, 230, 253, 195) if hovered else (125, 211, 252, 165)
+        bg = (56, 189, 248, 224) if hovered else (2, 132, 199, 220)
+        border = (186, 230, 253, 195) if hovered else (56, 189, 248, 165)
         fg = (255, 255, 255)
     elif variant == "play_playing":
         bg = (14, 165, 233, 92) if hovered else (14, 165, 233, 56)
@@ -1807,16 +1803,16 @@ def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hove
         border = (110, 231, 183, 210) if hovered else (52, 211, 153, 165)
         fg = (209, 250, 229)
     elif variant == "danger":
-        bg = (225, 29, 72, 132) if hovered else (159, 18, 57, 74)
-        border = (253, 164, 175, 195) if hovered else (244, 63, 94, 135)
-        fg = (255, 255, 255) if hovered else (254, 205, 211)
+        bg = (225, 29, 72, 148) if hovered else (159, 18, 57, 88)
+        border = (253, 164, 175, 195) if hovered else (244, 63, 94, 140)
+        fg = (255, 255, 255) if hovered else (255, 228, 230)
     elif variant == "active":
-        bg = (14, 165, 233, 62)
-        border = (56, 189, 248, 175)
-        fg = (224, 242, 254)
+        bg = (255, 255, 255, 28)
+        border = (255, 255, 255, 88)
+        fg = (255, 255, 255)
     else:
-        bg = (38, 61, 108, 138) if hovered else (24, 39, 70, 104)
-        border = (56, 189, 248, 122) if hovered else (148, 187, 255, 44)
+        bg = (34, 34, 42, 210) if hovered else (22, 22, 28, 196)
+        border = (255, 255, 255, 92) if hovered else (255, 255, 255, 36)
         fg = COL_TEXT
 
     ui.glass_rect(screen, rect, 8, bg, border, 1, top_glint=enabled)
@@ -1834,11 +1830,11 @@ def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hove
 
 def draw_toggle_row(screen, ui, rect, label, checked, hovered=False, icon_name=None):
     if checked:
-        bg = (14, 165, 233, 46)
-        border = (56, 189, 248, 150)
+        bg = (14, 165, 233, 40)
+        border = (56, 189, 248, 138)
     else:
-        bg = (38, 61, 108, 132) if hovered else (24, 39, 70, 98)
-        border = (148, 187, 255, 76) if hovered else (148, 187, 255, 40)
+        bg = (34, 34, 42, 198) if hovered else (20, 20, 25, 186)
+        border = (255, 255, 255, 68) if hovered else (255, 255, 255, 32)
     ui.glass_rect(screen, rect, 8, bg, border, 1)
 
     lx = rect.x + 11
@@ -1902,7 +1898,7 @@ def draw_slider(
 
 
 def draw_histogram(screen, ui, rect, hist_tuple):
-    ui.glass_rect(screen, rect, 9, (6, 12, 24, 124), (148, 187, 255, 42), 1)
+    ui.glass_rect(screen, rect, 9, (4, 4, 6, 210), (255, 255, 255, 34), 1)
     if not hist_tuple:
         return
     r_h, g_h, b_h, l_h = hist_tuple
@@ -2513,41 +2509,105 @@ def run_viewer(color_mode=True):
 
     def save_high_quality_media():
         nonlocal status_msg
-        if raw_frame is None or bg_busy:
+        if raw_frame is None or not is_image:
             return
         base = os.path.splitext(os.path.basename(media_path or "jeetu_vision"))[0]
         init_dir = os.path.dirname(media_path) if media_path else os.getcwd()
-        if is_image:
-            out_path = choose_save_path(f"{base}_HQ.png", is_image=True, initial_dir=init_dir)
-            if not out_path:
-                return
-            try:
-                proc_full = apply_image_processing(raw_frame, settings)
+        out_path = choose_save_path(f"{base}_HQ.png", is_image=True, initial_dir=init_dir)
+        if not out_path:
+            return
+        try:
+            proc_full = apply_image_processing(raw_frame, settings)
+            fh, fw = proc_full.shape[:2]
+            target_max = min(3840, max(fw, fh, 1920 if settings.vision_mode else 2560))
+            sc = target_max / max(1, fw, fh)
+            ew = max(8, int(round(fw * sc)))
+            eh = max(8, int(round(fh * sc)))
+
+            if current_zoom <= 1.001:
                 if settings.vision_mode:
                     eff_pt = _vision_font_to_effective_pt(settings.vision_font_size)
                     hq_pt = max(6, min(32, int(round(eff_pt * 2.5))))
                     hq_tokens = parse_custom_glyph_tokens(settings.custom_pixel_chars)
                     hq_chars = tuple(hq_tokens) if hq_tokens else VISION_CHARS
                     glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, hq_pt)
-                    export_bgr = render_hq_vision_bgr(proc_full, settings, glyph_data)
+                    export_bgr = render_hq_vision_bgr(proc_full, settings, glyph_data, exact_size=(ew, eh))
                 else:
                     export_bgr = proc_full
-                ext = os.path.splitext(out_path)[1].lower()
-                if ext in (".jpg", ".jpeg"):
-                    ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_JPEG_QUALITY, 98])
-                elif ext == ".webp":
-                    ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_WEBP_QUALITY, 98])
+            elif settings.vision_mode and current_zoom >= Z_TEX_START:
+                ref_w = last_fit_rect.w if last_fit_rect.w > 16 else max(320, int(round(ew * 0.45)))
+                exp_surf = pygame.Surface((ew, eh))
+                custom_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
+                _render_deep_vision_texture(
+                    proc_full, exp_surf, vision_font_cache, VISION_CHARS,
+                    not settings.grayscale, current_zoom, current_pan_x, current_pan_y,
+                    settings.vision_font_size,
+                    (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
+                    time.perf_counter(), bool(settings.flash_enabled), settings.flash_tuple(),
+                    custom_toks, ref_win_w=ref_w,
+                )
+                rgb_arr = pygame.surfarray.array3d(exp_surf).transpose(1, 0, 2)
+                export_bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
+            elif settings.vision_mode:
+                vw = max(1e-4, fw / max(1.0, current_zoom))
+                vh = max(1e-4, fh / max(1.0, current_zoom))
+                x1 = max(0, min(fw - 1, int(round(current_pan_x))))
+                y1 = max(0, min(fh - 1, int(round(current_pan_y))))
+                x2 = min(fw, max(x1 + 1, int(round(current_pan_x + vw))))
+                y2 = min(fh, max(y1 + 1, int(round(current_pan_y + vh))))
+                crop_bgr = proc_full[y1:y2, x1:x2]
+                ref_w = last_fit_rect.w if last_fit_rect.w > 16 else max(320, int(round(ew * 0.45)))
+                exp_eff = _vision_font_to_effective_pt(settings.vision_font_size) * (current_zoom ** 0.42) * (ew / max(1, ref_w))
+                exp_surf = pygame.Surface((ew, eh))
+                render_vision_frame(
+                    crop_bgr, exp_surf, vision_font_cache, 0, 0, VISION_CHARS,
+                    color_mode=not settings.grayscale, zoom=1.0, pan_x=0.0, pan_y=0.0,
+                    base_font_size=settings.vision_font_size,
+                    boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
+                    anim_time=time.perf_counter(), apply_flash=bool(settings.flash_enabled),
+                    view_cache=None, flash_params=settings.flash_tuple(),
+                    custom_chars=settings.custom_pixel_chars, direct_eff=exp_eff,
+                )
+                rgb_arr = pygame.surfarray.array3d(exp_surf).transpose(1, 0, 2)
+                export_bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
+            else:
+                vw = fw / max(1.0, current_zoom)
+                vh = fh / max(1.0, current_zoom)
+                if vw < max(4.0, ew / 6.0):
+                    px_f = np.arange(ew, dtype=np.float64) + 0.5
+                    py_f = np.arange(eh, dtype=np.float64) + 0.5
+                    sx0 = max(0.0, current_pan_x)
+                    sy0 = max(0.0, current_pan_y)
+                    ix = np.clip(np.floor(sx0 + (px_f / max(1, ew)) * vw).astype(np.int32), 0, fw - 1)
+                    iy = np.clip(np.floor(sy0 + (py_f / max(1, eh)) * vh).astype(np.int32), 0, fh - 1)
+                    bgr_out = proc_full[np.ix_(iy, ix)].astype(np.float32)
+                    if (ew / max(1e-6, vw)) >= 6.0:
+                        er = np.zeros(ew, dtype=bool); er[:-1] = ix[:-1] != ix[1:]
+                        eb = np.zeros(eh, dtype=bool); eb[:-1] = iy[:-1] != iy[1:]
+                        bm = er[None, :] | eb[:, None]
+                        bgr_out[bm] *= 0.86
+                    export_bgr = np.clip(bgr_out, 0, 255).astype(np.uint8)
                 else:
-                    ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-                if not ok:
-                    raise IOError("Failed to write output image.")
-                status_msg = f"SAVED HQ IMAGE: {os.path.basename(out_path).upper()}"
-            except Exception as exc:
-                set_error(f"Save failed: {exc}")
-        else:
-            out_path = choose_save_path(f"{base}_HQ.mp4", is_image=False, initial_dir=init_dir)
-            if out_path:
-                start_video_export(out_path=out_path)
+                    x1 = max(0, min(fw - 1, int(round(current_pan_x))))
+                    y1 = max(0, min(fh - 1, int(round(current_pan_y))))
+                    x2 = min(fw, max(x1 + 1, int(round(current_pan_x + vw))))
+                    y2 = min(fh, max(y1 + 1, int(round(current_pan_y + vh))))
+                    crop_bgr = proc_full[y1:y2, x1:x2]
+                    interp_z = cv2.INTER_AREA if (crop_bgr.shape[1] > ew or crop_bgr.shape[0] > eh) else cv2.INTER_LANCZOS4
+                    export_bgr = cv2.resize(crop_bgr, (ew, eh), interpolation=interp_z)
+
+            ext = os.path.splitext(out_path)[1].lower()
+            if ext in (".jpg", ".jpeg"):
+                ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_JPEG_QUALITY, 98])
+            elif ext == ".webp":
+                ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_WEBP_QUALITY, 98])
+            else:
+                ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            if not ok:
+                raise IOError("Failed to write output image.")
+            status_msg = f"SAVED HQ IMAGE ({export_bgr.shape[1]}x{export_bgr.shape[0]}): {os.path.basename(out_path).upper()}"
+        except Exception as exc:
+            set_error(f"Save failed: {exc}")
 
     def clamp_pan(px, py, z, fw, fh):
         vw = fw / max(1.0, z)
@@ -2928,15 +2988,8 @@ def run_viewer(color_mode=True):
                             slider_visual.clear()
                             reprocess_current(use_proxy=False)
                             status_msg = "AUTO CLARITY RESET TO DEFAULT"
-                    elif clickable_rects.get("btn_export_video") and clickable_rects["btn_export_video"].collidepoint(event.pos):
+                    elif is_image and clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
                         save_high_quality_media()
-                    elif clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
-                        save_high_quality_media()
-                    elif bg_busy and clickable_rects.get("btn_cancel_export") and clickable_rects["btn_cancel_export"].collidepoint(event.pos):
-                        export_cancel_event.set()
-                        with bg_lock:
-                            bg_task_label = "Cancelling"
-                        status_msg = "Cancelling MP4 export..."
                     elif clickable_rects.get("zoom_slider_hit") and clickable_rects["zoom_slider_hit"].collidepoint(event.pos):
                         dragging_zoom_slider = True
                         last_zoom_slider_x = event.pos[0]
@@ -3133,9 +3186,9 @@ def run_viewer(color_mode=True):
         slider_hit_rects.clear()
 
         if screen_mode == "upload":
-            # Translucent Glass Top Header
-            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (14, 24, 46, 152), None, 0, top_glint=False)
-            pygame.draw.line(screen, (68, 96, 146), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            # Pure Pitch-Black Studio Top Header
+            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (10, 10, 13, 232), None, 0, top_glint=False)
+            pygame.draw.line(screen, (38, 38, 46), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
             pygame.draw.circle(screen, COL_ACCENT_HOVER, (22, TOPBAR_H // 2), 4)
             t1 = ui.text("Jeetu Vision Lab", "h2", COL_TEXT)
             t2 = ui.text("Image & Video Analysis Platform", "small", COL_TEXT_MUTED)
@@ -3145,7 +3198,7 @@ def run_viewer(color_mode=True):
             card_w = min(860, win_w - 80)
             card_h = min(560, win_h - 120)
             card = pygame.Rect((win_w - card_w) // 2, TOPBAR_H + (win_h - TOPBAR_H - card_h) // 2, card_w, card_h)
-            ui.glass_rect(screen, card, 14, (14, 24, 46, 144), (148, 187, 255, 44), 1)
+            ui.glass_rect(screen, card, 14, (10, 10, 13, 224), (255, 255, 255, 34), 1)
 
             if raw_frame is None:
                 drop_rect = card.inflate(-48, -48)
@@ -3154,32 +3207,32 @@ def run_viewer(color_mode=True):
                     screen,
                     drop_rect,
                     12,
-                    (28, 48, 86, 128) if is_hov else (18, 30, 56, 102),
-                    (56, 189, 248, 165) if is_hov else (148, 187, 255, 58),
+                    (18, 18, 22, 224) if is_hov else (7, 7, 9, 214),
+                    (255, 255, 255, 92) if is_hov else (255, 255, 255, 42),
                     1,
                 )
                 clickable_rects["up_drop"] = drop_rect
 
                 cx, cy = drop_rect.centerx, drop_rect.centery - 34
-                ui.glass_rect(screen, pygame.Rect(cx - 42, cy - 42, 84, 84), 42, (14, 165, 233, 56), (56, 189, 248, 155), 1)
+                ui.glass_rect(screen, pygame.Rect(cx - 42, cy - 42, 84, 84), 42, (24, 24, 30, 225), (255, 255, 255, 64), 1)
                 screen.blit(ui.upload_hero, (cx - ui.upload_hero.get_width() // 2, cy - ui.upload_hero.get_height() // 2))
 
                 ht = ui.text("Upload Image or Video for Analysis", "h1", COL_TEXT)
                 st = ui.text("Drag and drop a file anywhere here, or browse your computer", "body", COL_TEXT_MUTED)
-                ft = ui.text("Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV", "small", (183, 200, 226))
+                ft = ui.text("Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV", "small", (212, 212, 216))
                 screen.blit(ht, (cx - ht.get_width() // 2, cy + 54))
                 screen.blit(st, (cx - st.get_width() // 2, cy + 86))
                 pill_r = pygame.Rect(cx - ft.get_width() // 2 - 14, cy + 112, ft.get_width() + 28, 26)
-                ui.glass_rect(screen, pill_r, 13, (24, 39, 70, 118), (148, 187, 255, 50), 1)
+                ui.glass_rect(screen, pill_r, 13, (22, 22, 28, 228), (255, 255, 255, 36), 1)
                 screen.blit(ft, (pill_r.centerx - ft.get_width() // 2, pill_r.centery - ft.get_height() // 2))
 
                 btn_r = pygame.Rect(cx - 88, cy + 150, 176, 38)
                 draw_button(screen, ui, btn_r, "Choose File", "upload", "primary", btn_r.collidepoint(mouse_pos))
                 clickable_rects["up_browse"] = btn_r
             else:
-                # Large transparent preview stage with detected type, Remove, Replace, and Open Workspace
+                # Large preview stage with detected type, Remove, Replace, and Open Workspace
                 prev_box = pygame.Rect(card.x + 24, card.y + 20, card.w - 48, card.h - 116)
-                ui.glass_rect(screen, prev_box, 10, (6, 11, 22, 140), (148, 187, 255, 42), 1)
+                ui.glass_rect(screen, prev_box, 10, (0, 0, 0, 238), (255, 255, 255, 32), 1)
                 frect = compute_fit_rect(raw_frame.shape[1], raw_frame.shape[0], prev_box.inflate(-16, -16))
                 up_key = (id(raw_frame), frect.size)
                 if upload_preview_cache.get("key") != up_key:
@@ -3206,7 +3259,7 @@ def run_viewer(color_mode=True):
         elif is_maximized:
             # Borderless Maximize View occupying the entire application window
             ws_rect = pygame.Rect(0, 0, win_w, win_h)
-            pygame.draw.rect(screen, (4, 7, 14), ws_rect)
+            pygame.draw.rect(screen, (0, 0, 0), ws_rect)
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
                 fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
@@ -3222,56 +3275,36 @@ def run_viewer(color_mode=True):
             clickable_rects["btn_maximize"] = r_max
 
         else:
-            # --- 3-Pane Transparent Glass Dashboard Workspace ---
-            # 1. Floating Translucent Top Header Bar
-            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (14, 24, 46, 152), None, 0, top_glint=False)
-            pygame.draw.line(screen, (68, 96, 146), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            # --- 3-Pane Pure Black Studio Workspace ---
+            # 1. Floating Top Header Bar
+            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (10, 10, 13, 232), None, 0, top_glint=False)
+            pygame.draw.line(screen, (38, 38, 46), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
             pygame.draw.circle(screen, COL_ACCENT_HOVER, (18, TOPBAR_H // 2), 4)
             brand = ui.text("Jeetu Vision Lab", "h2", COL_TEXT)
             screen.blit(brand, (29, TOPBAR_H // 2 - brand.get_height() // 2))
 
             kind_tag = "IMAGE" if is_image else "VIDEO"
             badge_r = pygame.Rect(brand.get_width() + 40, 13, 52, 22)
-            ui.glass_rect(screen, badge_r, 6, (14, 165, 233, 48), (56, 189, 248, 145), 1)
-            bt = ui.text(kind_tag, "badge", (186, 230, 253))
+            ui.glass_rect(screen, badge_r, 6, (24, 24, 30, 220), (255, 255, 255, 56), 1)
+            bt = ui.text(kind_tag, "badge", (244, 244, 245))
             screen.blit(bt, (badge_r.centerx - bt.get_width() // 2, badge_r.centery - bt.get_height() // 2))
 
-            # Top-right High-Quality Save button
-            r_save = pygame.Rect(win_w - 116, 8, 100, 32)
-            draw_button(
-                screen, ui, r_save,
-                "Save" if not bg_busy else "Saving...", "save", "primary",
-                r_save.collidepoint(mouse_pos) and not bg_busy, enabled=not bg_busy,
-            )
-            clickable_rects["btn_save_hq"] = r_save
-
-            max_fn_w = max(80, r_save.x - badge_r.right - (380 if bg_busy else 28))
+            # Top-right Save Photo button (shown ONLY for images; videos cannot be saved)
+            if is_image:
+                r_save = pygame.Rect(win_w - 116, 8, 100, 32)
+                draw_button(screen, ui, r_save, "Save", "save", "primary", r_save.collidepoint(mouse_pos))
+                clickable_rects["btn_save_hq"] = r_save
+                max_fn_w = max(80, r_save.x - badge_r.right - 28)
+            else:
+                clickable_rects.pop("btn_save_hq", None)
+                max_fn_w = max(80, win_w - badge_r.right - 28)
             fname = ui.truncate(os.path.basename(media_path or "").upper(), "semi", max_fn_w)
             fname_surf = ui.text(fname, "semi", COL_TEXT)
             screen.blit(fname_surf, (badge_r.right + 12, TOPBAR_H // 2 - fname_surf.get_height() // 2))
 
-            # Progress indicator + Cancel button when exporting
-            if bg_busy:
-                with bg_lock:
-                    prog = bg_progress
-                    lbl = bg_task_label
-                r_cancel = pygame.Rect(r_save.x - 84, 10, 76, 28)
-                draw_button(
-                    screen, ui, r_cancel,
-                    "Cancel", None, "danger",
-                    r_cancel.collidepoint(mouse_pos) and not export_cancel_event.is_set(),
-                    enabled=not export_cancel_event.is_set(),
-                )
-                clickable_rects["btn_cancel_export"] = r_cancel
-                pbar = pygame.Rect(r_cancel.x - 148, 18, 138, 12)
-                ui.glass_rect(screen, pbar, 6, (30, 44, 74, 160), (148, 187, 255, 65), 1)
-                pygame.draw.rect(screen, COL_GREEN, (pbar.x, pbar.y, max(6, int(pbar.w * prog)), pbar.h), border_radius=6)
-                pt = ui.text(f"{lbl} {int(prog * 100)}%", "small", COL_TEXT_MUTED)
-                screen.blit(pt, (pbar.x - pt.get_width() - 10, 16))
-
-            # 2. Floating Frosted Glass Left Sidebar
+            # 2. Floating Black Left Sidebar
             left_card = pygame.Rect(8, TOPBAR_H + 8, LEFT_SIDEBAR_W - 14, win_h - TOPBAR_H - 16)
-            ui.glass_rect(screen, left_card, 12, (14, 24, 46, 188), (148, 187, 255, 58), 1)
+            ui.glass_rect(screen, left_card, 12, (10, 10, 13, 224), (255, 255, 255, 34), 1)
 
             nav_items = [
                 ("nav_upload", "Upload / Replace", "upload", False),
@@ -3297,9 +3330,9 @@ def run_viewer(color_mode=True):
             clickable_rects["nav_remove"] = r_rem_ws
             clickable_rects["nav_reset"] = r_rst_ws
 
-            # 3. Floating Frosted Glass Right Inspector Card (leaves footer clear for credit badge)
+            # 3. Floating Black Right Inspector Card
             right_card = pygame.Rect(win_w - RIGHT_SIDEBAR_W + 6, TOPBAR_H + 8, RIGHT_SIDEBAR_W - 14, win_h - TOPBAR_H - 42)
-            ui.glass_rect(screen, right_card, 12, (14, 24, 46, 188), (148, 187, 255, 58), 1)
+            ui.glass_rect(screen, right_card, 12, (10, 10, 13, 224), (255, 255, 255, 34), 1)
 
             rx = right_card.x + 12
             rw = right_card.w - 24
@@ -3386,23 +3419,23 @@ def run_viewer(color_mode=True):
 
                 # --- Custom Pixel Shape Section ---
                 shape_card = pygame.Rect(rx, cy, rw_t, 126)
-                ui.glass_rect(screen, shape_card, 10, (16, 28, 52, 130), (148, 187, 255, 55), 1)
+                ui.glass_rect(screen, shape_card, 10, (14, 14, 18, 220), (255, 255, 255, 34), 1)
                 sx, sw_in = shape_card.x + 10, shape_card.w - 20
                 sy = shape_card.y + 8
                 sh_ic = ui.icon("shape", COL_ACCENT_HOVER)
                 screen.blit(sh_ic, (sx, sy + 1))
                 screen.blit(ui.text("Custom Pixel Shape", "semi", COL_TEXT), (sx + sh_ic.get_width() + 7, sy))
                 st_txt = settings.custom_pixel_chars if settings.custom_pixel_chars else "Default"
-                st_badge = render_mixed_ui_surface(st_txt, 11, (186, 230, 253) if settings.custom_pixel_chars else COL_TEXT_MUTED)
+                st_badge = render_mixed_ui_surface(st_txt, 11, (244, 244, 245) if settings.custom_pixel_chars else COL_TEXT_MUTED)
                 bw_st = min(92, st_badge.get_width() + 12)
                 b_pill = pygame.Rect(shape_card.right - bw_st - 10, sy - 1, bw_st, 20)
-                ui.glass_rect(screen, b_pill, 5, (14, 165, 233, 62) if settings.custom_pixel_chars else (46, 66, 106, 120), (56, 189, 248, 140) if settings.custom_pixel_chars else None, 1)
+                ui.glass_rect(screen, b_pill, 5, (32, 32, 40, 220) if settings.custom_pixel_chars else (24, 24, 30, 190), (255, 255, 255, 72) if settings.custom_pixel_chars else None, 1)
                 screen.blit(st_badge, (b_pill.x + 6, b_pill.centery - st_badge.get_height() // 2))
                 sy += 26
 
                 inp_r = pygame.Rect(sx, sy, sw_in, 34)
-                inp_bord = (56, 189, 248, 220) if shape_input_focused else (148, 187, 255, 85)
-                ui.glass_rect(screen, inp_r, 7, (6, 12, 24, 185), inp_bord, 1)
+                inp_bord = (56, 189, 248, 220) if shape_input_focused else (255, 255, 255, 52)
+                ui.glass_rect(screen, inp_r, 7, (4, 4, 6, 235), inp_bord, 1)
                 clickable_rects["inp_custom_shape"] = inp_r.clip(tools_panel_body)
                 if shape_input_text:
                     txt_s = render_mixed_ui_surface(shape_input_text, 13, COL_TEXT)
@@ -3442,7 +3475,7 @@ def run_viewer(color_mode=True):
                 ]
                 flash_card_h = 56 + len(flash_sliders_spec) * 46
                 flash_card = pygame.Rect(rx, cy, rw_t, flash_card_h)
-                ui.glass_rect(screen, flash_card, 10, (16, 28, 52, 130), (148, 187, 255, 55), 1)
+                ui.glass_rect(screen, flash_card, 10, (14, 14, 18, 220), (255, 255, 255, 34), 1)
                 fx, fw_in = flash_card.x + 10, flash_card.w - 20
                 fy = flash_card.y + 8
                 t_flash = pygame.Rect(fx, fy, fw_in, 34)
@@ -3481,11 +3514,7 @@ def run_viewer(color_mode=True):
                 clickable_rects["btn_auto_reset"] = b_auto_rst.clip(tools_panel_body)
                 cy += 44
 
-                if not is_image:
-                    b_exp = pygame.Rect(rx, cy, rw_t, 38)
-                    draw_button(screen, ui, b_exp, "Export Processed Video", "save", "primary", b_exp.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=not bg_busy)
-                    clickable_rects["btn_export_video"] = b_exp.clip(tools_panel_body)
-                    cy += 46
+                clickable_rects.pop("btn_export_video", None)
 
                 b_rst_t = pygame.Rect(rx, cy, rw_t, 38)
                 draw_button(screen, ui, b_rst_t, "Reset Tools", "reset", "danger", b_rst_t.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=settings.has_tools_modified())
@@ -3516,9 +3545,9 @@ def run_viewer(color_mode=True):
                 ]
                 for k_lbl, v_lbl in rows_info:
                     card_r = pygame.Rect(rx, ry, rw, 30)
-                    ui.glass_rect(screen, card_r, 8, (24, 39, 70, 108), (148, 187, 255, 42), 1)
+                    ui.glass_rect(screen, card_r, 8, (18, 18, 22, 210), (255, 255, 255, 32), 1)
                     screen.blit(ui.text(k_lbl, "small", COL_TEXT_MUTED), (rx + 10, card_r.centery - 7))
-                    vt = ui.text(v_lbl, "mono", (224, 242, 254))
+                    vt = ui.text(v_lbl, "mono", (244, 244, 245))
                     screen.blit(vt, (card_r.right - vt.get_width() - 10, card_r.centery - vt.get_height() // 2))
                     ry += 36
 
@@ -3568,7 +3597,7 @@ def run_viewer(color_mode=True):
                 max(200, win_w - LEFT_SIDEBAR_W - RIGHT_SIDEBAR_W - 4),
                 max(200, win_h - TOPBAR_H - CONTROL_BAR_H - 16),
             )
-            ui.glass_rect(screen, ws_rect, 12, (8, 14, 28, 102), (148, 187, 255, 42), 1)
+            ui.glass_rect(screen, ws_rect, 12, (0, 0, 0, 240), (255, 255, 255, 32), 1)
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
                 fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
@@ -3583,14 +3612,14 @@ def run_viewer(color_mode=True):
             draw_button(screen, ui, r_max, "Maximize", "maximize", "default", r_max.collidepoint(mouse_pos))
             clickable_rects["btn_maximize"] = r_max
 
-            # Floating Frosted Glass Bottom Workspace Control Dock
+            # Floating Black Bottom Workspace Control Dock
             cbar = pygame.Rect(LEFT_SIDEBAR_W + 2, win_h - CONTROL_BAR_H, ws_rect.w, CONTROL_BAR_H - 8)
-            ui.glass_rect(screen, cbar, 12, (14, 24, 46, 152), (148, 187, 255, 44), 1)
+            ui.glass_rect(screen, cbar, 12, (10, 10, 13, 228), (255, 255, 255, 34), 1)
 
             bx = cbar.x + 12
             by = cbar.centery - 15
             r_zout = pygame.Rect(bx, by, 30, 30)
-            z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", (186, 230, 253))
+            z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", (244, 244, 245))
             pct_slot_w = 70
             r_zin = pygame.Rect(r_zout.right + 6 + pct_slot_w, by, 30, 30)
             reserved_right = 482 if not is_image else 402
@@ -3601,7 +3630,7 @@ def run_viewer(color_mode=True):
 
             draw_button(screen, ui, r_zout, "-", None, "default", r_zout.collidepoint(mouse_pos), enabled=(target_zoom > MIN_ZOOM + 1e-4))
             z_pill = pygame.Rect(r_zout.right + 4, by, pct_slot_w - 2, 30)
-            ui.glass_rect(screen, z_pill, 7, (14, 165, 233, 30), (56, 189, 248, 72), 1, top_glint=False)
+            ui.glass_rect(screen, z_pill, 7, (22, 22, 28, 225), (255, 255, 255, 42), 1, top_glint=False)
             screen.blit(z_pct, (z_pill.centerx - z_pct.get_width() // 2, z_pill.centery - z_pct.get_height() // 2))
             draw_button(screen, ui, r_zin, "+", None, "default", r_zin.collidepoint(mouse_pos))
 
