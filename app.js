@@ -1103,6 +1103,87 @@
     return sp;
   }
 
+  const defaultRefFillsCache = new Map();
+
+  function getDefaultRefFills() {
+    if (defaultRefFillsCache.has("v1")) return defaultRefFillsCache.get("v1");
+    const refPx = 16;
+    const probe = document.createElement("canvas").getContext("2d");
+    probe.font = `bold ${refPx}px Consolas, "Courier New", monospace`;
+    const rw = Math.max(8, Math.ceil(probe.measureText("A").width));
+    const rh = Math.max(10, Math.ceil(refPx * 1.15));
+    const rc = document.createElement("canvas");
+    rc.width = rw;
+    rc.height = rh;
+    const rctx = rc.getContext("2d", { willReadFrequently: true });
+    rctx.font = `bold ${refPx}px Consolas, "Courier New", monospace`;
+    rctx.textBaseline = "top";
+    const fills = [];
+    for (let i = 0; i < VISION_CHARS.length; i++) {
+      if (VISION_CHARS[i] === " ") { fills.push(0.0); continue; }
+      rctx.fillStyle = "#000";
+      rctx.fillRect(0, 0, rw, rh);
+      rctx.fillStyle = "#fff";
+      rctx.fillText(VISION_CHARS[i], 0, 0);
+      const d = rctx.getImageData(0, 0, rw, rh).data;
+      let sum = 0;
+      for (let p = 0; p < rw * rh; p++) sum += d[p * 4];
+      fills.push(sum / (255.0 * rw * rh));
+    }
+    defaultRefFillsCache.set("v1", fills);
+    return fills;
+  }
+
+  function calibrateGlyphMaskAlpha(alpha, targetFill) {
+    const len = alpha.length;
+    let sum = 0;
+    let nonZero = 0;
+    let maxV = 0;
+    for (let p = 0; p < len; p++) {
+      const v = alpha[p];
+      sum += v;
+      if (v > 0) nonZero++;
+      if (v > maxV) maxV = v;
+    }
+    if (maxV <= 2 || nonZero === 0 || targetFill <= 0) return alpha;
+
+    const targetSum = targetFill * 255.0 * len;
+    const scale = targetSum / Math.max(1, sum);
+    if (scale <= 1.0) {
+      for (let p = 0; p < len; p++) {
+        alpha[p] = Math.min(255, Math.max(0, Math.round(alpha[p] * scale)));
+      }
+      return alpha;
+    }
+
+    let linSum = 0;
+    for (let p = 0; p < len; p++) linSum += Math.min(255, alpha[p] * scale);
+    if (linSum >= targetSum * 0.96) {
+      for (let p = 0; p < len; p++) {
+        alpha[p] = Math.min(255, Math.round(alpha[p] * scale));
+      }
+      return alpha;
+    }
+
+    const invMax = 1.0 / maxV;
+    let lo = 0.08, hi = 1.0, bestG = 1.0;
+    for (let it = 0; it < 12; it++) {
+      const mid = 0.5 * (lo + hi);
+      let testSum = 0;
+      for (let p = 0; p < len; p++) {
+        if (alpha[p] > 0) testSum += Math.pow(alpha[p] * invMax, mid) * 255.0;
+      }
+      if (testSum < targetSum) hi = mid;
+      else { lo = mid; bestG = mid; }
+    }
+    for (let p = 0; p < len; p++) {
+      if (alpha[p] > 0) {
+        alpha[p] = Math.min(255, Math.max(1, Math.round(Math.pow(alpha[p] * invMax, bestG) * 255.0)));
+      }
+    }
+    return alpha;
+  }
+
   function visionFontToEffectivePt(fontPt) {
     const f = Math.max(-10, Number(fontPt));
     if (f >= 4) return f;
@@ -1140,6 +1221,7 @@
       gc.height = ch;
       const gctx = gc.getContext("2d", { willReadFrequently: true });
 
+      const refFills = getDefaultRefFills();
       if (useHiDownsample) {
         const hiSrc = document.createElement("canvas");
         hiSrc.width = 10;
@@ -1162,6 +1244,7 @@
           const d = gctx.getImageData(0, 0, cw, ch).data;
           const alpha = new Uint8Array(cw * ch);
           for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+          if (VISION_CHARS[i] !== " ") calibrateGlyphMaskAlpha(alpha, refFills[i]);
           masks.push(alpha);
           sprites.push(null);
         }
@@ -1178,6 +1261,7 @@
           const d = gctx.getImageData(0, 0, cw, ch).data;
           const alpha = new Uint8Array(cw * ch);
           for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+          if (VISION_CHARS[i] !== " ") calibrateGlyphMaskAlpha(alpha, refFills[i]);
           masks.push(alpha);
           sprites.push(null);
         }
@@ -1238,7 +1322,14 @@
           colorRgba[p4 + 2] = cd[p4 + 2];
           colorRgba[p4 + 3] = cd[p4 + 3];
         }
+        let hiSum = 0;
+        const hiLen = md.length / 4;
+        const hm = gctx.canvas.width > 0 ? null : null;
+        const hmd = hiSp.hiMaskCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, hiSp.texW, hiSp.texH).data;
+        for (let p = 0; p < hmd.length; p += 4) hiSum += hmd[p + 3];
+        const refEmojiFill = hiSum / (255.0 * Math.max(1, hiSp.texW * hiSp.texH));
         const sp = { isEmoji: hiSp.isEmoji, alpha, colorRgba };
+        calibrateGlyphMaskAlpha(alpha, refEmojiFill);
         seenSprites.set(tok, sp);
         masks.push(alpha);
         sprites.push(sp);
@@ -1277,13 +1368,31 @@
       if (maxX >= minX && maxY >= minY) {
         const bw = maxX - minX + 1;
         const bh = maxY - minY + 1;
-        const padX = Math.max(0.4, cw * 0.08);
-        const padY = Math.max(0.4, ch * 0.08);
+        const padX = cw <= 4 ? 0.0 : Math.max(0.4, cw * 0.08);
+        const padY = ch <= 4 ? 0.0 : Math.max(0.4, ch * 0.08);
         const scale = Math.min((cw - padX * 2) / bw, (ch - padY * 2) / bh);
         const dw = Math.max(1, bw * scale);
         const dh = Math.max(1, bh * scale);
         const dx = (cw - dw) * 0.5;
         const dy = (ch - dh) * 0.5;
+
+        // Compute true cropped reference fill fraction from crisp tmpCanvas so small fonts keep identical brightness
+        let refSum = 0;
+        for (let yy = minY; yy <= maxY; yy++) {
+          for (let xx = minX; xx <= maxX; xx++) {
+            const p = (yy * tmpSize + xx) * 4;
+            const a = td[p + 3];
+            if (a > 0) {
+              if (maxLum > 85 && minLum < 45) {
+                const lum = 0.299 * td[p] + 0.587 * td[p + 1] + 0.114 * td[p + 2];
+                refSum += a * (0.32 + 0.68 * Math.min(1, lum / Math.max(1, maxLum)));
+              } else {
+                refSum += a;
+              }
+            }
+          }
+        }
+        const refCropFill = (refSum / (255.0 * bw * bh)) * (dw * dh) / Math.max(1, cw * ch);
 
         gctx.clearRect(0, 0, cw, ch);
         gctx.imageSmoothingEnabled = true;
@@ -1302,6 +1411,7 @@
             alpha[p] = a;
           }
         }
+        calibrateGlyphMaskAlpha(alpha, Math.max(0.28, refCropFill));
       }
       const sp = { isEmoji: false, alpha, colorRgba: null };
       seenSprites.set(tok, sp);

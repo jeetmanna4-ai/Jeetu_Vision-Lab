@@ -94,9 +94,9 @@ COL_GREEN_SOFT = (14, 52, 44)
 COL_AMBER = (245, 158, 11)      # #F59E0B
 COL_RED = (244, 63, 94)         # #F43F5E
 COL_RED_SOFT = (66, 22, 38)
-COL_TEXT = (241, 245, 249)      # #F1F5F9
-COL_TEXT_MUTED = (159, 176, 199)
-COL_TEXT_DIM = (100, 116, 139)
+COL_TEXT = (248, 250, 252)      # #F8FAFC
+COL_TEXT_MUTED = (184, 199, 220)
+COL_TEXT_DIM = (124, 143, 168)
 COL_TRACK = (46, 66, 106)
 
 
@@ -550,8 +550,8 @@ def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
     y0, y1 = int(ys.min()), int(ys.max()) + 1
     crop = img.crop((x0, y0, x1, y1))
     bw, bh = crop.size
-    pad_x = max(0.4, cell_w * 0.08)
-    pad_y = max(0.4, cell_h * 0.08)
+    pad_x = 0.0 if cell_w <= 4 else max(0.4, cell_w * 0.08)
+    pad_y = 0.0 if cell_h <= 4 else max(0.4, cell_h * 0.08)
     scale = min((cell_w - pad_x * 2) / max(1, bw), (cell_h - pad_y * 2) / max(1, bh))
     dw = max(1, int(round(bw * scale)))
     dh = max(1, int(round(bh * scale)))
@@ -562,6 +562,7 @@ def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
     gd = np.array(cell_img, dtype=np.float32)
     alpha = gd[:, :, 3]
     op_mask = arr[:, :, 3] > 180
+    ref_crop_alpha = arr[:, :, 3].astype(np.float32)
     if np.any(op_mask):
         lum_orig = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
         max_lum = float(lum_orig[op_mask].max())
@@ -570,7 +571,67 @@ def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
             lum_c = 0.299 * gd[:, :, 0] + 0.587 * gd[:, :, 1] + 0.114 * gd[:, :, 2]
             mod = 0.32 + 0.68 * np.minimum(1.0, lum_c / max(1.0, max_lum))
             alpha = np.clip(alpha * mod, 0, 255)
-    return alpha.astype(np.uint16)
+            mod_ref = 0.32 + 0.68 * np.minimum(1.0, lum_orig / max(1.0, max_lum))
+            ref_crop_alpha = np.clip(ref_crop_alpha * mod_ref, 0, 255)
+    ref_fill = (float(np.mean(ref_crop_alpha)) / 255.0) * (dw * dh) / max(1, cell_w * cell_h)
+    return _calibrate_glyph_mask_u16(alpha.astype(np.uint16), max(0.28, ref_fill))
+
+
+_DEFAULT_REF_FILLS = None
+
+
+def _get_default_ref_fills():
+    """Measure crisp 16px Courier New fill fraction once per char so small/negative font sizes preserve exact brightness."""
+    global _DEFAULT_REF_FILLS
+    if _DEFAULT_REF_FILLS is not None:
+        return _DEFAULT_REF_FILLS
+    rf = pygame.font.SysFont("Courier New", 16, bold=True)
+    rw = max(8, rf.size("A")[0])
+    rh = max(10, rf.get_linesize())
+    fills = []
+    for ch in VISION_CHARS:
+        if ch == " ":
+            fills.append(0.0)
+            continue
+        gs = rf.render(ch, True, (255, 255, 255), (0, 0, 0))
+        arr = pygame.surfarray.array3d(gs)[:, :, 0].T
+        gh, gw = min(rh, arr.shape[0]), min(rw, arr.shape[1])
+        canvas = np.zeros((rh, rw), dtype=np.float32)
+        canvas[:gh, :gw] = arr[:gh, :gw]
+        fills.append(float(np.mean(canvas)) / 255.0)
+    _DEFAULT_REF_FILLS = fills
+    return fills
+
+
+def _calibrate_glyph_mask_u16(mask_u16, target_fill):
+    """Preserve exact cell brightness across all Vision font sizes (-10pt..18pt) without brightening empty gaps."""
+    arr = mask_u16.astype(np.float32)
+    cur_sum = float(arr.sum())
+    max_v = float(arr.max())
+    if max_v <= 2.0 or cur_sum <= 0.0 or target_fill <= 0.0:
+        return mask_u16
+    target_sum = float(target_fill) * 255.0 * float(arr.size)
+    scale = target_sum / cur_sum
+    if scale <= 1.0:
+        return np.clip(np.round(arr * scale), 0.0, 255.0).astype(np.uint16)
+
+    lin = np.minimum(255.0, arr * scale)
+    if float(lin.sum()) >= target_sum * 0.96:
+        return np.clip(np.round(lin), 0.0, 255.0).astype(np.uint16)
+
+    nz = arr > 0.0
+    if np.any(nz):
+        norm = arr[nz] / max_v
+        lo, hi, best_g = 0.08, 1.0, 1.0
+        for _ in range(12):
+            mid = 0.5 * (lo + hi)
+            if float(np.sum(np.power(norm, mid) * 255.0)) < target_sum:
+                hi = mid
+            else:
+                lo = mid
+                best_g = mid
+        arr[nz] = np.clip(np.round(np.power(norm, best_g) * 255.0), 1.0, 255.0)
+    return arr.astype(np.uint16)
 
 
 def _vision_font_to_effective_pt(font_pt):
@@ -597,6 +658,7 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
         if cached is not None:
             return cached
 
+        ref_fills = _get_default_ref_fills()
         if use_hi_ds:
             cell_h = max(2, int(round(scaled_eff * 1.18)))
             cell_w = max(2, int(round(cell_h * 0.65)))
@@ -607,7 +669,8 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
                     continue
                 gsurf = hi_font.render(ch, True, (255, 255, 255), (0, 0, 0))
                 arr = pygame.surfarray.array3d(gsurf)[:, :, 0].T
-                masks[idx] = cv2.resize(arr, (cell_w, cell_h), interpolation=cv2.INTER_AREA).astype(np.uint16)
+                ds = cv2.resize(arr, (cell_w, cell_h), interpolation=cv2.INTER_AREA).astype(np.uint16)
+                masks[idx] = _calibrate_glyph_mask_u16(ds, ref_fills[idx])
             font_cache[cache_key] = (hi_font, cell_w, cell_h, masks)
             return font_cache[cache_key]
 
@@ -624,6 +687,7 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
             arr = pygame.surfarray.array3d(gsurf)[:, :, 0].T  # (gh, gw)
             gh, gw = min(cell_h, arr.shape[0]), min(cell_w, arr.shape[1])
             masks[idx, :gh, :gw] = arr[:gh, :gw]
+            masks[idx] = _calibrate_glyph_mask_u16(masks[idx], ref_fills[idx])
 
         font_cache[cache_key] = (font, cell_w, cell_h, masks)
         return font_cache[cache_key]
@@ -648,8 +712,10 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
         else:
             if _is_emoji_token(tok):
                 is_c, hi_sil, hi_col = _get_hi_res_emoji_sprite(tok, has_wide, True)
+                ref_emoji_fill = float(np.mean(hi_sil)) / 255.0
                 interp_d = cv2.INTER_AREA if cell_w < hi_sil.shape[1] else cv2.INTER_CUBIC
                 m = cv2.resize(hi_sil, (cell_w, cell_h), interpolation=interp_d).astype(np.uint16)
+                m = _calibrate_glyph_mask_u16(m, ref_emoji_fill)
                 c_sp = cv2.resize(hi_col, (cell_w, cell_h), interpolation=interp_d).astype(np.uint8)
             else:
                 m = _rasterize_custom_glyph_mask(tok, cell_w, cell_h)
@@ -1320,76 +1386,91 @@ def _round_line(d, p1, p2, col, width):
 
 
 def _draw_reset_vector(d, c_x, c_y, r, sw, col):
-    """Draw a sharp 4x-supersampled counter-clockwise reset symbol (clean arc + geometric chevron)."""
+    """Draw a sharp 4x-supersampled counter-clockwise reset symbol with flush tip chevron."""
     pts = []
     steps = 110
+    start_deg = 135.0
+    end_deg = -135.0
     for i in range(steps + 1):
-        ang = math.radians(180.0 - (265.0 * i / steps))
+        ang = math.radians(start_deg + (end_deg - start_deg) * (i / steps))
         pts.append((c_x + r * math.cos(ang), c_y + r * math.sin(ang)))
     rad = sw / 2.0
     for px, py in pts:
         d.ellipse([px - rad, py - rad, px + rad, py + rad], fill=col)
 
-    end_ang = math.radians(-145.0)
+    end_ang = math.radians(end_deg)
     ex = c_x + r * math.cos(end_ang)
     ey = c_y + r * math.sin(end_ang)
-    arm = r * 0.50
+    arm = r * 0.56
     _round_line(d, (ex, ey - arm), (ex, ey), col, sw)
-    _round_line(d, (ex, ey), (ex + arm, ey), col, sw)
+    _round_line(d, (ex + arm, ey), (ex, ey), col, sw)
+
+
+def _downsample_mono_icon(mask_l, size, color_rgb):
+    """Box-downsample a crisp 4x grayscale mask and apply uniform RGB color (zero black fringe / ringing)."""
+    m_small = mask_l.resize((size, size), Image.BOX)
+    rgba = Image.new("RGBA", (size, size), (*color_rgb[:3], 255))
+    rgba.putalpha(m_small)
+    return _pil_to_surface(rgba)
 
 
 def _make_mini_reset_button(size, modified=False, hovered=False):
-    """Build a 4x-supersampled circular per-slider reset icon button with crisp anti-aliasing."""
+    """Build a crisp 4x-supersampled circular per-slider reset button without dark fringe ringing."""
     scale = 4
     S = size * scale
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
     c = S / 2.0
     pad = scale * 1.0
-    bw = scale * 1.15
+    bw = max(2, int(round(scale * 1.1)))
 
     if modified:
-        fill = (210, 38, 72, 228) if hovered else (110, 22, 46, 185)
-        border = (253, 164, 175, 255) if hovered else (244, 63, 94, 235)
-        fg = (255, 255, 255, 255) if hovered else (254, 205, 211, 255)
+        fill = (210, 38, 72, 232) if hovered else (122, 24, 52, 210)
+        border = (253, 164, 175, 255) if hovered else (244, 63, 94, 245)
+        fg = (255, 255, 255) if hovered else (255, 228, 230)
     else:
-        fill = (46, 72, 122, 195) if hovered else (24, 39, 70, 156)
-        border = (56, 189, 248, 255) if hovered else (148, 187, 255, 76)
-        fg = (241, 245, 249, 255) if hovered else (188, 208, 234, 255)
+        fill = (48, 76, 128, 215) if hovered else (28, 45, 80, 192)
+        border = (56, 189, 248, 255) if hovered else (148, 187, 255, 96)
+        fg = (248, 250, 252) if hovered else (203, 213, 225)
 
-    d.ellipse([pad, pad, S - pad, S - pad], fill=fill, outline=border, width=max(2, int(round(bw))))
-    _draw_reset_vector(d, c + S * 0.02, c, S * 0.24, max(3, int(round(S * 0.078))), fg)
-    img = img.resize((size, size), Image.LANCZOS)
-    return _pil_to_surface(img)
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([pad, pad, S - pad, S - pad], fill=fill, outline=border, width=bw)
+    bg_down = img.resize((size, size), Image.BOX)
+
+    fg_m = Image.new("L", (S, S), 0)
+    fd = ImageDraw.Draw(fg_m)
+    _draw_reset_vector(fd, c, c, S * 0.25, max(3, int(round(S * 0.082))), 255)
+    fg_rgba = Image.new("RGBA", (size, size), (*fg, 255))
+    fg_rgba.putalpha(fg_m.resize((size, size), Image.BOX))
+
+    out = Image.alpha_composite(bg_down, fg_rgba)
+    return _pil_to_surface(out)
 
 
 def _make_icon(kind, size, color):
-    """Draw clean, modern 4x-supersampled minimalist studio icons."""
+    """Draw clean, modern 4x-supersampled minimalist studio icons with zero haloing."""
     scale = 4
     S = size * scale
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    col = (*color, 255)
+    mask = Image.new("L", (S, S), 0)
+    d = ImageDraw.Draw(mask)
     c = S / 2.0
-    sw = max(2, int(round(S * 0.085)))
+    sw = max(3, int(round(S * 0.086)))
 
     if kind == "upload":
-        _round_line(d, (c, S * 0.62), (c, S * 0.22), col, sw)
-        _round_line(d, (c, S * 0.22), (S * 0.34, S * 0.38), col, sw)
-        _round_line(d, (c, S * 0.22), (S * 0.66, S * 0.38), col, sw)
-        _round_line(d, (S * 0.20, S * 0.62), (S * 0.20, S * 0.80), col, sw)
-        _round_line(d, (S * 0.20, S * 0.80), (S * 0.80, S * 0.80), col, sw)
-        _round_line(d, (S * 0.80, S * 0.80), (S * 0.80, S * 0.62), col, sw)
+        _round_line(d, (c, S * 0.62), (c, S * 0.20), 255, sw)
+        _round_line(d, (c, S * 0.20), (S * 0.32, S * 0.38), 255, sw)
+        _round_line(d, (c, S * 0.20), (S * 0.68, S * 0.38), 255, sw)
+        _round_line(d, (S * 0.19, S * 0.64), (S * 0.19, S * 0.82), 255, sw)
+        _round_line(d, (S * 0.19, S * 0.82), (S * 0.81, S * 0.82), 255, sw)
+        _round_line(d, (S * 0.81, S * 0.82), (S * 0.81, S * 0.64), 255, sw)
 
     elif kind == "tools":
-        # Clean mixer sliders with hollow dark-punched rings so slider bars never cross through ring interiors
-        for y_r, x_r in ((0.26, 0.34), (0.50, 0.68), (0.74, 0.42)):
+        for y_r, x_r in ((0.25, 0.42), (0.50, 0.67), (0.75, 0.33)):
             y = S * y_r
             kx = S * x_r
-            kr = S * 0.095
-            _round_line(d, (S * 0.16, y), (kx - kr, y), col, sw)
-            _round_line(d, (kx + kr, y), (S * 0.84, y), col, sw)
-            d.ellipse([kx - kr, y - kr, kx + kr, y + kr], fill=(0, 0, 0, 0), outline=col, width=sw)
+            kr = S * 0.092
+            _round_line(d, (S * 0.17, y), (kx - kr, y), 255, sw)
+            _round_line(d, (kx + kr, y), (S * 0.83, y), 255, sw)
+            d.ellipse([kx - kr, y - kr, kx + kr, y + kr], fill=0, outline=255, width=sw)
 
     elif kind == "shape":
         r0 = int(round(S * 0.17))
@@ -1399,114 +1480,108 @@ def _make_icon(kind, size, color):
         rad = max(2, int(round(S * 0.07)))
         for x0, y0, x1, y1, filled in ((r0, r0, r1, r1, False), (r2, r0, r3, r1, True), (r0, r2, r1, r3, False), (r2, r2, r3, r3, False)):
             if filled:
-                d.rounded_rectangle([x0, y0, x1, y1], radius=rad, fill=col)
+                d.rounded_rectangle([x0, y0, x1, y1], radius=rad, fill=255)
             else:
-                d.rounded_rectangle([x0, y0, x1, y1], radius=rad, outline=col, width=sw)
+                d.rounded_rectangle([x0, y0, x1, y1], radius=rad, outline=255, width=sw)
 
     elif kind == "flash":
         d.polygon([
-            (S * 0.54, S * 0.11),
-            (S * 0.21, S * 0.55),
-            (S * 0.46, S * 0.55),
-            (S * 0.40, S * 0.89),
-            (S * 0.79, S * 0.43),
-            (S * 0.53, S * 0.43),
-        ], fill=col)
+            (S * 0.55, S * 0.10),
+            (S * 0.21, S * 0.56),
+            (S * 0.46, S * 0.56),
+            (S * 0.40, S * 0.90),
+            (S * 0.79, S * 0.44),
+            (S * 0.54, S * 0.44),
+        ], fill=255)
 
     elif kind == "analysis":
-        # Crisp rounded bar chart + baseline
-        _round_line(d, (S * 0.16, S * 0.82), (S * 0.84, S * 0.82), col, sw)
-        bars = ((0.22, 0.50, 0.76), (0.44, 0.22, 0.76), (0.66, 0.36, 0.76))
+        _round_line(d, (S * 0.17, S * 0.83), (S * 0.83, S * 0.83), 255, sw)
+        bars = ((0.21, 0.48, 0.74), (0.435, 0.21, 0.74), (0.66, 0.35, 0.74))
         bw = S * 0.13
         for bx, top, bot in bars:
-            d.rounded_rectangle([S * bx, S * top, S * bx + bw, S * bot], radius=S * 0.04, fill=col)
+            d.rounded_rectangle([S * bx, S * top, S * bx + bw, S * bot], radius=S * 0.04, fill=255)
 
     elif kind == "changes":
-        # Clean 4-point sparkle + secondary micro-star
         def star(cx, cy, r_out, r_in):
             pts = []
             for i in range(8):
                 a = math.radians(i * 45)
                 r = r_out if i % 2 == 0 else r_in
                 pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-            d.polygon(pts, fill=col)
+            d.polygon(pts, fill=255)
 
-        star(S * 0.46, S * 0.52, S * 0.34, S * 0.11)
-        star(S * 0.76, S * 0.24, S * 0.14, S * 0.05)
+        star(S * 0.46, S * 0.54, S * 0.34, S * 0.11)
+        star(S * 0.77, S * 0.23, S * 0.14, S * 0.05)
 
     elif kind == "settings":
-        # Precision 6-tooth cog
         r_out = S * 0.39
         r_base = S * 0.28
         r_in = S * 0.13
-        for k in range(6):
-            a = math.radians(k * 60)
+        for k in range(8):
+            a = math.radians(k * 45)
             p1 = (c + r_base * math.cos(a), c + r_base * math.sin(a))
             p2 = (c + r_out * math.cos(a), c + r_out * math.sin(a))
-            _round_line(d, p1, p2, col, int(round(sw * 1.45)))
-        d.ellipse([c - r_base, c - r_base, c + r_base, c + r_base], outline=col, width=sw)
-        d.ellipse([c - r_in, c - r_in, c + r_in, c + r_in], outline=col, width=sw)
+            _round_line(d, p1, p2, 255, int(round(sw * 1.25)))
+        d.ellipse([c - r_base, c - r_base, c + r_base, c + r_base], fill=0, outline=255, width=sw)
+        d.ellipse([c - r_in, c - r_in, c + r_in, c + r_in], fill=0, outline=255, width=sw)
 
     elif kind == "reset":
-        _draw_reset_vector(d, c + S * 0.01, c + S * 0.02, S * 0.29, max(3, int(round(S * 0.088))), col)
+        _draw_reset_vector(d, c, c, S * 0.31, max(3, int(round(S * 0.088))), 255)
 
     elif kind == "rotate":
         pts = []
-        r = S * 0.29
-        c_x = c - S * 0.01
-        c_y = c + S * 0.02
+        r = S * 0.31
+        start_deg = 45.0
+        end_deg = 315.0  # Clockwise arc ending cleanly at 1:30 (-45 deg)
         steps = 110
         for i in range(steps + 1):
-            ang = math.radians(0.0 + (265.0 * i / steps))
-            pts.append((c_x + r * math.cos(ang), c_y + r * math.sin(ang)))
-        sw_r = max(3, int(round(S * 0.088)))
-        rad = sw_r / 2.0
+            ang = math.radians(start_deg + (end_deg - start_deg) * (i / steps))
+            pts.append((c + r * math.cos(ang), c + r * math.sin(ang)))
+        rad = sw / 2.0
         for px, py in pts:
-            d.ellipse([px - rad, py - rad, px + rad, py + rad], fill=col)
-        end_ang = math.radians(-35.0)
-        ex = c_x + r * math.cos(end_ang)
-        ey = c_y + r * math.sin(end_ang)
-        arm = r * 0.50
-        _round_line(d, (ex, ey - arm), (ex, ey), col, sw_r)
-        _round_line(d, (ex, ey), (ex - arm, ey), col, sw_r)
+            d.ellipse([px - rad, py - rad, px + rad, py + rad], fill=255)
+        end_ang = math.radians(-45.0)
+        ex = c + r * math.cos(end_ang)
+        ey = c + r * math.sin(end_ang)
+        arm = r * 0.56
+        _round_line(d, (ex, ey - arm), (ex, ey), 255, sw)
+        _round_line(d, (ex - arm, ey), (ex, ey), 255, sw)
 
     elif kind == "save":
-        # Crisp modern download tray + arrow matching Web studio Save icon
-        _round_line(d, (c, S * 0.16), (c, S * 0.60), col, sw)
-        _round_line(d, (c, S * 0.60), (S * 0.34, S * 0.43), col, sw)
-        _round_line(d, (c, S * 0.60), (S * 0.66, S * 0.43), col, sw)
-        _round_line(d, (S * 0.18, S * 0.68), (S * 0.18, S * 0.82), col, sw)
-        _round_line(d, (S * 0.18, S * 0.82), (S * 0.82, S * 0.82), col, sw)
-        _round_line(d, (S * 0.82, S * 0.82), (S * 0.82, S * 0.68), col, sw)
+        _round_line(d, (c, S * 0.17), (c, S * 0.60), 255, sw)
+        _round_line(d, (c, S * 0.60), (S * 0.32, S * 0.42), 255, sw)
+        _round_line(d, (c, S * 0.60), (S * 0.68, S * 0.42), 255, sw)
+        _round_line(d, (S * 0.19, S * 0.66), (S * 0.19, S * 0.83), 255, sw)
+        _round_line(d, (S * 0.19, S * 0.83), (S * 0.81, S * 0.83), 255, sw)
+        _round_line(d, (S * 0.81, S * 0.83), (S * 0.81, S * 0.66), 255, sw)
 
     elif kind == "trash":
-        _round_line(d, (S * 0.20, S * 0.28), (S * 0.80, S * 0.28), col, sw)
-        d.rounded_rectangle([S * 0.38, S * 0.17, S * 0.62, S * 0.28], radius=S * 0.03, outline=col, width=max(2, sw - 1))
-        d.rounded_rectangle([S * 0.27, S * 0.28, S * 0.73, S * 0.83], radius=S * 0.07, outline=col, width=sw)
-        _round_line(d, (S * 0.43, S * 0.44), (S * 0.43, S * 0.69), col, max(2, sw - 1))
-        _round_line(d, (S * 0.57, S * 0.44), (S * 0.57, S * 0.69), col, max(2, sw - 1))
+        _round_line(d, (S * 0.19, S * 0.29), (S * 0.81, S * 0.29), 255, sw)
+        d.rounded_rectangle([S * 0.38, S * 0.17, S * 0.62, S * 0.29], radius=S * 0.03, outline=255, width=max(2, sw - 1))
+        d.rounded_rectangle([S * 0.27, S * 0.29, S * 0.73, S * 0.83], radius=S * 0.07, outline=255, width=sw)
+        _round_line(d, (S * 0.43, S * 0.44), (S * 0.43, S * 0.69), 255, max(2, sw - 1))
+        _round_line(d, (S * 0.57, S * 0.44), (S * 0.57, S * 0.69), 255, max(2, sw - 1))
 
     elif kind == "pause":
-        d.rounded_rectangle([S * 0.24, S * 0.18, S * 0.42, S * 0.82], radius=S * 0.06, fill=col)
-        d.rounded_rectangle([S * 0.58, S * 0.18, S * 0.76, S * 0.82], radius=S * 0.06, fill=col)
+        d.rounded_rectangle([S * 0.25, S * 0.19, S * 0.42, S * 0.81], radius=S * 0.06, fill=255)
+        d.rounded_rectangle([S * 0.58, S * 0.19, S * 0.75, S * 0.81], radius=S * 0.06, fill=255)
 
     elif kind == "play":
-        d.polygon([(S * 0.28, S * 0.18), (S * 0.82, S * 0.50), (S * 0.28, S * 0.82)], fill=col)
+        d.polygon([(S * 0.28, S * 0.18), (S * 0.82, S * 0.50), (S * 0.28, S * 0.82)], fill=255)
 
     elif kind == "maximize":
         m0, m1, arm = S * 0.19, S * 0.81, S * 0.22
         for x0, y0, dx, dy in ((m0, m0, 1, 1), (m1, m0, -1, 1), (m0, m1, 1, -1), (m1, m1, -1, -1)):
-            _round_line(d, (x0, y0), (x0 + dx * arm, y0), col, sw)
-            _round_line(d, (x0, y0), (x0, y0 + dy * arm), col, sw)
+            _round_line(d, (x0, y0), (x0 + dx * arm, y0), 255, sw)
+            _round_line(d, (x0, y0), (x0, y0 + dy * arm), 255, sw)
 
     elif kind == "restore":
         m0, m1, off = S * 0.18, S * 0.82, S * 0.21
         for px, py, dx, dy in ((m0 + off, m0 + off, -1, -1), (m1 - off, m0 + off, 1, -1), (m0 + off, m1 - off, -1, 1), (m1 - off, m1 - off, 1, 1)):
-            _round_line(d, (px, py), (px + dx * S * 0.18, py), col, sw)
-            _round_line(d, (px, py), (px, py + dy * S * 0.18), col, sw)
+            _round_line(d, (px, py), (px + dx * S * 0.18, py), 255, sw)
+            _round_line(d, (px, py), (px, py + dy * S * 0.18), 255, sw)
 
-    img = img.resize((size, size), Image.LANCZOS)
-    return _pil_to_surface(img)
+    return _downsample_mono_icon(mask, size, color)
 
 
 def render_mixed_ui_surface(text_str, font_size, color):
@@ -1599,10 +1674,7 @@ def make_ambient_backdrop(w, h):
     for ch_idx, (c1, c2, c3) in enumerate(((14.0, 99.0, 16.0), (165.0, 102.0, 185.0), (233.0, 241.0, 129.0))):
         canvas[:, :, ch_idx] += g1 * (c1 * 0.15) + g2 * (c2 * 0.14) + g3 * (c3 * 0.08)
 
-    # Subtle 36px precision telemetry micro-grid
-    grid_mask = ((np.arange(h)[:, None] % 36) == 0) | ((np.arange(w)[None, :] % 36) == 0)
-    canvas[grid_mask] += np.array([5.0, 7.0, 12.0], dtype=np.float32)
-
+    # Clean silky ambient backdrop with zero background grid lines behind UI
     rgb = np.clip(canvas, 0, 255).astype(np.uint8)
     return pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB").convert()
 
@@ -3199,7 +3271,7 @@ def run_viewer(color_mode=True):
 
             # 2. Floating Frosted Glass Left Sidebar
             left_card = pygame.Rect(8, TOPBAR_H + 8, LEFT_SIDEBAR_W - 14, win_h - TOPBAR_H - 16)
-            ui.glass_rect(screen, left_card, 12, (14, 24, 46, 144), (148, 187, 255, 44), 1)
+            ui.glass_rect(screen, left_card, 12, (14, 24, 46, 188), (148, 187, 255, 58), 1)
 
             nav_items = [
                 ("nav_upload", "Upload / Replace", "upload", False),
@@ -3227,7 +3299,7 @@ def run_viewer(color_mode=True):
 
             # 3. Floating Frosted Glass Right Inspector Card (leaves footer clear for credit badge)
             right_card = pygame.Rect(win_w - RIGHT_SIDEBAR_W + 6, TOPBAR_H + 8, RIGHT_SIDEBAR_W - 14, win_h - TOPBAR_H - 42)
-            ui.glass_rect(screen, right_card, 12, (14, 24, 46, 144), (148, 187, 255, 44), 1)
+            ui.glass_rect(screen, right_card, 12, (14, 24, 46, 188), (148, 187, 255, 58), 1)
 
             rx = right_card.x + 12
             rw = right_card.w - 24
