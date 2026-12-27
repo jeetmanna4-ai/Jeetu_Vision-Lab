@@ -6,7 +6,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ## 📁 Files in This Repository
 
-- **`index.html`**, **`styles.css`**, **`app.js`** — Fully responsive Web Application (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
+- **`index.html`**, **`styles.css`**, **`mp4_muxer.js`**, **`app.js`** — Fully responsive Web Application with in-browser ISO-BMFF H.264/AAC MP4 muxing (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
 - **`Upload Photo or Video.py`** — Standalone Desktop Python application (Upload Interface + 3-Pane Analysis Workspace + OpenCV/NumPy Processing & 160 FPS Vision Engine).
 - **`LICENSE`** — MIT License (Copyright © 2026 Jeetu).
 - **`README.md`** — Setup and usage guide.
@@ -19,7 +19,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
   ```bash
   python -m http.server 8000
   ```
-- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom** and an interactive **Zoom Slider** (`110%` default, smoothly adjustable from `25%` zoom-out all the way to full `200x` zoom-in) on laptop & phones, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
+- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom** and an interactive **Zoom Slider** (`100%` default, smoothly adjustable from `25%` zoom-out all the way to full `200x` zoom-in) on laptop & phones, **cinematic particle explosion & reconstruction animation**, **irregular fragmented glitch-style media borders**, **adaptive thermal optimization**, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
 
 ---
 
@@ -45,10 +45,10 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ### 2. Three-Pane Analysis Workspace
 - **Left Sidebar**: Navigate between **Upload / Replace**, **Processing Tools**, **Analysis**, **Changes**, **Settings**, **Remove File**, and **RESET**.
-- **Top-Right High-Quality Save**: Click **Save** at the top-right corner anytime to export the current picture (lossless PNG) or video (high-quality MP4/WebM preserving active adjustments, speed, and Vision Pixel Engine).
-- **Centre Workspace**: Displays your image or automatically enhanced & frame-interpolated **160 FPS** looping video with a **Zoom Slider**, mouse-wheel cursor-centered **Zoom** (`110%` default, zoom-out to `25%` and full zoom-in up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
+- **Top-Right High-Quality Save**: Click **Save Image** (lossless PNG) or **Save Video** (genuine **H.264 + AAC `.mp4`** preserving original 1080p/4K resolution, frame rate, aspect ratio, audio synchronization, active adjustments, speed, and Vision Pixel Engine, with live export progress and confirmation notice).
+- **Centre Workspace**: Click **Run with Jeetu Vision Lab** to trigger a **particle explosion & smooth magnetic reconstruction animation** into an **irregular fragmented glitch-particle frame** preserving clear media inside. Includes a **Pause / Resume** toggle exclusively for video playback, a **Zoom Slider**, mouse-wheel cursor-centered **Zoom** (`100%` default, zoom-out to `25%` and full zoom-in up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
 - **Right Sidebar**:
-  - **Changes & Controls**: **Grayscale**, **Playback Speed** (`0.5x`–`3x`, `2x` default, enabled only when a video is loaded), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
+  - **Changes & Controls**: **Grayscale**, **Playback Speed** (`0.5x`–`3x`, **`1.0x` normal speed default**, enabled only when a video is loaded), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
   - **Processing Tools**: **Vision Pixel Engine** toggle (enabled by default), working **Auto Clarity Preset** with dedicated **Reset** button, background **Export Processed Video** / PNG snapshot, and a **Reset Tools** button.
   - **Analysis**: Live RGB/Luminance histogram and quantitative metrics (Resolution, Aspect Ratio, Mean Brightness, RMS Contrast, Laplacian Sharpness, Edge Density).
   - **Settings**: Customize Vision Grid Columns (`120` default), Font Size (`6pt` default, range `4pt`–`18pt`), Color Boost (`1.25x` default), Gamma (`0.82` default), Saturation (`1.12x` default), a dedicated mini **Reset** button beside every slider, and a **Reset Settings** button.

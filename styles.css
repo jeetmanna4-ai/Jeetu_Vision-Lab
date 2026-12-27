@@ -48,20 +48,21 @@ html, body {
 .hidden { display: none !important; }
 .show-mobile { display: none !important; }
 
-/* Luminous Ambient Dashboard Canvas Behind Transparent Glass Surfaces */
+/* Refined Digital-Technology Dark Background with Restraint & Tactile Depth */
 .screen {
   position: fixed;
   inset: 0;
   display: none;
   flex-direction: column;
-  background-color: var(--bg);
+  background-color: #050811;
   background-image:
-    radial-gradient(640px circle at 12% 14%, rgba(14, 165, 233, 0.24), transparent 62%),
-    radial-gradient(620px circle at 88% 18%, rgba(99, 102, 241, 0.22), transparent 64%),
-    radial-gradient(560px circle at 52% 92%, rgba(16, 185, 129, 0.14), transparent 60%),
-    linear-gradient(rgba(148, 187, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 187, 255, 0.04) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 100% 100%, 34px 34px, 34px 34px;
+    radial-gradient(ellipse 85% 75% at 50% 48%, rgba(11, 20, 40, 0.45), rgba(3, 5, 11, 0.88)),
+    radial-gradient(560px circle at 14% 12%, rgba(14, 165, 233, 0.14), transparent 64%),
+    radial-gradient(540px circle at 88% 16%, rgba(99, 102, 241, 0.13), transparent 64%),
+    radial-gradient(520px circle at 50% 94%, rgba(16, 185, 129, 0.08), transparent 60%),
+    linear-gradient(rgba(148, 187, 255, 0.028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 187, 255, 0.028) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 36px 36px, 36px 36px;
 }
 .screen.active { display: flex; }
 
@@ -210,6 +211,41 @@ html, body {
 .btn-sm { height: 30px; padding: 0 10px; font-size: 12px; }
 .btn-icon { width: 32px; height: 30px; padding: 0; font-size: 15px; }
 .btn-full { width: 100%; height: 38px; }
+
+/* Exclusive Video Pause/Resume Toggle Styling */
+.btn-playpause {
+  gap: 5px;
+  padding: 0 11px;
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease, transform 0.1s ease;
+}
+.btn-playpause.is-playing {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: rgba(56, 189, 248, 0.52);
+  color: #e0f2fe;
+}
+.btn-playpause.is-playing:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.30);
+  border-color: rgba(125, 211, 252, 0.78);
+  box-shadow: 0 0 14px rgba(14, 165, 233, 0.28);
+}
+.btn-playpause.is-paused {
+  background: rgba(16, 185, 129, 0.20);
+  border-color: rgba(52, 211, 153, 0.58);
+  color: #d1fae5;
+}
+.btn-playpause.is-paused:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.34);
+  border-color: rgba(110, 231, 183, 0.85);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.30);
+}
+.btn-playpause .ic {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.16s ease;
+}
+.btn-playpause:hover:not(:disabled) .ic {
+  transform: scale(1.1);
+}
 
 /* ---------------- Upload Screen (Frosted Glass Card) ---------------- */
 .upload-main {
@@ -716,16 +752,69 @@ html, body {
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(159, 18, 57, 0.72);
+  background: rgba(159, 18, 57, 0.78);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(251, 113, 133, 0.65);
   color: var(--text);
   font-size: 13px;
   font-weight: 700;
-  padding: 8px 16px;
+  padding: 9px 18px;
   border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(2, 6, 18, 0.48);
   z-index: 100;
+  max-width: min(92vw, 520px);
+  text-align: center;
+}
+.toast-banner.toast-success {
+  background: rgba(6, 78, 59, 0.78);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #ecfdf5;
+}
+
+.export-progress-wrap {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(92vw, 380px);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--glass-strong);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: var(--glass-highlight), 0 12px 32px rgba(2, 6, 18, 0.56);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.export-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.export-progress-pct {
+  font-family: Consolas, "Courier New", monospace;
+  color: #7dd3fc;
+}
+.export-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--track);
+  overflow: hidden;
+}
+.export-progress-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #0ea5e9, #10b981);
+  transition: width 0.12s linear;
 }
 
 /* ==================== COMPACT LAPTOP (<= 1180px) ==================== */

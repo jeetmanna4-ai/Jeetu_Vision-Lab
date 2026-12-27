@@ -4,7 +4,7 @@
 
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
-  const DEFAULT_ZOOM = 1.10;
+  const DEFAULT_ZOOM = 1.00;
   const MIN_ZOOM = 0.25;
   const MAX_ZOOM = 200.0;
   const ZOOM_STEP = 1.22;
@@ -20,9 +20,63 @@
     return MIN_ZOOM * Math.exp(c * ZOOM_LOG_RATIO);
   }
 
+  // Adaptive performance & thermal profile based on device hardware tier
+  function getPerfProfile() {
+    const cores = Number(navigator.hardwareConcurrency || 4);
+    const mem = Number(navigator.deviceMemory || 4);
+    const mobile = window.innerWidth < 960;
+    const reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const tier = (!mobile && cores >= 8 && mem >= 8) ? "high" : ((mobile || cores <= 3 || mem <= 2) ? "low" : "medium");
+    if (tier === "low") {
+      return {
+        tier,
+        reduced,
+        maxParticles: 1500,
+        glyphLimit: 180,
+        introMs: reduced ? 650 : 1800,
+        borderCount: 48,
+        idleBorderMs: 95,
+        sampleVisionFast: 240,
+        sampleVisionStill: 340,
+        sampleDirectFast: 520,
+        sampleDirectStill: 860,
+      };
+    }
+    if (tier === "high") {
+      return {
+        tier,
+        reduced,
+        maxParticles: 3800,
+        glyphLimit: 380,
+        introMs: reduced ? 650 : 2250,
+        borderCount: 104,
+        idleBorderMs: 55,
+        sampleVisionFast: 360,
+        sampleVisionStill: 520,
+        sampleDirectFast: 680,
+        sampleDirectStill: 1080,
+      };
+    }
+    return {
+      tier,
+      reduced,
+      maxParticles: 2600,
+      glyphLimit: 280,
+      introMs: reduced ? 650 : 2050,
+      borderCount: 76,
+      idleBorderMs: 70,
+      sampleVisionFast: 300,
+      sampleVisionStill: 440,
+      sampleDirectFast: 600,
+      sampleDirectStill: 960,
+    };
+  }
+
+  let PERF = getPerfProfile();
+
   const DEFAULTS = {
     grayscale: false,
-    speed: 2.0,
+    speed: 1.0,
     brightness: 0.0,
     contrast: 1.08,
     sharpness: 0.20,
@@ -85,6 +139,13 @@
     lastVideoTime: -1,
     prevVideoCanvas: null,
     curVideoCanvas: null,
+    videoUserPaused: false,
+    wasPlayingBeforeHidden: false,
+    intro: null,
+    mediaCacheDirty: true,
+    cachedFit: null,
+    lastIdleBorderMs: 0,
+    frameEmaMs: 8.0,
   };
 
   // Offscreen canvases for fast proxy processing & Vision engine
@@ -93,7 +154,21 @@
   const workCanvas = document.createElement("canvas");
   const outCanvas = document.createElement("canvas");
   const visionCanvas = document.createElement("canvas");
+  const mediaCacheCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
+  const borderSampleCanvas = document.createElement("canvas");
+  borderSampleCanvas.width = 64;
+  borderSampleCanvas.height = 64;
+  const borderCache = {
+    w: 0,
+    h: 0,
+    cell: 0,
+    cells: [],
+    sampleRGBA: null,
+    fallbackRGB: [128, 128, 128],
+    staticCanvas: document.createElement("canvas"),
+    staticKey: "",
+  };
 
   // DOM Refs
   const el = {
@@ -126,6 +201,7 @@
     zoomFit: document.getElementById("btn-zoom-fit"),
     zoom100: document.getElementById("btn-zoom-100"),
     zoomPct: document.getElementById("zoom-pct"),
+    playPauseBtn: document.getElementById("btn-video-playpause"),
     muteBtn: document.getElementById("btn-video-mute"),
     statusText: document.getElementById("status-bar-text"),
     controlPanel: document.getElementById("control-panel"),
@@ -146,15 +222,20 @@
     histCanvas: document.getElementById("hist-canvas"),
     metricsList: document.getElementById("analysis-metrics"),
     toast: document.getElementById("toast-banner"),
+    exportProgWrap: document.getElementById("export-progress-wrap"),
+    exportProgLabel: document.getElementById("export-progress-label"),
+    exportProgPct: document.getElementById("export-progress-pct"),
+    exportProgFill: document.getElementById("export-progress-fill"),
     hiddenVideo: document.getElementById("hidden-video"),
   };
 
   let toastTimer = null;
-  function showToast(msg) {
+  function showToast(msg, kind = "error") {
     el.toast.textContent = msg;
+    el.toast.classList.toggle("toast-success", kind === "success");
     el.toast.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.toast.classList.add("hidden"), 2800);
+    toastTimer = setTimeout(() => el.toast.classList.add("hidden"), kind === "success" ? 4200 : 3800);
   }
 
   function isMobileLayout() {
@@ -262,7 +343,7 @@
         input.value = DEFAULTS[s.key];
         if (s.key === "speed") {
           if (!state.isImage) el.hiddenVideo.playbackRate = DEFAULTS.speed;
-          state.statusText = "Reset Playback Speed to 2x";
+          state.statusText = "Reset Playback Speed to 1x";
           syncUIState();
           return;
         }
@@ -278,9 +359,35 @@
     }
   }
 
+  function syncPlaybackButton() {
+    if (!el.playPauseBtn) return;
+    if (state.isImage || state.mode !== "workspace") {
+      el.playPauseBtn.classList.add("hidden");
+      return;
+    }
+    el.playPauseBtn.classList.remove("hidden");
+    const paused = Boolean(el.hiddenVideo.paused || el.hiddenVideo.ended);
+    const useEl = el.playPauseBtn.querySelector("use");
+    const lblEl = el.playPauseBtn.querySelector("span");
+    if (paused) {
+      if (useEl) useEl.setAttribute("href", "#icon-play");
+      if (lblEl) lblEl.textContent = "Resume";
+      el.playPauseBtn.setAttribute("aria-label", "Resume video");
+      el.playPauseBtn.classList.remove("is-playing");
+      el.playPauseBtn.classList.add("is-paused");
+    } else {
+      if (useEl) useEl.setAttribute("href", "#icon-pause");
+      if (lblEl) lblEl.textContent = "Pause";
+      el.playPauseBtn.setAttribute("aria-label", "Pause video");
+      el.playPauseBtn.classList.remove("is-paused");
+      el.playPauseBtn.classList.add("is-playing");
+    }
+  }
+
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
+    syncPlaybackButton();
 
     for (const s of ALL_SLIDER_SPECS) {
       const wrap = document.getElementById(`slider-wrap-${s.key}`);
@@ -319,7 +426,11 @@
       el.zoomSlider.value = String(Math.round(zoomToSliderT(state.targetZoom) * 1000));
     }
     el.statusText.textContent = state.statusText;
-    el.exportLabel.textContent = state.isImage ? "Save High Quality Image" : "Save High Quality Video";
+    if (el.topSave && !el.topSave.disabled) {
+      const sp = el.topSave.querySelector("span");
+      if (sp) sp.textContent = state.isImage ? "Save Image" : "Save Video";
+    }
+    el.exportLabel.textContent = state.isImage ? "Download Snapshot PNG" : "Save High Quality Video (.MP4)";
   }
 
   function switchTab(tab, openSheetOnMobile = true) {
@@ -391,10 +502,16 @@
 
   function resetAllSettings() {
     state.settings = { ...DEFAULTS };
-    if (!state.isImage) el.hiddenVideo.currentTime = 0;
+    state.videoUserPaused = false;
+    if (!state.isImage) {
+      el.hiddenVideo.currentTime = 0;
+      el.hiddenVideo.playbackRate = DEFAULTS.speed;
+      el.hiddenVideo.play().catch(() => {});
+    }
     refreshRotatedCanvas();
     resetZoom();
     state.analysisDirty = true;
+    state.mediaCacheDirty = true;
     state.statusText = "RESET ALL SETTINGS TO DEFAULT";
     syncUIState();
     requestRender(true);
@@ -452,8 +569,9 @@
         el.dropzone.classList.add("hidden");
         el.previewWrap.classList.remove("hidden");
         el.previewMeta.textContent = `${state.filename}  (${state.srcWidth}x${state.srcHeight})  —  VIDEO • ${TARGET_VIDEO_FPS} FPS TARGET`;
+        el.previewVid.playbackRate = DEFAULTS.speed;
         el.previewVid.play().catch(() => {});
-        state.statusText = `LOADED VIDEO (${TARGET_VIDEO_FPS} FPS): ${state.filename}`;
+        state.statusText = `LOADED VIDEO (1x • ${TARGET_VIDEO_FPS} FPS): ${state.filename}`;
         if (state.mode === "workspace") enterWorkspace();
       };
       el.previewVid.onerror = () => showToast("Unsupported or unreadable video file in this browser.");
@@ -465,6 +583,16 @@
     el.hiddenVideo.removeAttribute("src");
     el.previewVid.pause();
     el.previewVid.removeAttribute("src");
+    state.intro = null;
+    state.videoUserPaused = false;
+    state.wasPlayingBeforeHidden = false;
+    state.mediaCacheDirty = true;
+    mediaCacheCanvas.width = 0;
+    mediaCacheCanvas.height = 0;
+    borderCache.sampleRGBA = null;
+    borderCache.staticKey = "";
+    borderCache.staticCanvas.width = 0;
+    borderCache.staticCanvas.height = 0;
     if (state.objectUrl) {
       URL.revokeObjectURL(state.objectUrl);
       state.objectUrl = null;
@@ -481,10 +609,105 @@
     el.workspaceScreen.classList.remove("active");
     el.dropzone.classList.remove("hidden");
     el.previewWrap.classList.add("hidden");
+    syncPlaybackButton();
     if (state.rafId) {
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
     }
+  }
+
+  function startParticleIntro() {
+    if (!rotCanvas.width || !rotCanvas.height) {
+      state.intro = null;
+      return;
+    }
+    PERF = getPerfProfile();
+    const targetCount = PERF.maxParticles;
+    const aspect = rotCanvas.width / Math.max(1, rotCanvas.height);
+    const cols = Math.max(24, Math.min(96, Math.round(Math.sqrt(targetCount * aspect))));
+    const rows = Math.max(16, Math.min(72, Math.round(cols / Math.max(0.25, aspect))));
+    const count = cols * rows;
+
+    workCanvas.width = cols;
+    workCanvas.height = rows;
+    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+    wctx.imageSmoothingEnabled = true;
+    wctx.drawImage(rotCanvas, 0, 0, rotCanvas.width, rotCanvas.height, 0, 0, cols, rows);
+    const imgData = processPixels(wctx.getImageData(0, 0, cols, rows)).data;
+
+    const u = new Float32Array(count);
+    const v = new Float32Array(count);
+    const vx = new Float32Array(count);
+    const vy = new Float32Array(count);
+    const vz = new Float32Array(count);
+    const curl = new Float32Array(count);
+    const rgb = new Uint8Array(count * 3);
+    const chIdx = new Uint8Array(count);
+    const isGlyph = new Uint8Array(count);
+    const maxSym = VISION_CHARS.length - 1;
+    const glyphProb = Math.min(0.32, PERF.glyphLimit / Math.max(1, count));
+    const bBoost = state.settings.brightnessBoost;
+    const cGamma = state.settings.colorGamma;
+    const sBoost = state.settings.saturationBoost;
+    const useVisionTint = state.settings.visionMode;
+
+    // Seeded fast LCG for deterministic smooth scatter geometry
+    let seed = 0x51a7c3;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        const p4 = i * 4;
+        const nu = (c + 0.5) / cols;
+        const nv = (r + 0.5) / rows;
+        u[i] = nu;
+        v[i] = nv;
+
+        const r0 = imgData[p4], g0 = imgData[p4 + 1], b0 = imgData[p4 + 2];
+        let cr = r0, cg = g0, cb = b0;
+        if (useVisionTint) {
+          [cr, cg, cb] = boostRGB(r0, g0, b0, bBoost, cGamma, sBoost);
+        }
+        rgb[i * 3] = Math.max(cr, 18);
+        rgb[i * 3 + 1] = Math.max(cg, 24);
+        rgb[i * 3 + 2] = Math.max(cb, 36);
+        const lum = Math.max(cr, cg, cb);
+        chIdx[i] = Math.min(maxSym, Math.max(1, Math.round((lum / 255) * maxSym)));
+        isGlyph[i] = nextRand() < glyphProb ? 1 : 0;
+
+        const dx = nu - 0.5;
+        const dy = nv - 0.5;
+        const baseAng = Math.atan2(dy, dx) + (nextRand() - 0.5) * 0.95;
+        const dist = Math.hypot(dx, dy);
+        const mag = 0.42 + nextRand() * 0.92 + dist * 0.45;
+        vx[i] = Math.cos(baseAng) * mag;
+        vy[i] = Math.sin(baseAng) * mag;
+        vz[i] = (nextRand() - 0.35) * 1.45;
+        curl[i] = (nextRand() - 0.5) * 0.55;
+      }
+    }
+
+    state.intro = {
+      active: true,
+      startMs: performance.now(),
+      durationMs: PERF.introMs,
+      count,
+      cols,
+      rows,
+      u,
+      v,
+      vx,
+      vy,
+      vz,
+      curl,
+      rgb,
+      chIdx,
+      isGlyph,
+    };
   }
 
   function enterWorkspace() {
@@ -494,11 +717,27 @@
     el.wsKind.textContent = state.isImage ? "IMAGE" : "VIDEO";
     el.wsFilename.textContent = state.filename;
     el.previewVid.pause();
+    state.settings.speed = DEFAULTS.speed;
+    state.videoUserPaused = false;
+    state.lastVideoTime = -1;
+    state.mediaCacheDirty = true;
 
     if (!state.isImage && state.objectUrl) {
       el.hiddenVideo.src = state.objectUrl;
       el.hiddenVideo.loop = true;
       el.hiddenVideo.muted = true;
+      el.hiddenVideo.playbackRate = DEFAULTS.speed;
+      // Draw opening video frame onto rotCanvas if already decoded, otherwise loadeddata will paint it
+      if (el.previewVid.readyState >= 2 && el.previewVid.videoWidth > 0) {
+        origCanvas.width = state.srcWidth;
+        origCanvas.height = state.srcHeight;
+        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.previewVid, 0, 0, state.srcWidth, state.srcHeight);
+        refreshRotatedCanvas();
+      } else {
+        origCanvas.width = state.srcWidth;
+        origCanvas.height = state.srcHeight;
+        refreshRotatedCanvas();
+      }
       el.hiddenVideo.play().catch(() => {});
       el.muteBtn.classList.remove("hidden");
       el.muteBtn.textContent = "Unmute";
@@ -510,6 +749,7 @@
     state.analysisDirty = true;
     state.sheetOpen = false;
     el.controlPanel.classList.remove("sheet-open");
+    startParticleIntro();
     syncUIState();
     resizeCanvasToViewport();
     startRenderLoop();
@@ -517,7 +757,7 @@
 
   // ---------------- Zoom & Pan Math ----------------
   function getFitRect(fw, fh, cw, ch) {
-    const pad = isMobileLayout() ? 10 : 24;
+    const pad = isMobileLayout() ? 30 : 54;
     const bw = Math.max(40, cw - pad);
     const bh = Math.max(40, ch - pad);
     const scale = Math.min(bw / Math.max(1, fw), bh / Math.max(1, fh));
@@ -541,10 +781,18 @@
     const dh = rotCanvas.height || state.srcHeight;
     if (!dw || !dh) return;
     const rect = el.viewerCanvas.getBoundingClientRect();
-    const fit = getFitRect(dw, dh, rect.width, rect.height);
+    const baseFit = getFitRect(dw, dh, rect.width, rect.height);
+    const curFit = state.targetZoom < 0.999
+      ? {
+          x: Math.floor((rect.width - baseFit.w * state.targetZoom) / 2),
+          y: Math.floor((rect.height - baseFit.h * state.targetZoom) / 2),
+          w: Math.max(16, baseFit.w * state.targetZoom),
+          h: Math.max(16, baseFit.h * state.targetZoom),
+        }
+      : baseFit;
     const newZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, state.targetZoom * factor));
-    const rx = Math.max(0, Math.min(1, (clientX - rect.left - fit.x) / Math.max(1, fit.w)));
-    const ry = Math.max(0, Math.min(1, (clientY - rect.top - fit.y) / Math.max(1, fit.h)));
+    const rx = Math.max(0, Math.min(1, (clientX - rect.left - curFit.x) / Math.max(1, curFit.w)));
+    const ry = Math.max(0, Math.min(1, (clientY - rect.top - curFit.y) / Math.max(1, curFit.h)));
 
     if (newZoom <= 1.0001) {
       state.targetZoom = newZoom;
@@ -553,8 +801,8 @@
     } else {
       const oldVw = dw / Math.max(1, state.targetZoom);
       const oldVh = dh / Math.max(1, state.targetZoom);
-      const imgX = state.targetPanX + rx * oldVw;
-      const imgY = state.targetPanY + ry * oldVh;
+      const imgX = state.targetZoom <= 1.0001 ? rx * dw : state.targetPanX + rx * oldVw;
+      const imgY = state.targetZoom <= 1.0001 ? ry * dh : state.targetPanY + ry * oldVh;
       const newVw = dw / newZoom;
       const newVh = dh / newZoom;
       const [npx, npy] = clampPan(imgX - rx * newVw, imgY - ry * newVh, newZoom, dw, dh);
@@ -562,6 +810,7 @@
       state.targetPanX = npx;
       state.targetPanY = npy;
     }
+    state.mediaCacheDirty = true;
     syncUIState();
   }
 
@@ -938,17 +1187,412 @@
 
   let renderQueued = false;
   function requestRender(forceHighRes = false) {
-    if (forceHighRes) state.lastHighResForce = true;
+    if (forceHighRes) {
+      state.lastHighResForce = true;
+    }
+    state.mediaCacheDirty = true;
     renderQueued = true;
   }
 
-  function renderFrame() {
-    if (state.mode !== "workspace") return;
+  // Media-sampled irregular pixelated glitch border (inspired by chunky broken mosaic grid)
+  function hashBorderCell(gx, gy, seed) {
+    let h = (Math.imul(gx | 0, 374761393) ^ Math.imul(gy | 0, 668265263) ^ (seed | 0)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  function ensureBorderGrid(w, h) {
+    const minSide = Math.max(16, Math.min(w, h));
+    const cell = Math.max(4, Math.min(6, Math.round(minSide * 0.017)));
+    if (borderCache.w === w && borderCache.h === h && borderCache.cell === cell && borderCache.cells.length) {
+      return borderCache;
+    }
+
+    const outCells = 4;
+    const colsW = Math.max(6, Math.ceil(w / cell));
+    const rowsH = Math.max(6, Math.ceil(h / cell));
+    const totalCols = colsW + outCells * 2;
+    const totalRows = rowsH + outCells * 2;
+    const ix0 = outCells;
+    const iy0 = outCells;
+    const ix1 = outCells + colsW - 1;
+    const iy1 = outCells + rowsH - 1;
+    const seed = (Math.imul(w, 73856093) ^ Math.imul(h, 19349663) ^ 0x9e3779b9) >>> 0;
+
+    const waveAt = (normPos, phaseShift) => {
+      const a = Math.sin(normPos * Math.PI * 6.0 + phaseShift);
+      const b = Math.sin(normPos * Math.PI * 14.0 + phaseShift * 1.7 + 1.1);
+      const c = Math.cos(normPos * Math.PI * 24.0 - phaseShift * 0.9);
+      return a * 0.55 + b * 0.30 + c * 0.15;
+    };
+
+    const toneTiers = [0.76, 0.92, 1.08, 1.22];
+    const cells = [];
+
+    for (let gy = 0; gy < totalRows; gy++) {
+      for (let gx = 0; gx < totalCols; gx++) {
+        const insideX = gx >= ix0 && gx <= ix1;
+        const insideY = gy >= iy0 && gy <= iy1;
+        let sd;
+        if (insideX && insideY) {
+          const dIn = Math.min(gx - ix0, ix1 - gx, gy - iy0, iy1 - gy);
+          if (dIn >= 1) continue; // Keep >95% of interior photo/video completely clear
+          sd = 0; // Right on outermost pixel rim
+        } else {
+          const ex = gx < ix0 ? ix0 - gx : (gx > ix1 ? gx - ix1 : 0);
+          const ey = gy < iy0 ? iy0 - gy : (gy > iy1 ? gy - iy1 : 0);
+          sd = Math.max(ex, ey) + (ex > 0 && ey > 0 ? 0.38 : 0.0);
+        }
+
+        if (sd > 4.6) continue;
+
+        const uRaw = (gx - ix0 + 0.5) / colsW;
+        const vRaw = (gy - iy0 + 0.5) / rowsH;
+        const onHoriz = Math.abs(uRaw - 0.5) <= Math.abs(vRaw - 0.5);
+        const sideWave = onHoriz
+          ? waveAt(Math.max(0, Math.min(1, uRaw)), vRaw < 0.5 ? 0.4 : 2.9)
+          : waveAt(Math.max(0, Math.min(1, vRaw)), uRaw < 0.5 ? 1.5 : 4.1);
+
+        const h1 = hashBorderCell(gx, gy, seed);
+        const h2 = hashBorderCell(gx + 17, gy - 31, seed ^ 0x51f29a);
+        const h3 = hashBorderCell(gx * 2 - 5, gy * 3 + 7, seed ^ 0x2c1b3c);
+
+        // Organic 2.0-3.8 block thick mosaic wave matching reference silhouette
+        const outerReach = Math.max(1.65, Math.min(3.85, 2.45 + sideWave * 0.78 + (h2 - 0.5) * 0.72));
+        const innerCut = 0.05 + (h3 - 0.5) * 0.55 - sideWave * 0.22;
+
+        let isOutlier = false;
+        if (sd < innerCut) continue;
+        if (sd > outerReach) {
+          // Sparse 1x1 / 2x1 detached outlier pixel blocks right outside jagged outer edge
+          if (sd <= outerReach + 1.0 && h1 < 0.145) {
+            isOutlier = true;
+          } else {
+            continue;
+          }
+        } else if (sd > 1.35 && sd > outerReach - 0.65 && h2 > 0.74) {
+          // Carved pixel notches along the outer contour while keeping core 2-block thickness intact
+          continue;
+        }
+
+        // Map cell back into source edge rim (0.015 .. 0.14 inward along normal) + subtle mosaic jitter
+        const depth = 0.018 + h2 * 0.115;
+        let su = Math.max(0.01, Math.min(0.99, uRaw));
+        let sv = Math.max(0.01, Math.min(0.99, vRaw));
+        if (gy <= iy0 + 1) sv = Math.min(0.99, sv + depth);
+        else if (gy >= iy1 - 1) sv = Math.max(0.01, sv - depth);
+        if (gx <= ix0 + 1) su = Math.min(0.99, su + depth);
+        else if (gx >= ix1 - 1) su = Math.max(0.01, su - depth);
+        su = Math.max(0.01, Math.min(0.99, su + (h3 - 0.5) * 0.055));
+        sv = Math.max(0.01, Math.min(0.99, sv + (h1 - 0.5) * 0.055));
+
+        const sx = Math.max(0, Math.min(63, Math.floor(su * 64)));
+        const sy = Math.max(0, Math.min(63, Math.floor(sv * 64)));
+        const tone = toneTiers[Math.floor(h1 * toneTiers.length) % toneTiers.length];
+        const edgeBand = sd >= outerReach - 0.85 || isOutlier;
+        const glitchSlot = Math.floor(h3 * 24);
+        const shiftDir = h2 < 0.5 ? -1 : 1;
+
+        cells.push({
+          dx: (gx - outCells) * cell,
+          dy: (gy - outCells) * cell,
+          sx,
+          sy,
+          tone,
+          edgeBand,
+          isOutlier,
+          glitchSlot,
+          shiftDir,
+          onHoriz,
+        });
+      }
+    }
+
+    borderCache.w = w;
+    borderCache.h = h;
+    borderCache.cell = cell;
+    borderCache.cells = cells;
+    borderCache.staticKey = "";
+    return borderCache;
+  }
+
+  function updateBorderSampleFromMedia(sourceCanvasOrImg, applyVisionTone) {
+    const sctx = borderSampleCanvas.getContext("2d", { willReadFrequently: true });
+    sctx.clearRect(0, 0, 64, 64);
+    sctx.imageSmoothingEnabled = true;
+    sctx.drawImage(sourceCanvasOrImg, 0, 0, 64, 64);
+    const id = sctx.getImageData(0, 0, 64, 64);
+    const d = id.data;
+    const bBoost = applyVisionTone ? state.settings.brightnessBoost : 1.0;
+    const gamma = applyVisionTone ? state.settings.colorGamma : 1.0;
+    const sat = applyVisionTone ? state.settings.saturationBoost : 1.0;
+    const isGray = state.settings.grayscale;
+
+    let sumR = 0, sumG = 0, sumB = 0, wSum = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      let r = d[i];
+      let g = d[i + 1];
+      let b = d[i + 2];
+      if (isGray) {
+        const y = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = g = b = y;
+      } else if (applyVisionTone && (Math.abs(bBoost - 1.0) > 0.01 || Math.abs(gamma - 1.0) > 0.01 || Math.abs(sat - 1.0) > 0.01)) {
+        const rn = Math.pow(r / 255, gamma) * bBoost;
+        const gn = Math.pow(g / 255, gamma) * bBoost;
+        const bn = Math.pow(b / 255, gamma) * bBoost;
+        const l = 0.299 * rn + 0.587 * gn + 0.114 * bn;
+        r = Math.max(0, Math.min(255, (l + (rn - l) * sat) * 255));
+        g = Math.max(0, Math.min(255, (l + (gn - l) * sat) * 255));
+        b = Math.max(0, Math.min(255, (l + (bn - l) * sat) * 255));
+      }
+      d[i] = r;
+      d[i + 1] = g;
+      d[i + 2] = b;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const weight = lum > 28 ? (lum / 255) : 0.08;
+      sumR += r * weight;
+      sumG += g * weight;
+      sumB += b * weight;
+      wSum += weight;
+    }
+    borderCache.sampleRGBA = d;
+    if (wSum > 0.001) {
+      borderCache.fallbackRGB = [
+        Math.max(36, Math.round(sumR / wSum)),
+        Math.max(36, Math.round(sumG / wSum)),
+        Math.max(36, Math.round(sumB / wSum)),
+      ];
+    } else {
+      borderCache.fallbackRGB = [64, 64, 64];
+    }
+    borderCache.staticKey = "";
+  }
+
+  function renderPixelatedBorderCells(ctx, ox, oy, data, animStep) {
+    const s = data.sampleRGBA;
+    if (!s) return;
+    const cell = data.cell;
+    const fb = data.fallbackRGB;
+    const gA = (animStep * 7 + 3) % 24;
+    const gB = (animStep * 13 + 11) % 24;
+    const gC = (animStep * 19 + 5) % 24;
+    const animate = animStep > 0;
+
+    for (let i = 0; i < data.cells.length; i++) {
+      const c = data.cells[i];
+      let dx = c.dx;
+      let dy = c.dy;
+      let sx = c.sx;
+      let sy = c.sy;
+
+      if (animate) {
+        const hit = c.glitchSlot === gA || c.glitchSlot === gB || c.glitchSlot === gC;
+        if (hit) {
+          if (c.isOutlier && c.glitchSlot === gB) continue; // Brief glitch dropout on outlier square
+          if (c.edgeBand) {
+            if (c.onHoriz) dx += c.shiftDir * cell;
+            else dy += c.shiftDir * cell;
+            sx = (sx + c.shiftDir * 3 + 64) & 63;
+            sy = (sy + c.shiftDir * 2 + 64) & 63;
+          }
+        }
+      }
+
+      const idx = (sy * 64 + sx) * 4;
+      let r = s[idx];
+      let g = s[idx + 1];
+      let b = s[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < 26) {
+        // Keep dark photo/video edges structured using media's own palette (never fixed cyan/blue)
+        const mix = 0.42 * (1 - lum / 26);
+        r = r * (1 - mix) + fb[0] * mix;
+        g = g * (1 - mix) + fb[1] * mix;
+        b = b * (1 - mix) + fb[2] * mix;
+      }
+      const pr = Math.max(0, Math.min(255, Math.round(r * c.tone)));
+      const pg = Math.max(0, Math.min(255, Math.round(g * c.tone)));
+      const pb = Math.max(0, Math.min(255, Math.round(b * c.tone)));
+
+      ctx.fillStyle = `rgb(${pr},${pg},${pb})`;
+      ctx.fillRect(ox + dx, oy + dy, cell, cell);
+    }
+  }
+
+  function drawGlitchParticleBorder(vctx, fit, nowMs) {
+    if (!borderCache.sampleRGBA) return;
+    const data = ensureBorderGrid(fit.w, fit.h);
+    const padPx = data.cell * 5;
+    const bw = fit.w + padPx * 2;
+    const bh = fit.h + padPx * 2;
+
+    if (state.isImage) {
+      const key = `${fit.w}x${fit.h}|${state.filename}|${state.settings.rotationSteps}|${state.settings.grayscale}|${state.settings.brightness}|${state.settings.contrast}|${state.settings.brightnessBoost}|${state.settings.colorGamma}|${state.settings.saturationBoost}|${Math.round(state.zoom * 100)}|${Math.round(state.panX)}`;
+      if (borderCache.staticKey !== key || borderCache.staticCanvas.width !== bw || borderCache.staticCanvas.height !== bh) {
+        borderCache.staticCanvas.width = bw;
+        borderCache.staticCanvas.height = bh;
+        const bctx = borderCache.staticCanvas.getContext("2d");
+        bctx.clearRect(0, 0, bw, bh);
+        renderPixelatedBorderCells(bctx, padPx, padPx, data, 0);
+        borderCache.staticKey = key;
+      }
+      vctx.drawImage(borderCache.staticCanvas, fit.x - padPx, fit.y - padPx);
+      return;
+    }
+
+    const vTime = Number.isFinite(el.hiddenVideo.currentTime) ? el.hiddenVideo.currentTime : nowMs * 0.001;
+    const animStep = Math.max(1, Math.floor(vTime * 9.0) + 1);
+    renderPixelatedBorderCells(vctx, fit.x, fit.y, data, animStep);
+  }
+
+  function rebuildMediaCache(fit, cw, ch, fw, fh) {
+    let sx = 0, sy = 0, sw = fw, sh = fh;
+    if (state.zoom > 1.001) {
+      sw = Math.max(1, fw / state.zoom);
+      sh = Math.max(1, fh / state.zoom);
+      sx = Math.max(0, Math.min(fw - 1, state.panX));
+      sy = Math.max(0, Math.min(fh - 1, state.panY));
+      sw = Math.min(fw - sx, Math.max(1, sw));
+      sh = Math.min(fh - sy, Math.max(1, sh));
+    }
+
+    const draggingFast = Boolean(state.activeSlider || !state.isImage);
+    const maxSample = state.settings.visionMode
+      ? (draggingFast ? PERF.sampleVisionFast : PERF.sampleVisionStill)
+      : (draggingFast ? PERF.sampleDirectFast : PERF.sampleDirectStill);
+    const sc = Math.min(1.0, maxSample / Math.max(fit.w, fit.h, 1));
+    const procW = Math.max(8, Math.round(fit.w * sc));
+    const procH = Math.max(8, Math.round(fit.h * sc));
+
+    workCanvas.width = procW;
+    workCanvas.height = procH;
+    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+    wctx.imageSmoothingEnabled = state.zoom < 4.0;
+    wctx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, procW, procH);
+    const rawData = wctx.getImageData(0, 0, procW, procH);
+    const procData = processPixels(rawData);
+
+    if (state.analysisDirty && state.tab === "analysis") {
+      updateAnalysis(procData);
+    }
+
+    mediaCacheCanvas.width = fit.w;
+    mediaCacheCanvas.height = fit.h;
+    const mctx = mediaCacheCanvas.getContext("2d");
+    mctx.clearRect(0, 0, fit.w, fit.h);
+
+    outCanvas.width = procW;
+    outCanvas.height = procH;
+    outCanvas.getContext("2d").putImageData(procData, 0, 0);
+    updateBorderSampleFromMedia(outCanvas, state.settings.visionMode);
+
+    if (state.settings.visionMode) {
+      const { canvas: vis, outW, outH } = renderVisionSurface(procData, fit.w, fit.h);
+      mctx.fillStyle = "#06080c";
+      mctx.fillRect(0, 0, fit.w, fit.h);
+      if (outW <= fit.w && outH <= fit.h) {
+        const dx = Math.floor((fit.w - outW) / 2);
+        const dy = Math.floor((fit.h - outH) / 2);
+        mctx.imageSmoothingEnabled = false;
+        mctx.drawImage(vis, dx, dy);
+      } else {
+        mctx.imageSmoothingEnabled = true;
+        mctx.drawImage(vis, 0, 0, outW, outH, 0, 0, fit.w, fit.h);
+      }
+    } else {
+      mctx.imageSmoothingEnabled = state.zoom < 4.0;
+      mctx.drawImage(outCanvas, 0, 0, fit.w, fit.h);
+    }
+
+    state.mediaCacheDirty = false;
+    state.cachedFit = { w: fit.w, h: fit.h };
+  }
+
+  function drawParticleIntro(vctx, fit, cw, ch, nowMs) {
+    const intro = state.intro;
+    if (!intro || !intro.active) return false;
+    const elapsed = Math.max(0, nowMs - intro.startMs);
+    const p = Math.min(1.0, elapsed / intro.durationMs);
+
+    // Phase 1 (0..0.40): Powerful outward particle explosion from media shape
+    // Phase 2 (0.40..1.0): Smooth magnetic reverse flight & pixel-accurate reconstruction
+    let amp;
+    if (p < 0.40) {
+      const t = p / 0.40;
+      amp = 1.0 - Math.pow(1.0 - t, 3);
+    } else {
+      const t = (p - 0.40) / 0.60;
+      const easeInOut = t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+      amp = 1.0 - easeInOut;
+    }
+
+    const spread = Math.min(cw, ch) * 0.58 * amp;
+    const swirlAmt = Math.sin(p * Math.PI) * 0.36;
+
+    // Cross-fade full crisp reconstructed image smoothly in the final 20%
+    if (p >= 0.80 && mediaCacheCanvas.width > 0) {
+      const revealAlpha = Math.min(1.0, (p - 0.80) / 0.20);
+      vctx.save();
+      vctx.globalAlpha = revealAlpha;
+      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+      vctx.restore();
+    }
+
+    const cellW = fit.w / Math.max(1, intro.cols);
+    const cellH = fit.h / Math.max(1, intro.rows);
+    const basePx = Math.max(2.0, Math.min(5.2, Math.min(cellW, cellH) * 0.82));
+    const count = intro.count;
+
+    vctx.save();
+    const glyphFont = `${Math.max(8, Math.round(basePx * (2.1 + amp * 1.4)))}px Consolas, "Courier New", monospace`;
+    vctx.font = `bold ${glyphFont}`;
+    vctx.textAlign = "center";
+    vctx.textBaseline = "middle";
+
+    for (let i = 0; i < count; i++) {
+      const hx = fit.x + intro.u[i] * fit.w;
+      const hy = fit.y + intro.v[i] * fit.h;
+      const angOff = intro.curl[i] * swirlAmt;
+      const ca = Math.cos(angOff), sa = Math.sin(angOff);
+      const rvx = intro.vx[i] * ca - intro.vy[i] * sa;
+      const rvy = intro.vx[i] * sa + intro.vy[i] * ca;
+
+      const px = hx + rvx * spread;
+      const py = hy + rvy * spread;
+      if (px < -24 || px > cw + 24 || py < -24 || py > ch + 24) continue;
+
+      const r = intro.rgb[i * 3], g = intro.rgb[i * 3 + 1], b = intro.rgb[i * 3 + 2];
+      const depthScale = Math.max(0.45, Math.min(2.6, 1.0 + intro.vz[i] * amp * 0.85));
+      const sz = basePx * (0.85 + 0.55 * amp) * depthScale;
+
+      vctx.fillStyle = `rgb(${r},${g},${b})`;
+      if (intro.isGlyph[i]) {
+        vctx.globalAlpha = Math.max(0.35, 0.95 - (p > 0.86 ? (p - 0.86) * 6.5 : 0));
+        vctx.fillText(VISION_CHARS[intro.chIdx[i]], px, py);
+      } else {
+        vctx.globalAlpha = Math.max(0.28, (0.90 - amp * 0.15) * (p > 0.86 ? Math.max(0, 1.0 - (p - 0.86) * 7.0) : 1.0));
+        vctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz);
+      }
+    }
+    vctx.restore();
+
+    if (p >= 1.0) {
+      state.intro = null;
+      state.mediaCacheDirty = true;
+      return false;
+    }
+    return true;
+  }
+
+  function renderFrame(nowMs = performance.now()) {
+    if (state.mode !== "workspace" || document.hidden) return;
+    const tStart = performance.now();
     const cw = el.viewerCanvas.width;
     const ch = el.viewerCanvas.height;
     if (cw < 10 || ch < 10) return;
 
-    // Update video frame onto origCanvas / rotCanvas cleanly
+    // Update video frame onto origCanvas / rotCanvas cleanly when playing
+    let videoAdvanced = false;
     if (!state.isImage && el.hiddenVideo.readyState >= 2) {
       const vt = el.hiddenVideo.currentTime;
       if (vt !== state.lastVideoTime) {
@@ -957,6 +1601,8 @@
         origCanvas.height = state.srcHeight;
         origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
         refreshRotatedCanvas();
+        state.mediaCacheDirty = true;
+        videoAdvanced = true;
         renderQueued = true;
       }
     }
@@ -976,6 +1622,7 @@
         state.panX = state.targetPanX;
         state.panY = state.targetPanY;
       }
+      state.mediaCacheDirty = true;
       renderQueued = true;
       el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
       if (el.zoomSlider && state.activeSlider !== "zoom") {
@@ -983,7 +1630,12 @@
       }
     }
 
-    if (!renderQueued && !state.lastHighResForce) return;
+    const introActive = Boolean(state.intro && state.intro.active);
+    const videoPlaying = !state.isImage && !el.hiddenVideo.paused && !el.hiddenVideo.ended;
+    const edgeDue = videoPlaying && !PERF.reduced && (nowMs - state.lastIdleBorderMs >= PERF.idleBorderMs);
+    const needDraw = renderQueued || state.lastHighResForce || introActive || videoAdvanced || edgeDue;
+    if (!needDraw) return;
+
     renderQueued = false;
     state.lastHighResForce = false;
 
@@ -999,70 +1651,48 @@
           return { x: Math.floor((cw - dw) / 2), y: Math.floor((ch - dh) / 2), w: dw, h: dh };
         })()
       : baseFit;
+
+    if (state.mediaCacheDirty || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h) {
+      rebuildMediaCache(fit, cw, ch, fw, fh);
+    }
+
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
 
-    // Determine visible region in source image (viewport culling enables smooth 200x deep zoom!)
-    let sx = 0, sy = 0, sw = fw, sh = fh;
-    if (state.zoom > 1.001) {
-      sw = Math.max(1, fw / state.zoom);
-      sh = Math.max(1, fh / state.zoom);
-      sx = Math.max(0, Math.min(fw - 1, state.panX));
-      sy = Math.max(0, Math.min(fh - 1, state.panY));
-      sw = Math.min(fw - sx, Math.max(1, sw));
-      sh = Math.min(fh - sy, Math.max(1, sh));
-    }
-
-    // Choose crisp processing resolution (proxy during active slider drags, high-res on release)
-    const draggingFast = Boolean(state.activeSlider || !state.isImage);
-    const maxSample = state.settings.visionMode ? (draggingFast ? 360 : 520) : (draggingFast ? 640 : 1080);
-    const sc = Math.min(1.0, maxSample / Math.max(fit.w, fit.h, 1));
-    const procW = Math.max(8, Math.round(fit.w * sc));
-    const procH = Math.max(8, Math.round(fit.h * sc));
-
-    workCanvas.width = procW;
-    workCanvas.height = procH;
-    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-    wctx.imageSmoothingEnabled = state.zoom < 4.0;
-    wctx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, procW, procH);
-    const rawData = wctx.getImageData(0, 0, procW, procH);
-    const procData = processPixels(rawData);
-
-    if (state.analysisDirty && state.tab === "analysis") {
-      updateAnalysis(procData);
-    }
-
-    if (state.settings.visionMode) {
-      const { canvas: vis, outW, outH } = renderVisionSurface(procData, fit.w, fit.h);
-      vctx.fillStyle = "#06080c";
-      vctx.fillRect(fit.x, fit.y, fit.w, fit.h);
-      if (outW <= fit.w && outH <= fit.h) {
-        const dx = fit.x + Math.floor((fit.w - outW) / 2);
-        const dy = fit.y + Math.floor((fit.h - outH) / 2);
-        vctx.imageSmoothingEnabled = false;
-        vctx.drawImage(vis, dx, dy);
-      } else {
-        vctx.imageSmoothingEnabled = true;
-        vctx.drawImage(vis, 0, 0, outW, outH, fit.x, fit.y, fit.w, fit.h);
+    if (introActive) {
+      const stillRunning = drawParticleIntro(vctx, fit, cw, ch, nowMs);
+      if (!stillRunning) {
+        if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+          vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+        }
+        drawGlitchParticleBorder(vctx, fit, nowMs);
+      } else if (state.intro && (nowMs - state.intro.startMs) / state.intro.durationMs > 0.72) {
+        vctx.save();
+        vctx.globalAlpha = Math.min(1, ((nowMs - state.intro.startMs) / state.intro.durationMs - 0.72) / 0.28);
+        drawGlitchParticleBorder(vctx, fit, nowMs);
+        vctx.restore();
       }
     } else {
-      outCanvas.width = procW;
-      outCanvas.height = procH;
-      outCanvas.getContext("2d").putImageData(procData, 0, 0);
-      vctx.imageSmoothingEnabled = state.zoom < 4.0;
-      vctx.drawImage(outCanvas, fit.x, fit.y, fit.w, fit.h);
+      if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+        vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+      }
+      drawGlitchParticleBorder(vctx, fit, nowMs);
     }
+    state.lastIdleBorderMs = nowMs;
 
-    vctx.strokeStyle = "rgba(148, 187, 255, 0.24)";
-    vctx.lineWidth = 1;
-    vctx.strokeRect(fit.x + 0.5, fit.y + 0.5, fit.w - 1, fit.h - 1);
+    // Subtle adaptive frame-time monitor for thermal protection
+    const dt = performance.now() - tStart;
+    state.frameEmaMs = state.frameEmaMs * 0.9 + dt * 0.1;
   }
 
   function startRenderLoop() {
     if (state.rafId) cancelAnimationFrame(state.rafId);
     const tick = () => {
-      if (state.mode !== "workspace") return;
-      renderFrame();
+      if (state.mode !== "workspace" || document.hidden) {
+        state.rafId = null;
+        return;
+      }
+      renderFrame(performance.now());
       state.rafId = requestAnimationFrame(tick);
     };
     state.rafId = requestAnimationFrame(tick);
@@ -1299,135 +1929,548 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2500);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  function setSaveBusy(busy, labelText = "Save") {
+  function setExportProgress(pct, label) {
+    if (!el.exportProgWrap) return;
+    const cp = Math.max(0, Math.min(100, Math.round(pct)));
+    el.exportProgWrap.classList.remove("hidden");
+    if (el.exportProgLabel && label) el.exportProgLabel.textContent = label;
+    if (el.exportProgPct) el.exportProgPct.textContent = `${cp}%`;
+    if (el.exportProgFill) el.exportProgFill.style.width = `${cp}%`;
+  }
+
+  function setSaveBusy(busy, labelText = null) {
     isExportingMedia = busy;
     if (el.topSave) {
       el.topSave.disabled = busy;
       const sp = el.topSave.querySelector("span");
-      if (sp) sp.textContent = labelText;
+      if (sp) sp.textContent = labelText || (state.isImage ? "Save Image" : "Save Video");
     }
     if (el.btnExportMedia) el.btnExportMedia.disabled = busy;
+    if (!busy && el.exportProgWrap) {
+      el.exportProgWrap.classList.add("hidden");
+    }
   }
 
-  function saveHighQualityMedia() {
+  function detectSourceFpsFromMP4(arrayBuf) {
+    try {
+      const u8 = new Uint8Array(arrayBuf);
+      const dv = new DataView(arrayBuf);
+      const len = Math.min(u8.length, 4 * 1024 * 1024);
+      // Scan mdia boxes cleanly for vide handler + mdhd timescale + stts count/duration
+      for (let i = 0; i <= len - 40; i++) {
+        if (u8[i + 4] === 0x6d && u8[i + 5] === 0x64 && u8[i + 6] === 0x69 && u8[i + 7] === 0x61) {
+          const mdiaSize = dv.getUint32(i, false);
+          if (mdiaSize < 32 || i + mdiaSize > u8.length) continue;
+          let ts = 0, dur = 0, count = 0, isVideo = false;
+          const end = i + mdiaSize;
+          for (let j = i + 8; j <= end - 24; j++) {
+            if (u8[j + 4] === 0x68 && u8[j + 5] === 0x64 && u8[j + 6] === 0x6c && u8[j + 7] === 0x72) {
+              if (j + 20 <= end && u8[j + 16] === 0x76 && u8[j + 17] === 0x69 && u8[j + 18] === 0x64 && u8[j + 19] === 0x65) {
+                isVideo = true;
+              }
+            } else if (u8[j + 4] === 0x6d && u8[j + 5] === 0x64 && u8[j + 6] === 0x68 && u8[j + 7] === 0x64) {
+              const ver = u8[j + 8];
+              if (ver === 0 && j + 28 <= end) {
+                ts = dv.getUint32(j + 20, false);
+                dur = dv.getUint32(j + 24, false);
+              } else if (ver === 1 && j + 40 <= end) {
+                ts = dv.getUint32(j + 28, false);
+                dur = Number(dv.getBigUint64(j + 32, false));
+              }
+            } else if (u8[j + 4] === 0x73 && u8[j + 5] === 0x74 && u8[j + 6] === 0x74 && u8[j + 7] === 0x73) {
+              const entries = dv.getUint32(j + 12, false);
+              if (entries >= 1 && entries < 100000 && j + 16 + entries * 8 <= end) {
+                for (let k = 0; k < entries; k++) {
+                  count += dv.getUint32(j + 16 + k * 8, false);
+                }
+              }
+            }
+          }
+          if (isVideo && ts > 0 && dur > 0 && count > 1) {
+            const fps = (count * ts) / dur;
+            if (fps >= 12 && fps <= 120) return Math.round(fps * 100) / 100;
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore header scan error and fall back cleanly
+    }
+    return 30;
+  }
+
+  function renderFullResVisionFrame(procData, ew, eh, destCanvas) {
+    destCanvas.width = ew;
+    destCanvas.height = eh;
+    const dctx = destCanvas.getContext("2d");
+    dctx.fillStyle = "#06080c";
+    dctx.fillRect(0, 0, ew, eh);
+
+    const s = state.settings;
+    // Choose crisp glyph size preserving exact full resolution (1080p/4K) and small character detail
+    const minCols = Math.max(s.visionCols, Math.min(340, Math.floor(ew / Math.max(5, s.visionFontSize))));
+    const targetCw = Math.max(4, Math.floor(ew / minCols));
+    let fontSize = Math.max(6, Math.min(36, Math.round(targetCw / 0.58)));
+    let atlas = getGlyphAtlas(fontSize);
+    while (fontSize > 6 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
+      fontSize--;
+      atlas = getGlyphAtlas(fontSize);
+    }
+    const cols = Math.max(16, Math.floor(ew / atlas.cw));
+    const rows = Math.max(8, Math.floor(eh / atlas.ch));
+    const { canvas: vis, outW, outH } = renderVisionSurface(procData, ew, eh, fontSize, cols);
+    const dx = Math.floor((ew - outW) / 2);
+    const dy = Math.floor((eh - outH) / 2);
+    if (outW <= ew && outH <= eh) {
+      dctx.imageSmoothingEnabled = false;
+      dctx.drawImage(vis, dx, dy);
+    } else {
+      dctx.imageSmoothingEnabled = true;
+      dctx.drawImage(vis, 0, 0, outW, outH, 0, 0, ew, eh);
+    }
+  }
+
+  async function pickSupportedAvcConfig(width, height, fps, bitrate) {
+    const px = width * height;
+    const codecs = px > 2100000
+      ? ["avc1.640033", "avc1.4D4033", "avc1.42E033", "avc1.640032", "avc1.64002A"]
+      : (px > 950000
+        ? ["avc1.64002A", "avc1.640028", "avc1.4D4028", "avc1.42E028", "avc1.640033"]
+        : ["avc1.640028", "avc1.64001F", "avc1.4D401F", "avc1.42E01E", "avc1.64002A"]);
+    for (const acc of ["no-preference", "prefer-software"]) {
+      for (const codec of codecs) {
+        const cfg = {
+          codec,
+          width,
+          height,
+          bitrate,
+          framerate: fps,
+          avc: { format: "avc" },
+          latencyMode: "quality",
+          hardwareAcceleration: acc,
+        };
+        try {
+          const res = await VideoEncoder.isConfigSupported(cfg);
+          if (res && res.supported) return res.config || cfg;
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  async function encodeSyncedAudioAAC(rawArrayBuffer, speed, targetDurationSec, muxer) {
+    if (typeof AudioEncoder === "undefined") return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    let decoded = null;
+    const tmpCtx = new AudioCtx();
+    try {
+      decoded = await tmpCtx.decodeAudioData(rawArrayBuffer.slice(0));
+    } catch (_) {
+      await tmpCtx.close().catch(() => {});
+      return; // Source clip has no decodable audio track
+    }
+    await tmpCtx.close().catch(() => {});
+    if (!decoded || decoded.numberOfChannels <= 0 || decoded.length <= 0) return;
+
+    const outRate = 48000;
+    const outCh = Math.min(2, decoded.numberOfChannels);
+    const outLen = Math.max(1024, Math.ceil(targetDurationSec * outRate));
+    let finalBuf = decoded;
+
+    if (Math.abs(speed - 1.0) > 0.01 || decoded.sampleRate !== outRate || decoded.numberOfChannels > 2) {
+      const offCtx = new OfflineAudioContext(outCh, outLen, outRate);
+      const src = offCtx.createBufferSource();
+      src.buffer = decoded;
+      src.playbackRate.value = speed;
+      src.connect(offCtx.destination);
+      src.start(0);
+      finalBuf = await offCtx.startRendering();
+    }
+
+    const aacCfg = {
+      codec: "mp4a.40.2",
+      sampleRate: finalBuf.sampleRate,
+      numberOfChannels: outCh,
+      bitrate: 192000,
+    };
+    const sup = await AudioEncoder.isConfigSupported(aacCfg).catch(() => ({ supported: false }));
+    if (!sup || !sup.supported) return;
+
+    muxer.audioSampleRate = finalBuf.sampleRate;
+    muxer.audioChannels = outCh;
+    muxer.audioBitrate = 192000;
+
+    let aErr = null;
+    const aEnc = new AudioEncoder({
+      output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+      error: e => { aErr = e; },
+    });
+    aEnc.configure(aacCfg);
+
+    const chArrays = [];
+    for (let c = 0; c < outCh; c++) {
+      chArrays.push(finalBuf.getChannelData(Math.min(c, finalBuf.numberOfChannels - 1)));
+    }
+    const frameSize = 1024;
+    const totalSmp = finalBuf.length;
+    for (let off = 0; off < totalSmp && !aErr; off += frameSize) {
+      const n = Math.min(frameSize, totalSmp - off);
+      const planar = new Float32Array(n * outCh);
+      for (let c = 0; c < outCh; c++) {
+        planar.set(chArrays[c].subarray(off, off + n), c * n);
+      }
+      const ad = new AudioData({
+        format: "f32-planar",
+        sampleRate: finalBuf.sampleRate,
+        numberOfFrames: n,
+        numberOfChannels: outCh,
+        timestamp: Math.round((off / finalBuf.sampleRate) * 1000000),
+        data: planar,
+      });
+      aEnc.encode(ad);
+      ad.close();
+      if (aEnc.encodeQueueSize > 32) {
+        await new Promise(r => setTimeout(r, 0));
+      }
+    }
+    await aEnc.flush();
+    aEnc.close();
+    if (aErr) throw aErr;
+  }
+
+  function seekVideoTo(vid, targetSec) {
+    return new Promise((resolve, reject) => {
+      if (Math.abs(vid.currentTime - targetSec) < 0.001 && vid.readyState >= 2) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const cleanup = () => {
+        vid.removeEventListener("seeked", onSeek);
+        vid.removeEventListener("error", onErr);
+      };
+      const onSeek = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve();
+      };
+      const onErr = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new Error("Video frame seek failed during MP4 export."));
+      };
+      vid.addEventListener("seeked", onSeek, { once: true });
+      vid.addEventListener("error", onErr, { once: true });
+      setTimeout(() => {
+        if (!done) {
+          done = true;
+          cleanup();
+          resolve();
+        }
+      }, 1500);
+      vid.currentTime = targetSec;
+    });
+  }
+
+  async function exportVideoViaMediaRecorderMP4(base, ew, eh, outFps, outBitrate) {
+    const mp4Mimes = [
+      "video/mp4;codecs=avc1.640028,mp4a.40.2",
+      "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+      "video/mp4;codecs=avc1,mp4a.40.2",
+      "video/mp4;codecs=avc1",
+      "video/mp4",
+    ];
+    const mimeType = typeof MediaRecorder !== "undefined" ? mp4Mimes.find(m => MediaRecorder.isTypeSupported(m)) : "";
+    if (!mimeType) {
+      throw new Error("MP4 (H.264) video encoding is not supported in this browser.");
+    }
+
+    const hqVidCanvas = document.createElement("canvas");
+    hqVidCanvas.width = ew;
+    hqVidCanvas.height = eh;
+    const canvasStream = hqVidCanvas.captureStream(outFps);
+    const tracks = [...canvasStream.getVideoTracks()];
+
+    let audioCtx = null;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC && typeof el.hiddenVideo.captureStream === "function") {
+        const vStream = el.hiddenVideo.captureStream();
+        for (const at of vStream.getAudioTracks()) tracks.push(at);
+      } else if (AC) {
+        audioCtx = new AC();
+        const dest = audioCtx.createMediaStreamDestination();
+        const srcNode = audioCtx.createMediaElementSource(el.hiddenVideo);
+        srcNode.connect(dest);
+        for (const at of dest.stream.getAudioTracks()) tracks.push(at);
+      }
+    } catch (_) {}
+
+    const combinedStream = new MediaStream(tracks);
+    const recorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: outBitrate });
+    const chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+    const wasLoop = el.hiddenVideo.loop;
+    const wasMuted = el.hiddenVideo.muted;
+    const prevRate = el.hiddenVideo.playbackRate;
+    const duration = Math.max(0.1, el.hiddenVideo.duration || 1);
+    const speed = Math.max(0.5, state.settings.speed);
+    const expectedMs = (duration / speed) * 1000;
+
+    return await new Promise((resolve, reject) => {
+      let recActive = true;
+      const finish = () => {
+        if (!recActive) return;
+        recActive = false;
+        el.hiddenVideo.loop = wasLoop;
+        el.hiddenVideo.muted = wasMuted;
+        el.hiddenVideo.playbackRate = prevRate;
+        if (audioCtx) audioCtx.close().catch(() => {});
+        if (recorder.state !== "inactive") recorder.stop();
+      };
+
+      recorder.onerror = e => reject(new Error(e?.error?.message || "MediaRecorder MP4 export failed."));
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: "video/mp4" });
+        if (!blob || blob.size < 256) {
+          reject(new Error("Recorded MP4 video was empty."));
+          return;
+        }
+        resolve({ blob, width: ew, height: eh, fps: outFps });
+      };
+
+      el.hiddenVideo.pause();
+      el.hiddenVideo.loop = false;
+      el.hiddenVideo.muted = true;
+      el.hiddenVideo.currentTime = 0;
+      el.hiddenVideo.playbackRate = speed;
+      el.hiddenVideo.addEventListener("ended", finish, { once: true });
+      setTimeout(finish, Math.min(60000, Math.ceil(expectedMs + 1500)));
+
+      const tStart = performance.now();
+      recorder.start(120);
+      el.hiddenVideo.play().catch(() => {});
+
+      const pump = () => {
+        if (!recActive) return;
+        if (el.hiddenVideo.readyState >= 2) {
+          origCanvas.width = state.srcWidth;
+          origCanvas.height = state.srcHeight;
+          origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
+          refreshRotatedCanvas();
+          const fw = rotCanvas.width || state.srcWidth;
+          const fh = rotCanvas.height || state.srcHeight;
+          workCanvas.width = ew;
+          workCanvas.height = eh;
+          const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+          wctx.imageSmoothingEnabled = false;
+          wctx.drawImage(rotCanvas, 0, 0, fw, fh, 0, 0, ew, eh);
+          const procData = processPixels(wctx.getImageData(0, 0, ew, eh));
+          if (state.settings.visionMode) {
+            renderFullResVisionFrame(procData, ew, eh, hqVidCanvas);
+          } else {
+            hqVidCanvas.getContext("2d").putImageData(procData, 0, 0);
+          }
+          const pct = Math.min(96, ((performance.now() - tStart) / Math.max(200, expectedMs)) * 96);
+          setExportProgress(pct, `Recording MP4 (${ew}x${eh})...`);
+        }
+        if (recActive) requestAnimationFrame(pump);
+      };
+      requestAnimationFrame(pump);
+    });
+  }
+
+  async function exportVideoAsMP4() {
+    if (!state.objectUrl) throw new Error("No uploaded video loaded.");
+    const duration = el.hiddenVideo.duration;
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("Video metadata is still loading. Please try again in a moment.");
+    }
+
+    const steps = ((state.settings.rotationSteps % 4) + 4) % 4;
+    const rw = steps % 2 === 1 ? state.srcHeight : state.srcWidth;
+    const rh = steps % 2 === 1 ? state.srcWidth : state.srcHeight;
+    const ew = Math.max(16, (rw & ~1) || 16);
+    const eh = Math.max(16, (rh & ~1) || 16);
+    const speed = Math.max(0.5, state.settings.speed);
+    const pxCount = ew * eh;
+    const targetBitrate = pxCount >= 8000000 ? 36000000 : (pxCount >= 2000000 ? 14000000 : (pxCount >= 900000 ? 8000000 : 5000000));
+    const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
+
+    setExportProgress(2, `Preparing MP4 (${ew}x${eh})...`);
+    const rawResp = await fetch(state.objectUrl);
+    const rawBuf = await rawResp.arrayBuffer();
+    const srcFps = detectSourceFpsFromMP4(rawBuf);
+    const outFps = Math.max(15, Math.min(60, Math.round(srcFps * 100) / 100));
+
+    // Tier 1: Deterministic WebCodecs H.264 + AAC + Standard Faststart ISO-BMFF MP4 Muxer
+    const avcCfg = (typeof VideoEncoder !== "undefined" && typeof JeetuMP4Muxer !== "undefined")
+      ? await pickSupportedAvcConfig(ew, eh, Math.round(outFps), targetBitrate)
+      : null;
+
+    if (!avcCfg) {
+      setExportProgress(8, `Encoding MP4 (${ew}x${eh})...`);
+      const res = await exportVideoViaMediaRecorderMP4(base, ew, eh, Math.round(outFps), targetBitrate);
+      return { ...res, filename: `${base}_HQ.mp4` };
+    }
+
+    const outDuration = Math.max(0.05, duration / speed);
+    const totalFrames = Math.max(1, Math.round(outDuration * outFps));
+    const frameDurUs = Math.round(1000000 / outFps);
+    const kfInterval = Math.max(1, Math.round(outFps * 2));
+
+    const muxer = new JeetuMP4Muxer({ width: ew, height: eh, fps: outFps });
+
+    // Encode synchronized AAC audio first if audio track is present
+    setExportProgress(6, `Encoding Audio AAC (${ew}x${eh})...`);
+    await encodeSyncedAudioAAC(rawBuf, speed, outDuration, muxer);
+
+    let vErr = null;
+    const vEnc = new VideoEncoder({
+      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      error: e => { vErr = e; },
+    });
+    vEnc.configure(avcCfg);
+
+    const expVid = document.createElement("video");
+    expVid.muted = true;
+    expVid.playsInline = true;
+    expVid.preload = "auto";
+    expVid.src = state.objectUrl;
+    await new Promise((res, rej) => {
+      expVid.addEventListener("loadeddata", () => res(), { once: true });
+      expVid.addEventListener("error", () => rej(new Error("Failed to decode video frames for MP4 export.")), { once: true });
+      setTimeout(res, 2000);
+    });
+
+    const expRotCanvas = document.createElement("canvas");
+    expRotCanvas.width = rw;
+    expRotCanvas.height = rh;
+    const rctx = expRotCanvas.getContext("2d", { willReadFrequently: true });
+
+    const expWorkCanvas = document.createElement("canvas");
+    expWorkCanvas.width = ew;
+    expWorkCanvas.height = eh;
+    const ectx = expWorkCanvas.getContext("2d", { willReadFrequently: true });
+
+    const hqFrameCanvas = document.createElement("canvas");
+    hqFrameCanvas.width = ew;
+    hqFrameCanvas.height = eh;
+
+    try {
+      for (let fIdx = 0; fIdx < totalFrames; fIdx++) {
+        if (vErr) throw vErr;
+        const srcTime = Math.min(Math.max(0, duration - 0.002), (fIdx / outFps) * speed);
+        await seekVideoTo(expVid, srcTime);
+
+        rctx.save();
+        rctx.clearRect(0, 0, rw, rh);
+        rctx.translate(rw / 2, rh / 2);
+        rctx.rotate((steps * Math.PI) / 2);
+        rctx.drawImage(expVid, -state.srcWidth / 2, -state.srcHeight / 2, state.srcWidth, state.srcHeight);
+        rctx.restore();
+
+        ectx.imageSmoothingEnabled = false;
+        ectx.drawImage(expRotCanvas, 0, 0, rw, rh, 0, 0, ew, eh);
+        const procData = processPixels(ectx.getImageData(0, 0, ew, eh));
+
+        if (state.settings.visionMode) {
+          renderFullResVisionFrame(procData, ew, eh, hqFrameCanvas);
+        } else {
+          hqFrameCanvas.getContext("2d").putImageData(procData, 0, 0);
+        }
+
+        const vf = new VideoFrame(hqFrameCanvas, {
+          timestamp: fIdx * frameDurUs,
+          duration: frameDurUs,
+        });
+        vEnc.encode(vf, { keyFrame: (fIdx % kfInterval) === 0 });
+        vf.close();
+
+        while (vEnc.encodeQueueSize > 6 && !vErr) {
+          await new Promise(r => setTimeout(r, 4));
+        }
+
+        const pct = 10 + ((fIdx + 1) / totalFrames) * 85;
+        setExportProgress(pct, `Encoding MP4 (${ew}x${eh}) • ${fIdx + 1}/${totalFrames}`);
+      }
+
+      setExportProgress(97, "Finalizing MP4 container...");
+      await vEnc.flush();
+      if (vErr) throw vErr;
+      vEnc.close();
+
+      const mp4Blob = muxer.finalizeBlob();
+      const head = new Uint8Array(await mp4Blob.slice(0, 12).arrayBuffer());
+      const boxName = String.fromCharCode(head[4], head[5], head[6], head[7]);
+      if (boxName !== "ftyp") {
+        throw new Error("MP4 container verification failed (missing ftyp header).");
+      }
+      setExportProgress(100, "MP4 Export Ready!");
+      return { blob: mp4Blob, width: ew, height: eh, fps: outFps, filename: `${base}_HQ.mp4` };
+    } finally {
+      try { if (vEnc.state !== "closed") vEnc.close(); } catch (_) {}
+      expVid.pause();
+      expVid.removeAttribute("src");
+      expVid.load();
+      expRotCanvas.width = 0;
+      expWorkCanvas.width = 0;
+      hqFrameCanvas.width = 0;
+    }
+  }
+
+  async function saveHighQualityMedia() {
     if (isExportingMedia || !state.srcWidth || !state.srcHeight) return;
     const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
 
     if (state.isImage) {
       setSaveBusy(true, "Saving...");
       const hqCanvas = document.createElement("canvas");
-      renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.visionMode ? 1280 : 3840);
+      renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.visionMode ? 1920 : 3840);
       hqCanvas.toBlob(blob => {
-        setSaveBusy(false, "Save");
+        setSaveBusy(false);
         if (!blob) {
-          showToast("Failed to save high-quality image.");
+          showToast("Failed to save high-quality image.", "error");
           return;
         }
         const dlName = `${base}_HQ.png`;
         triggerBlobDownload(blob, dlName);
         state.statusText = `Saved HQ Image (${hqCanvas.width}x${hqCanvas.height}): ${dlName}`;
+        showToast(`Downloaded HQ Image: ${dlName}`, "success");
         syncUIState();
       }, "image/png", 1.0);
       return;
     }
 
-    // High-Quality Video Export via MediaRecorder when available (falls back to HQ frame PNG)
-    const canRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
-    if (!canRecord || !Number.isFinite(el.hiddenVideo.duration) || el.hiddenVideo.duration <= 0) {
-      const snapCanvas = document.createElement("canvas");
-      renderHQCanvasFromRotated(rotCanvas, snapCanvas, 2560);
-      snapCanvas.toBlob(blob => {
-        if (blob) {
-          triggerBlobDownload(blob, `${base}_HQ_FRAME.png`);
-          state.statusText = `Saved HQ Frame PNG: ${base}_HQ_FRAME.png`;
-          syncUIState();
-        }
-      }, "image/png", 1.0);
-      return;
-    }
-
-    const mimeCandidates = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
-    const mimeType = mimeCandidates.find(m => MediaRecorder.isTypeSupported(m)) || "";
-    const hqVidCanvas = document.createElement("canvas");
-    renderHQCanvasFromRotated(rotCanvas, hqVidCanvas, 1280);
-    const stream = hqVidCanvas.captureStream(30);
-    const opts = mimeType ? { mimeType, videoBitsPerSecond: 12000000 } : { videoBitsPerSecond: 12000000 };
-    const recorder = new MediaRecorder(stream, opts);
-    const chunks = [];
-    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-
-    const wasLoop = el.hiddenVideo.loop;
-    const prevRate = el.hiddenVideo.playbackRate;
-    setSaveBusy(true, "Saving...");
-    state.statusText = "Recording High Quality Video...";
+    const wasPlaying = !el.hiddenVideo.paused && !el.hiddenVideo.ended;
+    setSaveBusy(true, "Exporting...");
+    state.statusText = "Exporting High-Quality MP4 Video...";
     syncUIState();
 
-    let recActive = true;
-    const finishRecording = () => {
-      if (!recActive) return;
-      recActive = false;
-      el.hiddenVideo.loop = wasLoop;
-      el.hiddenVideo.playbackRate = prevRate;
-      el.hiddenVideo.play().catch(() => {});
-      if (recorder.state !== "inactive") recorder.stop();
-    };
-
-    recorder.onstop = () => {
-      setSaveBusy(false, "Save");
-      const outMime = recorder.mimeType || "video/webm";
-      const ext = outMime.includes("mp4") ? "mp4" : "webm";
-      const dlName = `${base}_HQ.${ext}`;
-      const blob = new Blob(chunks, { type: outMime });
-      triggerBlobDownload(blob, dlName);
-      state.statusText = `Saved HQ Video: ${dlName}`;
-      syncUIState();
-    };
-
-    el.hiddenVideo.pause();
-    el.hiddenVideo.loop = false;
-    el.hiddenVideo.currentTime = 0;
-    el.hiddenVideo.playbackRate = state.settings.speed;
-    el.hiddenVideo.addEventListener("ended", finishRecording, { once: true });
-
-    const maxWaitMs = Math.min(30000, Math.max(2500, Math.ceil((el.hiddenVideo.duration / Math.max(0.5, state.settings.speed)) * 1000) + 1200));
-    setTimeout(finishRecording, maxWaitMs);
-
-    recorder.start(100);
-    el.hiddenVideo.play().catch(() => {});
-
-    const pumpVideoFrame = () => {
-      if (!recActive) return;
-      if (el.hiddenVideo.readyState >= 2) {
-        origCanvas.width = state.srcWidth;
-        origCanvas.height = state.srcHeight;
-        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
-        refreshRotatedCanvas();
-        const fw = rotCanvas.width || state.srcWidth;
-        const fh = rotCanvas.height || state.srcHeight;
-        const sc = Math.min(1.0, 1280 / Math.max(fw, fh));
-        const pw = Math.max(8, Math.round(fw * sc));
-        const ph = Math.max(8, Math.round(fh * sc));
-        workCanvas.width = pw;
-        workCanvas.height = ph;
-        const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-        wctx.drawImage(rotCanvas, 0, 0, fw, fh, 0, 0, pw, ph);
-        const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
-        if (state.settings.visionMode) {
-          const hqFont = Math.max(10, Math.min(20, Math.round(state.settings.visionFontSize * 1.6)));
-          const { canvas: vis } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols);
-          if (hqVidCanvas.width === vis.width && hqVidCanvas.height === vis.height) {
-            hqVidCanvas.getContext("2d").drawImage(vis, 0, 0);
-          }
-        } else if (hqVidCanvas.width === pw && hqVidCanvas.height === ph) {
-          hqVidCanvas.getContext("2d").putImageData(procData, 0, 0);
-        }
+    try {
+      const res = await exportVideoAsMP4();
+      triggerBlobDownload(res.blob, res.filename);
+      const mb = (res.blob.size / (1024 * 1024)).toFixed(2);
+      state.statusText = `Saved MP4 (${res.width}x${res.height} @ ${res.fps}fps): ${res.filename}`;
+      showToast(`MP4 Ready (${res.width}x${res.height}, ${mb} MB): ${res.filename}`, "success");
+    } catch (err) {
+      const msg = (err && err.message) ? err.message : "Failed to export MP4 video.";
+      state.statusText = `Export Failed: ${msg}`;
+      showToast(`Video Export Error: ${msg}`, "error");
+    } finally {
+      setSaveBusy(false);
+      if (wasPlaying && !state.videoUserPaused && el.hiddenVideo.src) {
+        el.hiddenVideo.play().catch(() => {});
       }
-      if (recActive) requestAnimationFrame(pumpVideoFrame);
-    };
-    requestAnimationFrame(pumpVideoFrame);
+      syncUIState();
+    }
   }
 
   if (el.topSave) el.topSave.addEventListener("click", saveHighQualityMedia);
@@ -1472,12 +2515,75 @@
   }
   el.zoomFit.addEventListener("click", () => resetZoom(false));
   el.zoom100.addEventListener("click", zoomTo100);
+
+  function toggleVideoPlayPause() {
+    if (state.isImage || state.mode !== "workspace") return;
+    if (el.hiddenVideo.paused || el.hiddenVideo.ended) {
+      state.videoUserPaused = false;
+      el.hiddenVideo.playbackRate = state.settings.speed;
+      el.hiddenVideo.play().catch(() => {});
+      state.statusText = `Video Resumed (${state.settings.speed === 1 ? "1x" : `${state.settings.speed}x`})`;
+    } else {
+      state.videoUserPaused = true;
+      el.hiddenVideo.pause();
+      state.statusText = "Video Paused";
+    }
+    syncPlaybackButton();
+    syncUIState();
+  }
+
+  if (el.playPauseBtn) {
+    el.playPauseBtn.addEventListener("click", toggleVideoPlayPause);
+  }
+  for (const evName of ["loadeddata", "seeked", "play", "playing", "pause", "ended"]) {
+    el.hiddenVideo.addEventListener(evName, () => {
+      if (evName === "play" || evName === "playing") {
+        el.hiddenVideo.playbackRate = state.settings.speed;
+      }
+      if ((evName === "loadeddata" || evName === "seeked") && !state.isImage && el.hiddenVideo.readyState >= 2 && state.srcWidth > 0) {
+        origCanvas.width = state.srcWidth;
+        origCanvas.height = state.srcHeight;
+        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
+        refreshRotatedCanvas();
+        state.lastVideoTime = el.hiddenVideo.currentTime;
+        state.mediaCacheDirty = true;
+        requestRender(true);
+      }
+      syncPlaybackButton();
+    });
+  }
+
   el.muteBtn.addEventListener("click", () => {
     el.hiddenVideo.muted = !el.hiddenVideo.muted;
     el.muteBtn.textContent = el.hiddenVideo.muted ? "Unmute" : "Mute";
   });
 
+  // Pause rendering & video cleanly when tab goes inactive (thermal & battery optimization)
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (state.rafId) {
+        cancelAnimationFrame(state.rafId);
+        state.rafId = null;
+      }
+      if (!state.isImage && !el.hiddenVideo.paused) {
+        state.wasPlayingBeforeHidden = true;
+        el.hiddenVideo.pause();
+      } else {
+        state.wasPlayingBeforeHidden = false;
+      }
+    } else if (state.mode === "workspace") {
+      PERF = getPerfProfile();
+      if (!state.isImage && state.wasPlayingBeforeHidden && !state.videoUserPaused) {
+        el.hiddenVideo.play().catch(() => {});
+      }
+      state.mediaCacheDirty = true;
+      requestRender(true);
+      startRenderLoop();
+    }
+  });
+
   window.addEventListener("resize", () => {
+    PERF = getPerfProfile();
     if (state.mode === "workspace") {
       resizeCanvasToViewport();
       requestRender(true);
@@ -1489,6 +2595,10 @@
     if (e.key === "0" || e.key.toLowerCase() === "f") resetZoom(false);
     else if (e.key === "1") zoomTo100();
     else if (e.key.toLowerCase() === "r") resetAllSettings();
+    else if (e.code === "Space" && !state.isImage && e.target.tagName !== "INPUT" && e.target.tagName !== "BUTTON") {
+      e.preventDefault();
+      toggleVideoPlayPause();
+    }
   });
 
   syncUIState();
