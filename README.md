@@ -7,7 +7,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 ## 📁 Files in This Repository
 
 - **`index.html`**, **`styles.css`**, **`app.js`** — Fully responsive Web Application (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
-- **`Upload Photo or Video.py`** — Standalone Desktop Python application (Upload Interface + 3-Pane Analysis Workspace + OpenCV/NumPy Processing & 160 FPS ASCII Engine).
+- **`Upload Photo or Video.py`** — Standalone Desktop Python application (Upload Interface + 3-Pane Analysis Workspace + OpenCV/NumPy Processing & 160 FPS Vision Engine).
 - **`LICENSE`** — MIT License (Copyright © 2026 Jeetu).
 - **`README.md`** — Setup and usage guide.
 
@@ -19,7 +19,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
   ```bash
   python -m http.server 8000
   ```
-- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom** (up to `200x`) on laptop, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
+- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom** (`105%` default up to `200x`) on laptop, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
 
 ---
 
@@ -45,13 +45,13 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ### 2. Three-Pane Analysis Workspace
 - **Left Sidebar**: Navigate between **Upload / Replace**, **Processing Tools**, **Analysis**, **Changes**, **Settings**, **Remove File**, and **RESET**.
-- **Top-Right High-Quality Save**: Click **Save** at the top-right corner anytime to export the current picture (lossless PNG) or video (high-quality MP4/WebM preserving active adjustments, speed, and ASCII Pixel Engine).
-- **Centre Workspace**: Displays your image or automatically enhanced & frame-interpolated **160 FPS** looping video with mouse-wheel cursor-centered **Zoom** (up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
+- **Top-Right High-Quality Save**: Click **Save** at the top-right corner anytime to export the current picture (lossless PNG) or video (high-quality MP4/WebM preserving active adjustments, speed, and Vision Pixel Engine).
+- **Centre Workspace**: Displays your image or automatically enhanced & frame-interpolated **160 FPS** looping video with mouse-wheel cursor-centered **Zoom** (`105%` default up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
 - **Right Sidebar**:
   - **Changes & Controls**: **Grayscale**, **Playback Speed** (`0.5x`–`3x`, `2x` default, enabled only when a video is loaded), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
-  - **Processing Tools**: **ASCII Pixel Engine** toggle (enabled by default), working **Auto Clarity Preset**, background **Export Processed Video** / PNG snapshot, and a **Reset Tools** button.
+  - **Processing Tools**: **Vision Pixel Engine** toggle (enabled by default), working **Auto Clarity Preset** with dedicated **Reset** button, background **Export Processed Video** / PNG snapshot, and a **Reset Tools** button.
   - **Analysis**: Live RGB/Luminance histogram and quantitative metrics (Resolution, Aspect Ratio, Mean Brightness, RMS Contrast, Laplacian Sharpness, Edge Density).
-  - **Settings**: Customize ASCII Grid Columns (`120` default), Font Size (`6pt` default), Color Boost (`1.25x` default), Gamma (`0.82` default), Saturation (`1.12x` default), a dedicated mini **Reset** button beside every slider, and a **Reset Settings** button.
+  - **Settings**: Customize Vision Grid Columns (`120` default), Font Size (`6pt` default), Color Boost (`1.25x` default), Gamma (`0.82` default), Saturation (`1.12x` default), a dedicated mini **Reset** button beside every slider, and a **Reset Settings** button.
 - Bottom-right workspace credit: **`Designed By Jeetu 2.0`**.
 
 ### 3. Keyboard Shortcuts

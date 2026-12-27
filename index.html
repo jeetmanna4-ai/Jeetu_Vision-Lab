@@ -219,17 +219,22 @@
 
           <!-- TAB: TOOLS -->
           <section id="tab-tools" class="tab-section">
-            <label class="toggle-row" for="chk-ascii">
-              <span>ASCII Pixel Engine</span>
+            <label class="toggle-row" for="chk-vision">
+              <span>Vision Pixel Engine</span>
               <span class="switch">
-                <input id="chk-ascii" type="checkbox" checked>
+                <input id="chk-vision" type="checkbox" checked>
                 <span class="switch-pill"></span>
               </span>
             </label>
 
-            <button id="btn-auto-clarity" class="btn btn-default btn-full" type="button">
-              <svg class="ic"><use href="#icon-changes"/></svg><span>Auto Clarity Preset</span>
-            </button>
+            <div class="btn-row-auto">
+              <button id="btn-auto-clarity" class="btn btn-default" type="button">
+                <svg class="ic"><use href="#icon-changes"/></svg><span>Auto Clarity Preset</span>
+              </button>
+              <button id="btn-reset-auto-clarity" class="btn btn-danger" type="button">
+                <svg class="ic"><use href="#icon-reset"/></svg><span>Reset</span>
+              </button>
+            </div>
 
             <button id="btn-export-media" class="btn btn-primary btn-full" type="button">
               <svg class="ic"><use href="#icon-save"/></svg><span id="export-btn-label">Download Snapshot PNG</span>

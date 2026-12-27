@@ -20,7 +20,7 @@ except Exception:
 # Default settings applied from startup and restored by Reset
 TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
-ASCII_CHARS = " .:-=+*#%@"
+VISION_CHARS = " .:-=+*#%@"
 FONT_SIZE = 6
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
@@ -31,9 +31,10 @@ DEFAULT_CONTRAST = 1.08
 DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
 DEFAULT_PLAYBACK_SPEED = 2.0
-DEFAULT_ASCII_MODE = True
+DEFAULT_VISION_MODE = True
 
 # Zoom limits
+DEFAULT_ZOOM = 1.05
 MIN_ZOOM = 0.25
 MAX_ZOOM = 200.0
 ZOOM_STEP = 1.22
@@ -320,8 +321,8 @@ def boost_color_frame(
     return rgb, gray
 
 
-def get_font_for_zoom(zoom, font_cache, ascii_chars, base_font_size=FONT_SIZE):
-    """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized 160 FPS ASCII rendering."""
+def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
+    """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized 160 FPS VISION rendering."""
     font_size = min(96, max(6, int(round(base_font_size * (max(1.0, zoom) ** 0.42)))))
     cached = font_cache.get(font_size)
     if cached is not None:
@@ -332,8 +333,8 @@ def get_font_for_zoom(zoom, font_cache, ascii_chars, base_font_size=FONT_SIZE):
     cell_h = max(1, font.get_linesize())
 
     # Pre-bake anti-aliased uint16 glyph intensity masks (N, cell_h, cell_w) once per font size
-    masks = np.zeros((len(ascii_chars), cell_h, cell_w), dtype=np.uint16)
-    for idx, ch in enumerate(ascii_chars):
+    masks = np.zeros((len(vision_chars), cell_h, cell_w), dtype=np.uint16)
+    for idx, ch in enumerate(vision_chars):
         if ch == " ":
             continue
         gsurf = font.render(ch, True, (255, 255, 255), (0, 0, 0))
@@ -345,13 +346,13 @@ def get_font_for_zoom(zoom, font_cache, ascii_chars, base_font_size=FONT_SIZE):
     return font_cache[font_size]
 
 
-def render_ascii_frame(
+def render_vision_frame(
     frame,
     surface,
     font_cache,
     base_cols,
     base_rows,
-    ascii_chars,
+    vision_chars,
     color_mode=True,
     zoom=1.0,
     pan_x=0.0,
@@ -359,10 +360,10 @@ def render_ascii_frame(
     base_font_size=FONT_SIZE,
     boost_params=None,
 ):
-    """Render a BGR OpenCV frame as vectorized crisp ASCII art at 160+ FPS."""
+    """Render a BGR OpenCV frame as vectorized crisp VISION art at 160+ FPS."""
     fh, fw = frame.shape[:2]
     win_w, win_h = surface.get_size()
-    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, ascii_chars, base_font_size)
+    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size)
 
     if zoom <= 1.001:
         cols = max(8, win_w // cell_w) if base_cols <= 0 else base_cols
@@ -397,7 +398,7 @@ def render_ascii_frame(
         gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
         color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
-    max_index = len(ascii_chars) - 1
+    max_index = len(vision_chars) - 1
     idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
 
     # Vectorized composite of all (rows x cols) colored anti-aliased glyphs in one pass
@@ -408,17 +409,17 @@ def render_ascii_frame(
     surface.fill((6, 8, 12))
     ox = max(0, (win_w - cols * cell_w) // 2)
     oy = max(0, (win_h - rows * cell_h) // 2)
-    ascii_pg = pygame.image.frombuffer(out_img.tobytes(), (cols * cell_w, rows * cell_h), "RGB")
-    surface.blit(ascii_pg, (ox, oy))
+    vision_pg = pygame.image.frombuffer(out_img.tobytes(), (cols * cell_w, rows * cell_h), "RGB")
+    surface.blit(vision_pg, (ox, oy))
 
     return at_pixel_limit
 
 
-def render_hq_ascii_bgr(proc_bgr, settings, glyph_data, max_cols=None):
-    """Thread-safe vectorized NumPy high-quality BGR ASCII renderer for HQ image/video saving."""
+def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None):
+    """Thread-safe vectorized NumPy high-quality BGR VISION renderer for HQ image/video saving."""
     _, cell_w, cell_h, glyph_masks = glyph_data
     fh, fw = proc_bgr.shape[:2]
-    cols = max(40, min(240, max_cols or settings.ascii_cols))
+    cols = max(40, min(240, max_cols or settings.vision_cols))
     rows = max(8, int(round(cols * fh / max(1, fw) * cell_w / max(1, cell_h))))
     interp = cv2.INTER_LANCZOS4 if (fw < cols or fh < rows) else cv2.INTER_AREA
     small = cv2.resize(proc_bgr, (cols, rows), interpolation=interp)
@@ -433,7 +434,7 @@ def render_hq_ascii_bgr(proc_bgr, settings, glyph_data, max_cols=None):
         gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
         color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
-    max_index = len(ASCII_CHARS) - 1
+    max_index = len(VISION_CHARS) - 1
     idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
     cell_masks = glyph_masks[idx_grid]
     lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
@@ -473,11 +474,11 @@ class ProcessingSettings:
         self.rotation_steps = 0
 
     def reset_tools(self):
-        self.ascii_mode = DEFAULT_ASCII_MODE
+        self.vision_mode = DEFAULT_VISION_MODE
 
     def reset_engine_settings(self):
-        self.ascii_cols = DEFAULT_COLS
-        self.ascii_font_size = FONT_SIZE
+        self.vision_cols = DEFAULT_COLS
+        self.vision_font_size = FONT_SIZE
         self.brightness_boost = BRIGHTNESS_BOOST
         self.color_gamma = COLOR_GAMMA
         self.saturation_boost = SATURATION_BOOST
@@ -499,12 +500,12 @@ class ProcessingSettings:
         ])
 
     def has_tools_modified(self):
-        return self.ascii_mode != DEFAULT_ASCII_MODE
+        return self.vision_mode != DEFAULT_VISION_MODE
 
     def has_settings_modified(self):
         return any([
-            self.ascii_cols != DEFAULT_COLS,
-            self.ascii_font_size != FONT_SIZE,
+            self.vision_cols != DEFAULT_COLS,
+            self.vision_font_size != FONT_SIZE,
             abs(self.brightness_boost - BRIGHTNESS_BOOST) > 0.01,
             abs(self.color_gamma - COLOR_GAMMA) > 0.01,
             abs(self.saturation_boost - SATURATION_BOOST) > 0.01,
@@ -1011,38 +1012,38 @@ def compute_fit_rect(fw, fh, box_rect):
 
 def render_workspace_media(
     screen, ui, workspace_rect, raw_bgr, proc_bgr, settings,
-    zoom, pan_x, pan_y, ascii_surf, ascii_font_cache, ascii_dirty,
+    zoom, pan_x, pan_y, vision_surf, vision_font_cache, vision_dirty,
     view_cache=None, fast_mode=False
 ):
-    """Render processed image/video (or ASCII Engine) smoothly in workspace with surface caching."""
+    """Render processed image/video (or VISION Engine) smoothly in workspace with surface caching."""
     fh, fw = proc_bgr.shape[:2]
     fit_rect = compute_fit_rect(fw, fh, workspace_rect.inflate(-24, -24))
     at_pixel_limit = False
 
-    if settings.ascii_mode:
-        if ascii_surf is None or ascii_surf.get_size() != fit_rect.size:
-            ascii_surf = pygame.Surface(fit_rect.size)
-            ascii_dirty = True
-        if ascii_dirty:
-            base_cols = min(settings.ascii_cols, max(20, fit_rect.w // max(1, settings.ascii_font_size)))
+    if settings.vision_mode:
+        if vision_surf is None or vision_surf.get_size() != fit_rect.size:
+            vision_surf = pygame.Surface(fit_rect.size)
+            vision_dirty = True
+        if vision_dirty:
+            base_cols = min(settings.vision_cols, max(20, fit_rect.w // max(1, settings.vision_font_size)))
             _, base_rows = fit_cols_to_screen(proc_bgr, base_cols, 7, 13)
-            at_pixel_limit = render_ascii_frame(
+            at_pixel_limit = render_vision_frame(
                 proc_bgr,
-                ascii_surf,
-                ascii_font_cache,
+                vision_surf,
+                vision_font_cache,
                 0,
                 0,
-                ASCII_CHARS,
+                VISION_CHARS,
                 color_mode=not settings.grayscale,
                 zoom=zoom,
                 pan_x=pan_x,
                 pan_y=pan_y,
-                base_font_size=settings.ascii_font_size,
+                base_font_size=settings.vision_font_size,
                 boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
             )
-        screen.blit(ascii_surf, fit_rect.topleft)
+        screen.blit(vision_surf, fit_rect.topleft)
         pygame.draw.rect(screen, COL_BORDER, fit_rect, 1)
-        return fit_rect, at_pixel_limit, ascii_surf
+        return fit_rect, at_pixel_limit, vision_surf
 
     cache_key = (id(proc_bgr), round(zoom, 4), round(pan_x, 2), round(pan_y, 2), fit_rect.size, fast_mode)
     if view_cache is not None and view_cache.get("key") == cache_key:
@@ -1069,7 +1070,7 @@ def render_workspace_media(
 
     screen.blit(proc_surf, fit_rect.topleft)
     pygame.draw.rect(screen, COL_BORDER, fit_rect, 1)
-    return fit_rect, at_pixel_limit, ascii_surf
+    return fit_rect, at_pixel_limit, vision_surf
 
 
 # ===========================================================================
@@ -1107,8 +1108,8 @@ def run_viewer(color_mode=True):
     analysis_dirty = True
 
     # Zoom / pan state
-    current_zoom = 1.0
-    target_zoom = 1.0
+    current_zoom = DEFAULT_ZOOM
+    target_zoom = DEFAULT_ZOOM
     current_pan_x = 0.0
     current_pan_y = 0.0
     target_pan_x = 0.0
@@ -1118,9 +1119,9 @@ def run_viewer(color_mode=True):
     last_fit_rect = pygame.Rect(0, 0, 100, 100)
 
     # Surface caches for lag-free 120 FPS rendering
-    ascii_font_cache = {}
-    ascii_surf = None
-    ascii_dirty = True
+    vision_font_cache = {}
+    vision_surf = None
+    vision_dirty = True
     view_cache = {}
     upload_preview_cache = {}
 
@@ -1148,8 +1149,8 @@ def run_viewer(color_mode=True):
         "contrast": ("contrast", 0.2, 2.5, False),
         "sharpness": ("sharpness", 0.0, 2.0, False),
         "clarity": ("clarity", 0.0, 2.0, False),
-        "ascii_cols": ("ascii_cols", 40.0, 200.0, True),
-        "ascii_font": ("ascii_font_size", 6.0, 18.0, True),
+        "vision_cols": ("vision_cols", 40.0, 200.0, True),
+        "vision_font": ("vision_font_size", 6.0, 18.0, True),
         "bright_boost": ("brightness_boost", 0.6, 2.0, False),
         "gamma": ("color_gamma", 0.4, 1.4, False),
         "sat_boost": ("saturation_boost", 0.4, 1.8, False),
@@ -1159,20 +1160,35 @@ def run_viewer(color_mode=True):
         attr, _, _, _ = SLIDER_SPEC[key]
         return abs(float(getattr(settings, attr)) - float(getattr(_def_settings, attr))) > 1e-4
 
+    def is_auto_clarity_modified():
+        return any([
+            abs(settings.clarity - DEFAULT_CLARITY) > 0.01,
+            abs(settings.sharpness - DEFAULT_SHARPNESS) > 0.01,
+            abs(settings.contrast - DEFAULT_CONTRAST) > 0.01,
+            abs(settings.brightness - DEFAULT_BRIGHTNESS) > 0.5,
+        ])
+
     def set_error(msg):
         nonlocal error_msg, error_timer
         error_msg = msg
         error_timer = 240
 
     def reset_zoom():
-        nonlocal current_zoom, target_zoom, current_pan_x, current_pan_y, target_pan_x, target_pan_y, ascii_dirty
-        current_zoom = 1.0
-        target_zoom = 1.0
-        current_pan_x = 0.0
-        current_pan_y = 0.0
-        target_pan_x = 0.0
-        target_pan_y = 0.0
-        ascii_dirty = True
+        nonlocal current_zoom, target_zoom, current_pan_x, current_pan_y, target_pan_x, target_pan_y, vision_dirty
+        current_zoom = DEFAULT_ZOOM
+        target_zoom = DEFAULT_ZOOM
+        fr = proc_frame if proc_frame is not None else raw_frame
+        if fr is not None:
+            fh, fw = fr.shape[:2]
+            cx_pan = max(0.0, (fw - fw / max(1.0, DEFAULT_ZOOM)) * 0.5)
+            cy_pan = max(0.0, (fh - fh / max(1.0, DEFAULT_ZOOM)) * 0.5)
+        else:
+            cx_pan, cy_pan = 0.0, 0.0
+        current_pan_x = cx_pan
+        target_pan_x = cx_pan
+        current_pan_y = cy_pan
+        target_pan_y = cy_pan
+        vision_dirty = True
 
     def _make_proxy(fr, max_side=800):
         h, w = fr.shape[:2]
@@ -1182,13 +1198,13 @@ def run_viewer(color_mode=True):
         return cv2.resize(fr, (int(w * sc), int(h * sc)), interpolation=cv2.INTER_AREA)
 
     def reprocess_current(use_proxy=False):
-        nonlocal proc_frame, analysis_data, analysis_dirty, ascii_dirty
+        nonlocal proc_frame, analysis_data, analysis_dirty, vision_dirty
         if raw_frame is None:
             return
-        if use_proxy and settings.ascii_mode and current_zoom <= 1.05:
+        if use_proxy and settings.vision_mode and current_zoom <= 1.08:
             base = preview_proxy if preview_proxy is not None else raw_frame
             src = _make_proxy(base, 480)
-        elif use_proxy and preview_proxy is not None and current_zoom <= 1.05:
+        elif use_proxy and preview_proxy is not None and current_zoom <= 1.08:
             src = preview_proxy
         else:
             src = raw_frame
@@ -1198,7 +1214,7 @@ def run_viewer(color_mode=True):
             analysis_data = compute_frame_analysis(proc_frame)
             analysis_dirty = False
         view_cache.clear()
-        ascii_dirty = True
+        vision_dirty = True
 
     def unload_media():
         nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg
@@ -1268,11 +1284,11 @@ def run_viewer(color_mode=True):
         snap = ProcessingSettings()
         snap.__dict__.update(settings.__dict__)
 
-        # Pre-bake glyph masks on the main thread if ASCII mode is active so worker uses pure NumPy/OpenCV safely
+        # Pre-bake glyph masks on the main thread if VISION mode is active so worker uses pure NumPy/OpenCV safely
         hq_glyph_data = None
-        if snap.ascii_mode:
-            hq_font_pt = max(10, min(28, int(round(snap.ascii_font_size * 1.8))))
-            hq_glyph_data = get_font_for_zoom(1.0, ascii_font_cache, ASCII_CHARS, hq_font_pt)
+        if snap.vision_mode:
+            hq_font_pt = max(10, min(28, int(round(snap.vision_font_size * 1.8))))
+            hq_glyph_data = get_font_for_zoom(1.0, vision_font_cache, VISION_CHARS, hq_font_pt)
 
         def worker():
             nonlocal bg_busy, bg_progress, status_msg
@@ -1286,8 +1302,8 @@ def run_viewer(color_mode=True):
                 if not ret0:
                     raise ValueError("Failed to read video for export.")
                 p0 = apply_image_processing(fr0, snap)
-                if snap.ascii_mode and hq_glyph_data is not None:
-                    p0 = render_hq_ascii_bgr(p0, snap, hq_glyph_data)
+                if snap.vision_mode and hq_glyph_data is not None:
+                    p0 = render_hq_vision_bgr(p0, snap, hq_glyph_data)
                 oh, ow = p0.shape[:2]
                 out_fps = max(1.0, vfps * max(0.5, snap.playback_speed))
                 writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), out_fps, (ow, oh))
@@ -1298,8 +1314,8 @@ def run_viewer(color_mode=True):
                     if not ok:
                         break
                     pf = apply_image_processing(fr, snap)
-                    if snap.ascii_mode and hq_glyph_data is not None:
-                        pf = render_hq_ascii_bgr(pf, snap, hq_glyph_data)
+                    if snap.vision_mode and hq_glyph_data is not None:
+                        pf = render_hq_vision_bgr(pf, snap, hq_glyph_data)
                     writer.write(pf)
                     idx += 1
                     with bg_lock:
@@ -1333,10 +1349,10 @@ def run_viewer(color_mode=True):
                 return
             try:
                 proc_full = apply_image_processing(raw_frame, settings)
-                if settings.ascii_mode:
-                    hq_pt = max(12, min(32, settings.ascii_font_size * 2))
-                    glyph_data = get_font_for_zoom(1.0, ascii_font_cache, ASCII_CHARS, hq_pt)
-                    export_bgr = render_hq_ascii_bgr(proc_full, settings, glyph_data)
+                if settings.vision_mode:
+                    hq_pt = max(12, min(32, settings.vision_font_size * 2))
+                    glyph_data = get_font_for_zoom(1.0, vision_font_cache, VISION_CHARS, hq_pt)
+                    export_bgr = render_hq_vision_bgr(proc_full, settings, glyph_data)
                 else:
                     export_bgr = proc_full
                 ext = os.path.splitext(out_path)[1].lower()
@@ -1393,7 +1409,7 @@ def run_viewer(color_mode=True):
         )
 
     def apply_slider_value(key, mx, use_proxy=True):
-        nonlocal ascii_dirty, status_msg
+        nonlocal vision_dirty, status_msg
         track, _, _ = slider_hit_rects[key]
         if track.w <= 0:
             return
@@ -1418,24 +1434,24 @@ def run_viewer(color_mode=True):
             settings.sharpness = t * 2.0
         elif key == "clarity":
             settings.clarity = t * 2.0
-        elif key == "ascii_cols":
-            settings.ascii_cols = int(round(40 + t * 160))
-        elif key == "ascii_font":
-            settings.ascii_font_size = int(round(6 + t * 12))
+        elif key == "vision_cols":
+            settings.vision_cols = int(round(40 + t * 160))
+        elif key == "vision_font":
+            settings.vision_font_size = int(round(6 + t * 12))
         elif key == "bright_boost":
             settings.brightness_boost = 0.6 + t * 1.4
         elif key == "gamma":
             settings.color_gamma = 0.4 + t * 1.0
         elif key == "sat_boost":
             settings.saturation_boost = 0.4 + t * 1.4
-        if key in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
+        if key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
             view_cache.clear()
-            ascii_dirty = True
+            vision_dirty = True
         else:
             reprocess_current(use_proxy=use_proxy)
 
     def reset_single_slider(key):
-        nonlocal ascii_dirty, status_msg
+        nonlocal vision_dirty, status_msg
         if key == "speed" and is_image:
             return
         attr, vmin, vmax, _ = SLIDER_SPEC[key]
@@ -1447,9 +1463,9 @@ def run_viewer(color_mode=True):
             if prefetcher is not None:
                 prefetcher.set_speed(def_val)
             status_msg = "Reset playback speed to 2x"
-        elif key in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
+        elif key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
             view_cache.clear()
-            ascii_dirty = True
+            vision_dirty = True
             status_msg = f"Reset {key.replace('_', ' ')} to default"
         else:
             reprocess_current(use_proxy=False)
@@ -1477,7 +1493,7 @@ def run_viewer(color_mode=True):
                 win_w = max(980, event.w)
                 win_h = max(640, event.h)
                 screen = pygame.display.set_mode((win_w, win_h), pygame.RESIZABLE)
-                ascii_dirty = True
+                vision_dirty = True
             elif event.type == pygame.DROPFILE:
                 load_uploaded_file(event.file, enter_workspace=(screen_mode == "workspace"))
             elif event.type == pygame.MOUSEWHEEL and screen_mode == "workspace" and proc_frame is not None:
@@ -1558,19 +1574,19 @@ def run_viewer(color_mode=True):
                         status_msg = "RESET CHANGES & CONTROLS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_tools") and clickable_rects["btn_reset_tools"].collidepoint(event.pos):
                         settings.reset_tools()
-                        ascii_dirty = True
+                        vision_dirty = True
                         status_msg = "RESET PROCESSING TOOLS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_settings") and clickable_rects["btn_reset_settings"].collidepoint(event.pos):
                         settings.reset_engine_settings()
                         slider_visual.clear()
-                        ascii_dirty = True
+                        vision_dirty = True
                         status_msg = "RESET ENGINE SETTINGS TO DEFAULT"
                     elif clickable_rects.get("tog_gray") and clickable_rects["tog_gray"].collidepoint(event.pos):
                         settings.grayscale = not settings.grayscale
                         reprocess_current()
-                    elif clickable_rects.get("tog_ascii") and clickable_rects["tog_ascii"].collidepoint(event.pos):
-                        settings.ascii_mode = not settings.ascii_mode
-                        ascii_dirty = True
+                    elif clickable_rects.get("tog_vision") and clickable_rects["tog_vision"].collidepoint(event.pos):
+                        settings.vision_mode = not settings.vision_mode
+                        vision_dirty = True
                     elif clickable_rects.get("btn_rotate") and clickable_rects["btn_rotate"].collidepoint(event.pos):
                         settings.rotation_steps = (settings.rotation_steps + 1) % 4
                         reset_zoom()
@@ -1583,6 +1599,15 @@ def run_viewer(color_mode=True):
                         slider_visual.clear()
                         reprocess_current(use_proxy=False)
                         status_msg = "APPLIED AUTO CLARITY PRESET"
+                    elif clickable_rects.get("btn_auto_reset") and clickable_rects["btn_auto_reset"].collidepoint(event.pos):
+                        if is_auto_clarity_modified():
+                            settings.clarity = DEFAULT_CLARITY
+                            settings.sharpness = DEFAULT_SHARPNESS
+                            settings.contrast = DEFAULT_CONTRAST
+                            settings.brightness = DEFAULT_BRIGHTNESS
+                            slider_visual.clear()
+                            reprocess_current(use_proxy=False)
+                            status_msg = "AUTO CLARITY RESET TO DEFAULT"
                     elif clickable_rects.get("btn_export_video") and clickable_rects["btn_export_video"].collidepoint(event.pos):
                         save_high_quality_media()
                     elif clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
@@ -1653,7 +1678,7 @@ def run_viewer(color_mode=True):
                 finished_key = active_slider
                 active_slider = None
                 last_slider_x = None
-                if is_image and finished_key not in ("speed", "ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
+                if is_image and finished_key not in ("speed", "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
                     reprocess_current(use_proxy=False)
 
         # Smooth zoom/pan interpolation
@@ -1670,7 +1695,7 @@ def run_viewer(color_mode=True):
                 current_zoom = target_zoom
                 current_pan_x = target_pan_x
                 current_pan_y = target_pan_y
-            ascii_dirty = True
+            vision_dirty = True
 
         # Continuously loop video playback at 160 FPS using background prefetcher
         if screen_mode == "workspace" and not is_image and prefetcher is not None and raw_frame is not None:
@@ -1811,7 +1836,7 @@ def run_viewer(color_mode=True):
             # Remove file button + Prominent RESET button at bottom of Left Sidebar
             r_rem_ws = pygame.Rect(12, win_h - 102, LEFT_SIDEBAR_W - 24, 36)
             r_rst_ws = pygame.Rect(12, win_h - 56, LEFT_SIDEBAR_W - 24, 40)
-            can_reset = settings.has_active_changes() or current_zoom > 1.005
+            can_reset = settings.has_active_changes() or abs(current_zoom - DEFAULT_ZOOM) > 0.005
             draw_button(screen, ui, r_rem_ws, "Remove File", "trash", "default", r_rem_ws.collidepoint(mouse_pos))
             draw_button(screen, ui, r_rst_ws, "RESET", "reset", "danger", r_rst_ws.collidepoint(mouse_pos), enabled=can_reset)
             clickable_rects["nav_remove"] = r_rem_ws
@@ -1846,7 +1871,7 @@ def run_viewer(color_mode=True):
                     ry += 42
 
                 ry += 6
-                for old_k in ("ascii_cols", "ascii_font", "bright_boost", "gamma", "sat_boost"):
+                for old_k in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
                     slider_hit_rects.pop(old_k, None)
                 speed_fmt = lambda v: f"{int(round(v))}x" if abs(v - round(v)) < 0.05 else f"{v:.1f}x"
                 speed_lbl = "Playback Speed (Video Only)" if is_image else "Playback Speed"
@@ -1882,19 +1907,22 @@ def run_viewer(color_mode=True):
                 r_rot = pygame.Rect(rx, ry, (rw - 8) // 2, 38)
                 r_rst_r = pygame.Rect(r_rot.right + 8, ry, rw - r_rot.w - 8, 38)
                 draw_button(screen, ui, r_rot, "Rotate 90\u00b0", "rotate", "default", r_rot.collidepoint(mouse_pos))
-                draw_button(screen, ui, r_rst_r, "Reset", "reset", "danger", r_rst_r.collidepoint(mouse_pos), enabled=settings.has_changes_modified() or current_zoom > 1.005)
+                draw_button(screen, ui, r_rst_r, "Reset", "reset", "danger", r_rst_r.collidepoint(mouse_pos), enabled=settings.has_changes_modified() or abs(current_zoom - DEFAULT_ZOOM) > 0.005)
                 clickable_rects["btn_rotate"] = r_rot
                 clickable_rects["btn_reset_main"] = r_rst_r
 
             elif active_tab == "tools":
                 t_asc = pygame.Rect(rx, ry, rw, 34)
-                draw_toggle_row(screen, ui, t_asc, "ASCII Pixel Engine", settings.ascii_mode, t_asc.collidepoint(mouse_pos))
-                clickable_rects["tog_ascii"] = t_asc
+                draw_toggle_row(screen, ui, t_asc, "VISION Pixel Engine", settings.vision_mode, t_asc.collidepoint(mouse_pos))
+                clickable_rects["tog_vision"] = t_asc
                 ry += 44
 
-                b_auto = pygame.Rect(rx, ry, rw, 36)
+                b_auto = pygame.Rect(rx, ry, rw - 82, 36)
+                b_auto_rst = pygame.Rect(b_auto.right + 8, ry, 74, 36)
                 draw_button(screen, ui, b_auto, "Auto Clarity Preset", "changes", "default", b_auto.collidepoint(mouse_pos))
+                draw_button(screen, ui, b_auto_rst, "Reset", "reset", "danger", b_auto_rst.collidepoint(mouse_pos), enabled=is_auto_clarity_modified())
                 clickable_rects["btn_auto_enhance"] = b_auto
+                clickable_rects["btn_auto_reset"] = b_auto_rst
                 ry += 44
 
                 if not is_image:
@@ -1932,11 +1960,11 @@ def run_viewer(color_mode=True):
                 for old_k in ("speed", "brightness", "contrast", "sharpness", "clarity"):
                     slider_hit_rects.pop(old_k, None)
                 eng_sliders = [
-                    ("ascii_cols", "ASCII Grid Columns", settings.ascii_cols, 40, 200, lambda v: f"{int(v)}"),
-                    ("ascii_font", "ASCII Font Size", settings.ascii_font_size, 6, 18, lambda v: f"{int(v)}pt"),
-                    ("bright_boost", "ASCII Color Boost", settings.brightness_boost, 0.6, 2.0, lambda v: f"{v:.2f}x"),
-                    ("gamma", "ASCII Gamma", settings.color_gamma, 0.4, 1.4, lambda v: f"{v:.2f}"),
-                    ("sat_boost", "ASCII Saturation", settings.saturation_boost, 0.4, 1.8, lambda v: f"{v:.2f}x"),
+                    ("vision_cols", "VISION Grid Columns", settings.vision_cols, 40, 200, lambda v: f"{int(v)}"),
+                    ("vision_font", "VISION Font Size", settings.vision_font_size, 6, 18, lambda v: f"{int(v)}pt"),
+                    ("bright_boost", "VISION Color Boost", settings.brightness_boost, 0.6, 2.0, lambda v: f"{v:.2f}x"),
+                    ("gamma", "VISION Gamma", settings.color_gamma, 0.4, 1.4, lambda v: f"{v:.2f}"),
+                    ("sat_boost", "VISION Saturation", settings.saturation_boost, 0.4, 1.8, lambda v: f"{v:.2f}x"),
                 ]
                 for skey, slbl, sval, vmin, vmax, sfmt in eng_sliders:
                     sr = pygame.Rect(rx, ry, rw, 40)
@@ -1973,12 +2001,12 @@ def run_viewer(color_mode=True):
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
                 fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
-                last_fit_rect, at_limit, ascii_surf = render_workspace_media(
+                last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
-                    current_zoom, current_pan_x, current_pan_y, ascii_surf, ascii_font_cache, ascii_dirty,
+                    current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
                     view_cache=view_cache, fast_mode=fast_draw
                 )
-                ascii_dirty = False
+                vision_dirty = False
 
             # Bottom Workspace Control Bar (Zoom + Status only)
             cbar = pygame.Rect(LEFT_SIDEBAR_W, win_h - CONTROL_BAR_H, ws_rect.w, CONTROL_BAR_H)

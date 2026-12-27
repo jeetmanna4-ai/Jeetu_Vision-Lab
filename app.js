@@ -3,7 +3,8 @@
   "use strict";
 
   const TARGET_VIDEO_FPS = 160;
-  const ASCII_CHARS = " .:-=+*#%@";
+  const VISION_CHARS = " .:-=+*#%@";
+  const DEFAULT_ZOOM = 1.05;
   const MIN_ZOOM = 0.25;
   const MAX_ZOOM = 200.0;
   const ZOOM_STEP = 1.22;
@@ -16,9 +17,9 @@
     sharpness: 0.20,
     clarity: 0.20,
     rotationSteps: 0,
-    asciiMode: true,
-    asciiCols: 120,
-    asciiFontSize: 6,
+    visionMode: true,
+    visionCols: 120,
+    visionFontSize: 6,
     brightnessBoost: 1.25,
     colorGamma: 0.82,
     saturationBoost: 1.12,
@@ -41,11 +42,11 @@
   ];
 
   const SETTINGS_SLIDERS = [
-    { key: "asciiCols", label: "ASCII Grid Columns", min: 40, max: 200, step: 1, fmt: v => `${Math.round(v)}` },
-    { key: "asciiFontSize", label: "ASCII Font Size", min: 6, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
-    { key: "brightnessBoost", label: "ASCII Color Boost", min: 0.6, max: 2.0, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
-    { key: "colorGamma", label: "ASCII Gamma", min: 0.4, max: 1.4, step: 0.01, fmt: v => `${v.toFixed(2)}` },
-    { key: "saturationBoost", label: "ASCII Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
+    { key: "visionCols", label: "Vision Grid Columns", min: 40, max: 200, step: 1, fmt: v => `${Math.round(v)}` },
+    { key: "visionFontSize", label: "Vision Font Size", min: 6, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
+    { key: "brightnessBoost", label: "Vision Color Boost", min: 0.6, max: 2.0, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
+    { key: "colorGamma", label: "Vision Gamma", min: 0.4, max: 1.4, step: 0.01, fmt: v => `${v.toFixed(2)}` },
+    { key: "saturationBoost", label: "Vision Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
   ];
 
   const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...SETTINGS_SLIDERS];
@@ -59,8 +60,8 @@
     objectUrl: null,
     srcWidth: 0,
     srcHeight: 0,
-    zoom: 1.0,
-    targetZoom: 1.0,
+    zoom: DEFAULT_ZOOM,
+    targetZoom: DEFAULT_ZOOM,
     panX: 0.0,
     panY: 0.0,
     targetPanX: 0.0,
@@ -75,12 +76,12 @@
     curVideoCanvas: null,
   };
 
-  // Offscreen canvases for fast proxy processing & ASCII engine
+  // Offscreen canvases for fast proxy processing & Vision engine
   const origCanvas = document.createElement("canvas");
   const rotCanvas = document.createElement("canvas");
   const workCanvas = document.createElement("canvas");
   const outCanvas = document.createElement("canvas");
-  const asciiCanvas = document.createElement("canvas");
+  const visionCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
 
   // DOM Refs
@@ -119,12 +120,13 @@
     sheetClose: document.getElementById("btn-sheet-close"),
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
-    chkAscii: document.getElementById("chk-ascii"),
+    chkVision: document.getElementById("chk-vision"),
     changesSliders: document.getElementById("changes-sliders"),
     settingsSliders: document.getElementById("settings-sliders"),
     btnRotate: document.getElementById("btn-rotate"),
     btnResetChanges: document.getElementById("btn-reset-changes"),
     btnAutoClarity: document.getElementById("btn-auto-clarity"),
+    btnResetAutoClarity: document.getElementById("btn-reset-auto-clarity"),
     btnExportMedia: document.getElementById("btn-export-media"),
     exportLabel: document.getElementById("export-btn-label"),
     btnResetTools: document.getElementById("btn-reset-tools"),
@@ -160,7 +162,16 @@
   }
 
   function hasToolsModified() {
-    return state.settings.asciiMode !== DEFAULTS.asciiMode;
+    return state.settings.visionMode !== DEFAULTS.visionMode;
+  }
+
+  function isAutoClarityModified() {
+    return (
+      Math.abs(state.settings.clarity - DEFAULTS.clarity) > 0.01 ||
+      Math.abs(state.settings.sharpness - DEFAULTS.sharpness) > 0.01 ||
+      Math.abs(state.settings.contrast - DEFAULTS.contrast) > 0.01 ||
+      Math.abs(state.settings.brightness - DEFAULTS.brightness) > 0.5
+    );
   }
 
   function hasSettingsModified() {
@@ -168,7 +179,7 @@
   }
 
   function hasAnyActiveChange() {
-    return hasChangesModified() || hasToolsModified() || hasSettingsModified() || state.zoom > 1.005;
+    return hasChangesModified() || hasToolsModified() || hasSettingsModified() || Math.abs(state.zoom - DEFAULT_ZOOM) > 0.005;
   }
 
   function buildSlidersUI(container, specs) {
@@ -257,7 +268,7 @@
 
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
-    el.chkAscii.checked = state.settings.asciiMode;
+    el.chkVision.checked = state.settings.visionMode;
 
     for (const s of ALL_SLIDER_SPECS) {
       const wrap = document.getElementById(`slider-wrap-${s.key}`);
@@ -285,7 +296,8 @@
       el.hiddenVideo.playbackRate = state.settings.speed;
     }
 
-    el.btnResetChanges.disabled = !(hasChangesModified() || state.zoom > 1.005);
+    el.btnResetChanges.disabled = !(hasChangesModified() || Math.abs(state.zoom - DEFAULT_ZOOM) > 0.005);
+    if (el.btnResetAutoClarity) el.btnResetAutoClarity.disabled = !isAutoClarityModified();
     el.btnResetTools.disabled = !hasToolsModified();
     el.btnResetSettings.disabled = !hasSettingsModified();
     el.wsResetAll.disabled = !hasAnyActiveChange();
@@ -346,13 +358,17 @@
   }
 
   function resetZoom(immediate = false) {
-    state.targetZoom = 1.0;
-    state.targetPanX = 0.0;
-    state.targetPanY = 0.0;
+    const fw = rotCanvas.width || state.srcWidth;
+    const fh = rotCanvas.height || state.srcHeight;
+    const cx = fw ? Math.max(0, (fw - fw / DEFAULT_ZOOM) * 0.5) : 0.0;
+    const cy = fh ? Math.max(0, (fh - fh / DEFAULT_ZOOM) * 0.5) : 0.0;
+    state.targetZoom = DEFAULT_ZOOM;
+    state.targetPanX = cx;
+    state.targetPanY = cy;
     if (immediate) {
-      state.zoom = 1.0;
-      state.panX = 0.0;
-      state.panY = 0.0;
+      state.zoom = DEFAULT_ZOOM;
+      state.panX = cx;
+      state.panY = cy;
     }
     syncUIState();
     requestRender();
@@ -551,7 +567,7 @@
     syncUIState();
   }
 
-  // ---------------- Pixel Processing & ASCII Engine ----------------
+  // ---------------- Pixel Processing & Vision Engine ----------------
   function processPixels(srcImageData) {
     const { data, width, height } = srcImageData;
     const s = state.settings;
@@ -666,12 +682,12 @@
     gctx.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
     gctx.textBaseline = "top";
 
-    for (let i = 0; i < ASCII_CHARS.length; i++) {
+    for (let i = 0; i < VISION_CHARS.length; i++) {
       gctx.fillStyle = "#000";
       gctx.fillRect(0, 0, cw, ch);
-      if (ASCII_CHARS[i] !== " ") {
+      if (VISION_CHARS[i] !== " ") {
         gctx.fillStyle = "#fff";
-        gctx.fillText(ASCII_CHARS[i], 0, 0);
+        gctx.fillText(VISION_CHARS[i], 0, 0);
       }
       const d = gctx.getImageData(0, 0, cw, ch).data;
       const alpha = new Uint8Array(cw * ch);
@@ -684,18 +700,18 @@
     return entry;
   }
 
-  function renderAsciiSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
+  function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
     const s = state.settings;
     const fontSize = forceFontSize != null
       ? Math.min(72, Math.max(6, Math.round(forceFontSize)))
-      : Math.min(72, Math.max(6, Math.round(s.asciiFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
+      : Math.min(72, Math.max(6, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
     const { cw, ch, masks } = getGlyphAtlas(fontSize);
     const cols = forceCols != null
       ? Math.max(16, Math.min(240, Math.round(forceCols)))
-      : (state.zoom <= 1.001
-        ? Math.max(16, Math.min(200, Math.round(s.asciiCols * Math.min(1.0, targetW / 540))))
+      : (state.zoom <= 1.06
+        ? Math.max(16, Math.min(200, Math.round(s.visionCols * Math.min(1.0, targetW / 540))))
         : Math.max(8, Math.floor(targetW / cw)));
-    const rows = (forceCols != null || state.zoom <= 1.001)
+    const rows = (forceCols != null || state.zoom <= 1.06)
       ? Math.max(8, Math.round((cols * procImageData.height * cw) / Math.max(1, procImageData.width * ch)))
       : Math.max(8, Math.floor(targetH / ch));
 
@@ -715,13 +731,13 @@
 
     const outW = cols * cw;
     const outH = rows * ch;
-    asciiCanvas.width = outW;
-    asciiCanvas.height = outH;
-    const actx = asciiCanvas.getContext("2d");
+    visionCanvas.width = outW;
+    visionCanvas.height = outH;
+    const actx = visionCanvas.getContext("2d");
     const destImg = actx.createImageData(outW, outH);
     const dst = destImg.data;
 
-    const maxIdx = ASCII_CHARS.length - 1;
+    const maxIdx = VISION_CHARS.length - 1;
     const isColor = !s.grayscale;
 
     for (let ry = 0; ry < rows; ry++) {
@@ -768,7 +784,7 @@
     }
 
     actx.putImageData(destImg, 0, 0);
-    return { canvas: asciiCanvas, outW, outH };
+    return { canvas: visionCanvas, outW, outH };
   }
 
   function updateAnalysis(procImageData) {
@@ -946,7 +962,7 @@
 
     // Choose crisp processing resolution (proxy during active slider drags, high-res on release)
     const draggingFast = Boolean(state.activeSlider || !state.isImage);
-    const maxSample = state.settings.asciiMode ? (draggingFast ? 260 : 380) : (draggingFast ? 560 : 960);
+    const maxSample = state.settings.visionMode ? (draggingFast ? 260 : 380) : (draggingFast ? 560 : 960);
     const sc = Math.min(1.0, maxSample / Math.max(fit.w, fit.h, 1));
     const procW = Math.max(8, Math.round(fit.w * sc));
     const procH = Math.max(8, Math.round(fit.h * sc));
@@ -963,12 +979,12 @@
       updateAnalysis(procData);
     }
 
-    if (state.settings.asciiMode) {
-      const { canvas: asc, outW, outH } = renderAsciiSurface(procData, fit.w, fit.h);
+    if (state.settings.visionMode) {
+      const { canvas: vis, outW, outH } = renderVisionSurface(procData, fit.w, fit.h);
       vctx.fillStyle = "#06080c";
       vctx.fillRect(fit.x, fit.y, fit.w, fit.h);
       vctx.imageSmoothingEnabled = true;
-      vctx.drawImage(asc, 0, 0, outW, outH, fit.x, fit.y, fit.w, fit.h);
+      vctx.drawImage(vis, 0, 0, outW, outH, fit.x, fit.y, fit.w, fit.h);
     } else {
       outCanvas.width = procW;
       outCanvas.height = procH;
@@ -1129,9 +1145,9 @@
     syncUIState();
     requestRender(true);
   });
-  el.chkAscii.addEventListener("change", () => {
-    state.settings.asciiMode = el.chkAscii.checked;
-    state.statusText = `ASCII Pixel Engine ${state.settings.asciiMode ? "Enabled" : "Disabled"}`;
+  el.chkVision.addEventListener("change", () => {
+    state.settings.visionMode = el.chkVision.checked;
+    state.statusText = `Vision Pixel Engine ${state.settings.visionMode ? "Enabled" : "Disabled"}`;
     syncUIState();
     requestRender(true);
   });
@@ -1170,6 +1186,20 @@
     renderFrame();
   });
 
+  if (el.btnResetAutoClarity) {
+    el.btnResetAutoClarity.addEventListener("click", () => {
+      state.settings.contrast = DEFAULTS.contrast;
+      state.settings.brightness = DEFAULTS.brightness;
+      state.settings.sharpness = DEFAULTS.sharpness;
+      state.settings.clarity = DEFAULTS.clarity;
+      state.analysisDirty = true;
+      state.statusText = "Auto Clarity reset to default";
+      syncUIState();
+      requestRender(true);
+      renderFrame();
+    });
+  }
+
   let isExportingMedia = false;
 
   function renderHQCanvasFromRotated(srcCanvas, targetCanvas, maxSide = 2560) {
@@ -1187,13 +1217,13 @@
     wctx.drawImage(srcCanvas, 0, 0, fw, fh, 0, 0, pw, ph);
     const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
 
-    if (state.settings.asciiMode) {
-      const hqFont = Math.max(16, Math.min(32, Math.round(state.settings.asciiFontSize * 2.5)));
-      const { canvas: asc, outW, outH } = renderAsciiSurface(procData, pw, ph, hqFont, state.settings.asciiCols);
+    if (state.settings.visionMode) {
+      const hqFont = Math.max(16, Math.min(32, Math.round(state.settings.visionFontSize * 2.5)));
+      const { canvas: vis, outW, outH } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols);
       targetCanvas.width = outW;
       targetCanvas.height = outH;
       const tctx = targetCanvas.getContext("2d");
-      tctx.drawImage(asc, 0, 0);
+      tctx.drawImage(vis, 0, 0);
     } else {
       targetCanvas.width = pw;
       targetCanvas.height = ph;
@@ -1229,7 +1259,7 @@
     if (state.isImage) {
       setSaveBusy(true, "Saving...");
       const hqCanvas = document.createElement("canvas");
-      renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.asciiMode ? 1280 : 3840);
+      renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.visionMode ? 1280 : 3840);
       hqCanvas.toBlob(blob => {
         setSaveBusy(false, "Save");
         if (!blob) {
@@ -1325,11 +1355,11 @@
         const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
         wctx.drawImage(rotCanvas, 0, 0, fw, fh, 0, 0, pw, ph);
         const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
-        if (state.settings.asciiMode) {
-          const hqFont = Math.max(10, Math.min(20, Math.round(state.settings.asciiFontSize * 1.6)));
-          const { canvas: asc } = renderAsciiSurface(procData, pw, ph, hqFont, state.settings.asciiCols);
-          if (hqVidCanvas.width === asc.width && hqVidCanvas.height === asc.height) {
-            hqVidCanvas.getContext("2d").drawImage(asc, 0, 0);
+        if (state.settings.visionMode) {
+          const hqFont = Math.max(10, Math.min(20, Math.round(state.settings.visionFontSize * 1.6)));
+          const { canvas: vis } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols);
+          if (hqVidCanvas.width === vis.width && hqVidCanvas.height === vis.height) {
+            hqVidCanvas.getContext("2d").drawImage(vis, 0, 0);
           }
         } else if (hqVidCanvas.width === pw && hqVidCanvas.height === ph) {
           hqVidCanvas.getContext("2d").putImageData(procData, 0, 0);
@@ -1344,7 +1374,7 @@
   el.btnExportMedia.addEventListener("click", saveHighQualityMedia);
 
   el.btnResetTools.addEventListener("click", () => {
-    state.settings.asciiMode = DEFAULTS.asciiMode;
+    state.settings.visionMode = DEFAULTS.visionMode;
     state.statusText = "Processing tools reset to default";
     syncUIState();
     requestRender(true);

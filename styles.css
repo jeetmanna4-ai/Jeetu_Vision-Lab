@@ -572,6 +572,12 @@ html, body {
   gap: 8px;
 }
 
+.btn-row-auto {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
 /* ---------------- Histogram & Metrics ---------------- */
 .hist-box {
   background: #0e1016;
