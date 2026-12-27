@@ -50,6 +50,15 @@ html, body {
 
 .hidden { display: none !important; }
 .show-mobile { display: none !important; }
+.svg-sprite-defs { display: none; }
+.hidden-video-src {
+  position: fixed;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
 
 /* Pure True-Black Studio Surface Background */
 .screen {

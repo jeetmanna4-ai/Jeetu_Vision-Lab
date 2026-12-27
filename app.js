@@ -13,6 +13,45 @@
   const Z_TEX_START = 64.0;
   const ZOOM_STEP = 1.22;
   const ZOOM_LOG_RATIO = Math.log(MAX_ZOOM / MIN_ZOOM);
+  const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
+  const MAX_IMAGE_DIM = 16384;
+  const MAX_IMAGE_PIXELS = 100000000;
+  const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"]);
+  const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/webp", "image/bmp", "image/x-ms-bmp", "image/gif", "image/tiff"]);
+  const ALLOWED_VIDEO_EXTS = new Set([".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"]);
+  const ALLOWED_VIDEO_MIMES = new Set(["video/mp4", "video/quicktime", "video/x-msvideo", "video/x-matroska", "video/webm", "video/x-m4v"]);
+  const BLOCKED_EXTS = new Set([".svg", ".svgz", ".html", ".htm", ".xhtml", ".xml", ".js", ".mjs"]);
+
+  function stripUnsafeControlChars(str) {
+    return String(str || "").replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+  }
+
+  function sanitizeDisplayFilename(raw) {
+    const baseOnly = String(raw || "MEDIA_FILE").split(/[/\\]/).pop() || "MEDIA_FILE";
+    const cleaned = stripUnsafeControlChars(baseOnly).trim().slice(0, 120);
+    return cleaned || "MEDIA_FILE";
+  }
+
+  function sanitizeDownloadBase(raw) {
+    const baseOnly = sanitizeDisplayFilename(raw).replace(/\.[^.]+$/, "");
+    const safe = baseOnly
+      .replace(/[<>:"/\\|?*]+/g, "_")
+      .replace(/\.{2,}/g, "_")
+      .replace(/^[.\s_]+|[.\s_]+$/g, "")
+      .slice(0, 80);
+    return safe || "JEETU_VISION";
+  }
+
+  function createSvgIconUse(iconId) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    const use = document.createElementNS(svgNS, "use");
+    use.setAttribute("href", iconId);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  let activeMediaLoadId = 0;
 
   function zoomToSliderT(z) {
     const c = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
@@ -188,7 +227,6 @@
     upRun: document.getElementById("btn-up-run"),
     wsKind: document.getElementById("ws-kind-badge"),
     wsFilename: document.getElementById("ws-filename"),
-    topSave: document.getElementById("btn-top-save"),
     mobUpload: document.getElementById("btn-mob-upload"),
     mobReset: document.getElementById("btn-mob-reset"),
     mobRemove: document.getElementById("btn-mob-remove"),
@@ -288,7 +326,7 @@
   }
 
   function buildSlidersUI(container, specs) {
-    container.innerHTML = "";
+    container.replaceChildren();
     for (const s of specs) {
       const wrap = document.createElement("div");
       wrap.className = "slider-item";
@@ -356,7 +394,7 @@
       resetBtn.className = "mini-reset-btn";
       resetBtn.id = `reset-${s.key}`;
       resetBtn.title = `Reset ${s.label} to default`;
-      resetBtn.innerHTML = '<svg><use href="#icon-reset"/></svg>';
+      resetBtn.appendChild(createSvgIconUse("#icon-reset"));
       resetBtn.addEventListener("click", () => {
         if (s.videoOnly && state.isImage) return;
         state.settings[s.key] = DEFAULTS[s.key];
@@ -512,15 +550,6 @@
     }
 
     syncZoomUIOnly();
-    if (el.topSave) {
-      el.topSave.classList.toggle("hidden", !state.isImage);
-      if (state.isImage && !el.topSave.disabled) {
-        const lbl = el.topSave.querySelector(".save-label");
-        const extra = el.topSave.querySelector(".save-label-extra");
-        if (lbl) lbl.textContent = "Save";
-        if (extra) extra.classList.remove("hidden");
-      }
-    }
     if (el.btnExportMedia) {
       el.btnExportMedia.classList.toggle("hidden", !state.isImage);
     }
@@ -659,18 +688,30 @@
 
   function handleFile(file) {
     if (!file) return;
-    const name = file.name || "MEDIA_FILE";
-    const ext = name.includes(".") ? name.slice(name.lastIndexOf(".")).toLowerCase() : "";
-    const isImg = file.type.startsWith("image/") || [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"].includes(ext);
-    const isVid = file.type.startsWith("video/") || [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"].includes(ext);
+    if (typeof file.size === "number" && (file.size <= 0 || file.size > MAX_UPLOAD_BYTES)) {
+      showToast("File is empty or exceeds the 250 MB safety limit.", "error");
+      return;
+    }
+
+    const cleanName = sanitizeDisplayFilename(file.name);
+    const ext = cleanName.includes(".") ? cleanName.slice(cleanName.lastIndexOf(".")).toLowerCase() : "";
+    const mime = String(file.type || "").toLowerCase().trim();
+    if (BLOCKED_EXTS.has(ext) || mime.includes("svg") || mime.includes("html") || mime.includes("xml") || mime.includes("javascript")) {
+      showToast("Active vector/document formats (such as SVG or HTML) are blocked for security.", "error");
+      return;
+    }
+
+    const isImg = (ALLOWED_IMAGE_MIMES.has(mime) || (!mime && ALLOWED_IMAGE_EXTS.has(ext)) || (mime.startsWith("image/") && ALLOWED_IMAGE_EXTS.has(ext))) && !ALLOWED_VIDEO_EXTS.has(ext);
+    const isVid = !isImg && (ALLOWED_VIDEO_MIMES.has(mime) || (!mime && ALLOWED_VIDEO_EXTS.has(ext)) || (mime.startsWith("video/") && ALLOWED_VIDEO_EXTS.has(ext)));
 
     if (!isImg && !isVid) {
-      showToast("Unsupported format. Please select PNG, JPG, WEBP, MP4, AVI, or MOV.");
+      showToast("Unsupported format. Please select PNG, JPG, WEBP, GIF, MP4, AVI, MOV, or WEBM.");
       return;
     }
 
     cleanupMediaUrls();
-    state.filename = name.toUpperCase();
+    const loadId = activeMediaLoadId;
+    state.filename = cleanName.toUpperCase();
     state.objectUrl = URL.createObjectURL(file);
     state.settings = { ...DEFAULTS };
     if (el.inputCustomShape) el.inputCustomShape.value = "";
@@ -679,8 +720,16 @@
     if (isImg) {
       const img = new Image();
       img.onload = () => {
-        state.srcWidth = img.naturalWidth;
-        state.srcHeight = img.naturalHeight;
+        if (loadId !== activeMediaLoadId) return;
+        const nw = Number(img.naturalWidth) || 0;
+        const nh = Number(img.naturalHeight) || 0;
+        if (nw <= 0 || nh <= 0 || nw > MAX_IMAGE_DIM || nh > MAX_IMAGE_DIM || (nw * nh) > MAX_IMAGE_PIXELS) {
+          cleanupMediaUrls();
+          showToast("Image dimensions exceed safe memory bounds (max 16384px / 100MP).", "error");
+          return;
+        }
+        state.srcWidth = nw;
+        state.srcHeight = nh;
         origCanvas.width = state.srcWidth;
         origCanvas.height = state.srcHeight;
         origCtx.drawImage(img, 0, 0);
@@ -696,11 +745,16 @@
         state.statusText = `LOADED IMAGE: ${state.filename}`;
         if (state.mode === "workspace") enterWorkspace();
       };
-      img.onerror = () => showToast("Failed to decode the selected image.");
+      img.onerror = () => {
+        if (loadId !== activeMediaLoadId) return;
+        cleanupMediaUrls();
+        showToast("Failed to decode the selected image.");
+      };
       img.src = state.objectUrl;
     } else {
       el.previewVid.src = state.objectUrl;
       el.previewVid.onloadedmetadata = () => {
+        if (loadId !== activeMediaLoadId) return;
         state.srcWidth = el.previewVid.videoWidth || 640;
         state.srcHeight = el.previewVid.videoHeight || 360;
         el.previewVid.classList.remove("hidden");
@@ -714,11 +768,16 @@
         state.statusText = `LOADED VIDEO (1x • ${TARGET_VIDEO_FPS} FPS): ${state.filename}`;
         if (state.mode === "workspace") enterWorkspace();
       };
-      el.previewVid.onerror = () => showToast("Unsupported or unreadable video file in this browser.");
+      el.previewVid.onerror = () => {
+        if (loadId !== activeMediaLoadId) return;
+        cleanupMediaUrls();
+        showToast("Unsupported or unreadable video file in this browser.");
+      };
     }
   }
 
   function cleanupMediaUrls() {
+    activeMediaLoadId += 1;
     el.hiddenVideo.pause();
     el.hiddenVideo.removeAttribute("src");
     el.previewVid.pause();
@@ -1061,7 +1120,7 @@
   }
 
   function normalizeCustomPhrase(raw) {
-    return String(raw || "").trim().replace(/\s+/g, " ").slice(0, 64);
+    return stripUnsafeControlChars(raw).trim().replace(/\s+/g, " ").slice(0, 64);
   }
 
   function parseCustomGlyphTokens(raw) {
@@ -2190,9 +2249,20 @@
       ["Edge Density", `${edgePct.toFixed(2)}%`],
       ["Media Mode", state.isImage ? "Image" : `${TARGET_VIDEO_FPS} FPS Video`],
     ];
-    el.metricsList.innerHTML = rows
-      .map(([k, v]) => `<div class="metric-card"><span class="metric-k">${k}</span><span class="metric-v">${v}</span></div>`)
-      .join("");
+    const frag = document.createDocumentFragment();
+    for (const [k, v] of rows) {
+      const card = document.createElement("div");
+      card.className = "metric-card";
+      const kSpan = document.createElement("span");
+      kSpan.className = "metric-k";
+      kSpan.textContent = k;
+      const vSpan = document.createElement("span");
+      vSpan.className = "metric-v";
+      vSpan.textContent = v;
+      card.append(kSpan, vSpan);
+      frag.appendChild(card);
+    }
+    el.metricsList.replaceChildren(frag);
     state.analysisDirty = false;
   }
 
@@ -3248,40 +3318,33 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  function setSaveBusy(busy, labelText = null) {
+  function setSaveBusy(busy) {
     isExportingMedia = busy;
-    if (el.topSave) {
-      el.topSave.disabled = busy;
-      const lbl = el.topSave.querySelector(".save-label");
-      const extra = el.topSave.querySelector(".save-label-extra");
-      if (lbl) lbl.textContent = labelText || "Save";
-      if (extra) extra.classList.toggle("hidden", busy);
-    }
     if (el.btnExportMedia) el.btnExportMedia.disabled = busy;
+    if (el.exportLabel) el.exportLabel.textContent = busy ? "Preparing Snapshot..." : "Download Snapshot PNG";
   }
 
   function saveHighQualityMedia() {
     if (!state.isImage || isExportingMedia || !state.srcWidth || !state.srcHeight) return;
-    const base = (state.filename || "JEETU_VISION").replace(/\.[^.]+$/, "");
+    const base = sanitizeDownloadBase(state.filename);
 
-    setSaveBusy(true, "Saving...");
+    setSaveBusy(true);
     const hqCanvas = document.createElement("canvas");
     renderHQCanvasFromRotated(rotCanvas, hqCanvas, state.settings.visionMode ? 1920 : 3840);
     hqCanvas.toBlob(blob => {
       setSaveBusy(false);
       if (!blob) {
-        showToast("Failed to save high-quality image.", "error");
+        showToast("Failed to download snapshot PNG.", "error");
         return;
       }
-      const dlName = `${base}_HQ.png`;
+      const dlName = `${base}_snapshot.png`;
       triggerBlobDownload(blob, dlName);
-      state.statusText = `Saved HQ Image (${hqCanvas.width}x${hqCanvas.height}): ${dlName}`;
-      showToast(`Downloaded HQ Image: ${dlName}`, "success");
+      state.statusText = `Downloaded Snapshot PNG (${hqCanvas.width}x${hqCanvas.height}): ${dlName}`;
+      showToast(`Downloaded Snapshot PNG: ${dlName}`, "success");
       syncUIState();
     }, "image/png", 1.0);
   }
 
-  if (el.topSave) el.topSave.addEventListener("click", saveHighQualityMedia);
   el.btnExportMedia.addEventListener("click", saveHighQualityMedia);
 
   el.btnResetTools.addEventListener("click", () => {

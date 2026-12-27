@@ -2,8 +2,7 @@ import ctypes
 import math
 import os
 import queue
-import shutil
-import subprocess
+import re
 import sys
 import threading
 import time
@@ -14,6 +13,11 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 import pygame
+
+MAX_MEDIA_FILE_BYTES = 512 * 1024 * 1024
+MAX_IMAGE_DIM = 16384
+MAX_IMAGE_PIXELS = 89_478_485
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 # Enable crisp DPI rendering on Windows 11 where supported
 try:
@@ -119,62 +123,81 @@ def choose_media_file(initial_dir=None):
     return file_path
 
 
-def choose_save_path(default_name, is_image=True, initial_dir=None):
-    """Open a native file save dialog for high-quality image or video output."""
+def _strip_unsafe_control_chars(raw):
+    """Remove C0/C1 control chars and directional BiDi override characters."""
+    return re.sub(r"[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]", "", str(raw or ""))
+
+
+def _sanitize_download_base(raw):
+    """Produce a safe basename without path separators or OS-reserved characters."""
+    name_only = os.path.basename(_strip_unsafe_control_chars(raw))
+    stem = os.path.splitext(name_only)[0]
+    safe = re.sub(r'[<>:"/\\|?*]+', "_", stem)
+    safe = re.sub(r"\.{2,}", "_", safe).strip(". _")[:80]
+    return safe or "jeetu_vision"
+
+
+def choose_save_path(default_name, initial_dir=None):
+    """Open a native file save dialog for lossless Snapshot PNG output."""
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
-    if is_image:
-        file_path = filedialog.asksaveasfilename(
-            title="Save High-Quality Image",
-            initialdir=initial_dir or os.getcwd(),
-            initialfile=default_name,
-            defaultextension=".png",
-            filetypes=[
-                ("PNG Lossless (*.png)", "*.png"),
-                ("JPEG High Quality (*.jpg)", "*.jpg *.jpeg"),
-                ("WEBP High Quality (*.webp)", "*.webp"),
-            ],
-        )
-    else:
-        file_path = filedialog.asksaveasfilename(
-            title="Save High-Quality MP4 Video",
-            initialdir=initial_dir or os.getcwd(),
-            initialfile=default_name,
-            defaultextension=".mp4",
-            filetypes=[
-                ("MP4 H.264 Video (*.mp4)", "*.mp4"),
-            ],
-        )
+    safe_base = _sanitize_download_base(default_name)
+    file_path = filedialog.asksaveasfilename(
+        title="Download Snapshot PNG",
+        initialdir=initial_dir or os.getcwd(),
+        initialfile=f"{safe_base}.png",
+        defaultextension=".png",
+        filetypes=[("PNG Lossless (*.png)", "*.png")],
+    )
     root.destroy()
     return file_path
 
 
 def load_image_upright(media_path):
-    """Load a photo and apply EXIF orientation metadata so it is upright."""
+    """Load a photo safely within pixel limits and apply EXIF orientation."""
     try:
         with Image.open(media_path) as img:
+            w, h = img.size
+            if w <= 0 or h <= 0 or w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM or (w * h) > MAX_IMAGE_PIXELS:
+                raise ValueError("Image resolution exceeds safe memory bounds (max 16384px / ~89MP).")
             img = ImageOps.exif_transpose(img)
             rgb = img.convert("RGB")
             return cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
+    except ValueError:
+        raise
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Image exceeds safe decompression size limits.") from exc
     except Exception:
-        return cv2.imread(media_path)
+        frame = cv2.imread(media_path)
+        if frame is not None:
+            fh, fw = frame.shape[:2]
+            if fw <= 0 or fh <= 0 or fw > MAX_IMAGE_DIM or fh > MAX_IMAGE_DIM or (fw * fh) > MAX_IMAGE_PIXELS:
+                raise ValueError("Image resolution exceeds safe memory bounds.")
+        return frame
 
 
 def load_media(media_path):
-    """Load an image or video capture and return (is_image, frame, cap, fps)."""
-    ext = os.path.splitext(media_path)[1].lower()
+    """Load an image or video capture safely and return (is_image, frame, cap, fps)."""
+    real_path = os.path.realpath(media_path)
+    if not os.path.isfile(real_path):
+        raise ValueError(f"Selected file is not a regular file: {os.path.basename(media_path)}")
+    fsize = os.path.getsize(real_path)
+    if fsize <= 0 or fsize > MAX_MEDIA_FILE_BYTES:
+        raise ValueError("File is empty or exceeds the 512 MB safety limit.")
+
+    ext = os.path.splitext(real_path)[1].lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise ValueError(f"Unsupported format '{ext}'. Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV.")
 
     is_image = ext in IMAGE_EXTENSIONS
     if is_image:
-        frame = load_image_upright(media_path)
+        frame = load_image_upright(real_path)
         if frame is None:
-            raise ValueError(f"Cannot decode image file: {os.path.basename(media_path)}")
+            raise ValueError(f"Cannot decode image file: {os.path.basename(real_path)}")
         return True, frame, None, 30.0
 
-    cap = cv2.VideoCapture(media_path)
+    cap = cv2.VideoCapture(real_path)
     if not cap.isOpened():
         raise ValueError(f"Cannot open video file: {os.path.basename(media_path)}")
 
@@ -457,8 +480,9 @@ def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
 
 
 def _normalize_custom_phrase(raw):
-    """Collapse surrounding/repeated whitespace cleanly while keeping multi-word spaces intact."""
-    return " ".join(str(raw or "").strip().split())[:64]
+    """Strip unsafe control characters and collapse whitespace while keeping spaces intact."""
+    cleaned = _strip_unsafe_control_chars(raw)
+    return " ".join(cleaned.strip().split())[:64]
 
 
 def _is_word_custom_input(raw):
@@ -1428,48 +1452,6 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
     return bgr
 
 
-def _find_ffmpeg_exe():
-    """Locate ffmpeg executable on PATH or common Windows install locations."""
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    winget_dir = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages")
-    if os.path.isdir(winget_dir):
-        for root_dir, _, files in os.walk(winget_dir):
-            if "ffmpeg.exe" in files:
-                return os.path.join(root_dir, "ffmpeg.exe")
-    return None
-
-
-def _build_atempo_filter(speed):
-    """Build valid chained FFmpeg atempo filter expression for speed in [0.5, 3.0]."""
-    s = max(0.5, min(3.0, float(speed)))
-    if abs(s - 1.0) <= 0.01:
-        return None
-    filters = []
-    rem = s
-    while rem > 2.0:
-        filters.append("atempo=2.0")
-        rem /= 2.0
-    while rem < 0.5:
-        filters.append("atempo=0.5")
-        rem /= 0.5
-    filters.append(f"atempo={rem:.4f}")
-    return ",".join(filters)
-
-
-def save_screenshot(surface_or_frame, media_path, suffix="_analyzed"):
-    """Save the processed image/frame as a PNG next to the source file."""
-    base = os.path.splitext(os.path.basename(media_path))[0]
-    out_dir = os.path.dirname(media_path) or os.getcwd()
-    out_path = os.path.join(out_dir, f"{base}{suffix}.png")
-    if isinstance(surface_or_frame, np.ndarray):
-        cv2.imwrite(out_path, surface_or_frame)
-    else:
-        pygame.image.save(surface_or_frame, out_path)
-    return out_path
-
-
 # ===========================================================================
 # Modular Processing & Analysis Engine (OpenCV + NumPy)
 # ===========================================================================
@@ -2390,16 +2372,11 @@ def run_viewer():
     view_cache = {}
     upload_preview_cache = {}
 
-    # Background task & status feedback
+    # Status feedback
     status_msg = "Idle — upload an image or video to begin"
     error_msg = ""
     error_is_err = True
     error_timer = 0
-    bg_lock = threading.Lock()
-    bg_busy = False
-    bg_progress = 0.0
-    bg_task_label = ""
-    export_cancel_event = threading.Event()
     held_zoom_dir = 0
     held_zoom_start_t = 0.0
     held_zoom_last_t = 0.0
@@ -2562,229 +2539,17 @@ def run_viewer():
         if enter_workspace:
             screen_mode = "workspace"
 
-    def start_video_export(out_path=None):
-        nonlocal bg_busy, bg_progress, bg_task_label, status_msg
-        if is_image or media_path is None or bg_busy:
-            return
-        base = os.path.splitext(os.path.basename(media_path))[0]
-        if not out_path:
-            out_path = os.path.join(os.path.dirname(media_path) or os.getcwd(), f"{base}_HQ.mp4")
-        elif os.path.splitext(out_path)[1].lower() != ".mp4":
-            out_path = os.path.splitext(out_path)[0] + ".mp4"
-        snap = ProcessingSettings()
-        snap.__dict__.update(settings.__dict__)
-
-        # Compute full original rotated dimensions (1080p/4K preserved cleanly as mod-2 even)
-        sh_src, sw_src = raw_frame.shape[:2] if raw_frame is not None else (720, 1280)
-        if (snap.rotation_steps % 4) in (1, 3):
-            ow_raw, oh_raw = sh_src, sw_src
-        else:
-            ow_raw, oh_raw = sw_src, sh_src
-        ew = max(16, (ow_raw // 2) * 2)
-        eh = max(16, (oh_raw // 2) * 2)
-
-        # Pre-bake high-density glyph masks on main thread matching original resolution cleanly
-        hq_glyph_data = None
-        if snap.vision_mode:
-            eff_pt = _vision_font_to_effective_pt(snap.vision_font_size)
-            target_cols = max(snap.vision_cols, min(340, ew // max(4, int(round(eff_pt)))))
-            est_cw = max(4, ew // max(1, target_cols))
-            hq_font_pt = max(6, min(34, int(round(est_cw / 0.62))))
-            hq_tokens = parse_custom_glyph_tokens(snap.custom_pixel_chars)
-            hq_chars = tuple(hq_tokens) if hq_tokens else VISION_CHARS
-            hq_glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, hq_font_pt)
-
-        ffmpeg_exe = _find_ffmpeg_exe()
-        export_cancel_event.clear()
-
-        def worker():
-            nonlocal bg_busy, bg_progress, status_msg
-            proc_ff = None
-            vcap = None
-            writer = None
-            cancelled_by_user = False
-            try:
-                vcap = cv2.VideoCapture(media_path)
-                if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO"):
-                    vcap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
-                vfps = vcap.get(cv2.CAP_PROP_FPS) or 30.0
-                if vfps <= 0:
-                    vfps = 30.0
-                vcount = max(1, int(vcap.get(cv2.CAP_PROP_FRAME_COUNT)))
-                ret0, fr0 = vcap.read()
-                if not ret0:
-                    raise ValueError("Failed to read video frames for export.")
-                p0 = apply_image_processing(fr0, snap)
-                oh0, ow0 = p0.shape[:2]
-                out_w = max(16, (ow0 // 2) * 2)
-                out_h = max(16, (oh0 // 2) * 2)
-                if p0.shape[1] != out_w or p0.shape[0] != out_h:
-                    p0 = p0[:out_h, :out_w]
-                if snap.vision_mode and hq_glyph_data is not None:
-                    p0 = render_hq_vision_bgr(p0, snap, hq_glyph_data, exact_size=(out_w, out_h))
-                out_fps = max(1.0, vfps * max(0.5, snap.playback_speed))
-
-                if ffmpeg_exe:
-                    probe_res = subprocess.run(
-                        [ffmpeg_exe, "-hide_banner", "-i", media_path],
-                        capture_output=True, text=True,
-                    )
-                    has_audio = "Audio:" in (probe_res.stderr or "")
-                    atempo = _build_atempo_filter(snap.playback_speed)
-
-                    def _run_ffmpeg_encode(vcodec_args):
-                        cmd = [
-                            ffmpeg_exe, "-y", "-hide_banner", "-loglevel", "error",
-                            "-f", "rawvideo", "-vcodec", "rawvideo",
-                            "-pix_fmt", "bgr24", "-s", f"{out_w}x{out_h}",
-                            "-r", f"{out_fps:.6f}", "-i", "-",
-                        ]
-                        if has_audio:
-                            cmd += ["-i", media_path, "-map", "0:v:0", "-map", "1:a:0?"]
-                            if atempo:
-                                cmd += ["-filter:a", atempo]
-                            cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
-                        else:
-                            cmd += ["-map", "0:v:0", "-an"]
-                        cmd += vcodec_args + ["-movflags", "+faststart", out_path]
-                        return subprocess.Popen(
-                            cmd,
-                            stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE,
-                        )
-
-                    enc_profiles = [
-                        ["-c:v", "libx264", "-preset", "medium", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p"],
-                        ["-c:v", "h264_mf", "-b:v", f"{max(6, (out_w * out_h) // 160000)}M", "-pix_fmt", "yuv420p"],
-                    ]
-                    last_err = ""
-                    exported_ok = False
-                    for prof_idx, prof_args in enumerate(enc_profiles):
-                        if export_cancel_event.is_set():
-                            cancelled_by_user = True
-                            break
-                        if prof_idx > 0:
-                            vcap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                            ok_r, fr0_r = vcap.read()
-                            if not ok_r:
-                                break
-                            p0 = apply_image_processing(fr0_r, snap)[:out_h, :out_w]
-                            if snap.vision_mode and hq_glyph_data is not None:
-                                p0 = render_hq_vision_bgr(p0, snap, hq_glyph_data, exact_size=(out_w, out_h))
-                        proc_ff = _run_ffmpeg_encode(prof_args)
-                        try:
-                            proc_ff.stdin.write(p0.tobytes())
-                            idx = 1
-                            while True:
-                                if export_cancel_event.is_set():
-                                    cancelled_by_user = True
-                                    break
-                                ok, fr = vcap.read()
-                                if not ok:
-                                    break
-                                pf = apply_image_processing(fr, snap)[:out_h, :out_w]
-                                if snap.vision_mode and hq_glyph_data is not None:
-                                    pf = render_hq_vision_bgr(pf, snap, hq_glyph_data, exact_size=(out_w, out_h))
-                                proc_ff.stdin.write(pf.tobytes())
-                                idx += 1
-                                with bg_lock:
-                                    bg_progress = min(0.96, idx / vcount)
-                            if cancelled_by_user:
-                                proc_ff.kill()
-                            else:
-                                proc_ff.stdin.close()
-                        except BrokenPipeError:
-                            pass
-                        err_bytes = proc_ff.stderr.read() if (proc_ff.stderr and not cancelled_by_user) else b""
-                        rc = proc_ff.wait()
-                        proc_ff = None
-                        if cancelled_by_user:
-                            break
-                        if rc == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 512:
-                            exported_ok = True
-                            break
-                        last_err = err_bytes.decode("utf-8", errors="replace").strip()
-                    if not cancelled_by_user and not exported_ok:
-                        raise RuntimeError(last_err or "FFmpeg H.264/AAC MP4 encoding failed.")
-                else:
-                    for fourcc_tag in ("avc1", "H264"):
-                        w_try = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*fourcc_tag), out_fps, (out_w, out_h))
-                        if w_try.isOpened():
-                            writer = w_try
-                            break
-                        w_try.release()
-                    if writer is None:
-                        raise RuntimeError("H.264 MP4 encoder (FFmpeg) is required for MP4 export.")
-                    writer.write(p0)
-                    idx = 1
-                    while True:
-                        if export_cancel_event.is_set():
-                            cancelled_by_user = True
-                            break
-                        ok, fr = vcap.read()
-                        if not ok:
-                            break
-                        pf = apply_image_processing(fr, snap)[:out_h, :out_w]
-                        if snap.vision_mode and hq_glyph_data is not None:
-                            pf = render_hq_vision_bgr(pf, snap, hq_glyph_data, exact_size=(out_w, out_h))
-                        writer.write(pf)
-                        idx += 1
-                        with bg_lock:
-                            bg_progress = min(0.96, idx / vcount)
-                    writer.release()
-                    writer = None
-
-                if cancelled_by_user or export_cancel_event.is_set():
-                    try:
-                        if os.path.exists(out_path):
-                            os.remove(out_path)
-                    except OSError:
-                        pass
-                    with bg_lock:
-                        status_msg = "VIDEO EXPORT CANCELLED"
-                    set_error("Export cancelled — partial file discarded.", is_err=False)
-                else:
-                    with bg_lock:
-                        bg_progress = 1.0
-                        status_msg = f"SAVED HQ MP4 ({out_w}x{out_h}): {os.path.basename(out_path).upper()}"
-                    set_error(f"MP4 Export Complete: {os.path.basename(out_path)}", is_err=False)
-            except Exception as exc:
-                try:
-                    if os.path.exists(out_path):
-                        os.remove(out_path)
-                except OSError:
-                    pass
-                set_error(f"MP4 Export Failed: {exc}", is_err=True)
-            finally:
-                if proc_ff is not None and proc_ff.poll() is None:
-                    proc_ff.kill()
-                if writer is not None:
-                    try:
-                        writer.release()
-                    except Exception:
-                        pass
-                if vcap is not None:
-                    vcap.release()
-                with bg_lock:
-                    bg_busy = False
-                    bg_progress = 0.0
-
-        with bg_lock:
-            bg_busy = True
-            bg_progress = 0.0
-            bg_task_label = "Exporting MP4"
-        threading.Thread(target=worker, daemon=True).start()
-
     def save_high_quality_media():
         nonlocal status_msg
         if raw_frame is None or not is_image:
             return
-        base = os.path.splitext(os.path.basename(media_path or "jeetu_vision"))[0]
+        base = _sanitize_download_base(media_path or "jeetu_vision")
         init_dir = os.path.dirname(media_path) if media_path else os.getcwd()
-        out_path = choose_save_path(f"{base}_HQ.png", is_image=True, initial_dir=init_dir)
+        out_path = choose_save_path(f"{base}_snapshot", initial_dir=init_dir)
         if not out_path:
             return
+        if not out_path.lower().endswith(".png"):
+            out_path = os.path.splitext(out_path)[0] + ".png"
         try:
             proc_full = apply_image_processing(raw_frame, settings)
             fh, fw = proc_full.shape[:2]
@@ -2865,16 +2630,10 @@ def run_viewer():
                     interp_z = cv2.INTER_AREA if (crop_bgr.shape[1] > ew or crop_bgr.shape[0] > eh) else cv2.INTER_LANCZOS4
                     export_bgr = cv2.resize(crop_bgr, (ew, eh), interpolation=interp_z)
 
-            ext = os.path.splitext(out_path)[1].lower()
-            if ext in (".jpg", ".jpeg"):
-                ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_JPEG_QUALITY, 98])
-            elif ext == ".webp":
-                ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_WEBP_QUALITY, 98])
-            else:
-                ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
             if not ok:
                 raise IOError("Failed to write output image.")
-            status_msg = f"SAVED HQ IMAGE ({export_bgr.shape[1]}x{export_bgr.shape[0]}): {os.path.basename(out_path).upper()}"
+            status_msg = f"SAVED SNAPSHOT PNG ({export_bgr.shape[1]}x{export_bgr.shape[0]}): {os.path.basename(out_path).upper()}"
         except Exception as exc:
             set_error(f"Save failed: {exc}")
 
@@ -3068,9 +2827,11 @@ def run_viewer():
             view_cache.clear()
             vision_dirty = True
 
-    # Optional CLI argument auto-opens workspace
-    if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
-        load_uploaded_file(sys.argv[1], enter_workspace=True)
+    # Optional CLI argument auto-opens workspace safely after regular-file check
+    if len(sys.argv) > 1:
+        cli_candidate = os.path.realpath(sys.argv[1])
+        if os.path.isfile(cli_candidate):
+            load_uploaded_file(cli_candidate, enter_workspace=True)
 
     clock = pygame.time.Clock()
     running = True
@@ -3111,8 +2872,9 @@ def run_viewer():
                         apply_zoom_at(ZOOM_STEP ** event.y, mouse_pos[0], mouse_pos[1], immediate=True)
                         wheel_fast_until = time.perf_counter() + 0.12
             elif event.type == pygame.TEXTINPUT and screen_mode == "workspace" and shape_input_focused:
-                if len(shape_input_text) < 48:
-                    shape_input_text += event.text
+                clean_txt = _strip_unsafe_control_chars(event.text)
+                if clean_txt and len(shape_input_text) < 48:
+                    shape_input_text = (shape_input_text + clean_txt)[:48]
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if shape_input_focused and not (clickable_rects.get("inp_custom_shape") and clickable_rects["inp_custom_shape"].collidepoint(event.pos)):
                     shape_input_focused = False
@@ -3290,7 +3052,7 @@ def run_viewer():
                             slider_visual.clear()
                             reprocess_current(use_proxy=False)
                             status_msg = "AUTO CLARITY RESET TO DEFAULT"
-                    elif is_image and clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
+                    elif active_tab == "tools" and is_image and clickable_rects.get("btn_export_media") and clickable_rects["btn_export_media"].collidepoint(event.pos):
                         save_high_quality_media()
                     elif clickable_rects.get("zoom_slider_hit") and clickable_rects["zoom_slider_hit"].collidepoint(event.pos):
                         dragging_zoom_slider = True
@@ -3366,7 +3128,7 @@ def run_viewer():
                         except Exception:
                             pass
                     elif (event.mod & pygame.KMOD_CTRL) and event.key == pygame.K_v:
-                        pasted = _get_clipboard_text().strip()
+                        pasted = _strip_unsafe_control_chars(_get_clipboard_text()).strip()
                         if pasted:
                             shape_input_text = (shape_input_text + pasted)[:48]
                     elif (event.mod & pygame.KMOD_CTRL) and event.key in (pygame.K_a, pygame.K_BACKSPACE):
@@ -3607,15 +3369,7 @@ def run_viewer():
             bt = ui.text(kind_tag, "badge", (244, 244, 245))
             screen.blit(bt, (badge_r.centerx - bt.get_width() // 2, badge_r.centery - bt.get_height() // 2))
 
-            # Top-right Save Photo button (shown ONLY for images; videos cannot be saved)
-            if is_image:
-                r_save = pygame.Rect(win_w - 116, 8, 100, 32)
-                draw_button(screen, ui, r_save, "Save", "save", "primary", r_save.collidepoint(mouse_pos))
-                clickable_rects["btn_save_hq"] = r_save
-                max_fn_w = max(80, r_save.x - badge_r.right - 28)
-            else:
-                clickable_rects.pop("btn_save_hq", None)
-                max_fn_w = max(80, win_w - badge_r.right - 28)
+            max_fn_w = max(80, win_w - badge_r.right - 28)
             fname = ui.truncate(os.path.basename(media_path or "").upper(), "semi", max_fn_w)
             fname_surf = ui.text(fname, "semi", COL_TEXT)
             screen.blit(fname_surf, (badge_r.right + 12, TOPBAR_H // 2 - fname_surf.get_height() // 2))
@@ -3788,7 +3542,11 @@ def run_viewer():
                 clickable_rects["btn_auto_reset"] = b_auto_rst.clip(tools_panel_body)
                 cy += 44
 
-                clickable_rects.pop("btn_export_video", None)
+                if is_image:
+                    b_snap = pygame.Rect(rx, cy, rw_t, 38)
+                    draw_button(screen, ui, b_snap, "Download Snapshot PNG", "save", "primary", b_snap.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                    clickable_rects["btn_export_media"] = b_snap.clip(tools_panel_body)
+                    cy += 46
 
                 b_rst_t = pygame.Rect(rx, cy, rw_t, 38)
                 draw_button(screen, ui, b_rst_t, "Reset Tools", "reset", "danger", b_rst_t.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=settings.has_tools_modified())

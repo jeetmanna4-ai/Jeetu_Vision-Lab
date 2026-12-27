@@ -3,16 +3,18 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'; connect-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'self'">
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#000000">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23000'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%2338bdf8'/%3E%3C/svg%3E">
   <title>Jeetu Vision Lab — Image & Video Analysis Platform</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <input id="file-input" type="file" accept="image/*,video/*,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.tif,.mp4,.avi,.mov,.mkv,.webm" hidden>
+  <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,image/tiff,video/mp4,video/quicktime,video/x-msvideo,video/x-matroska,video/webm,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tiff,.tif,.mp4,.avi,.mov,.mkv,.webm" hidden>
 
   <!-- Hidden reusable SVG symbol definitions (pixel-crisp integer-aligned geometric icons) -->
-  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite-defs" aria-hidden="true">
     <symbol id="icon-reset" viewBox="0 0 24 24">
       <path d="M4.2 12.2A7.8 7.8 0 1 0 6.5 6.7L4.2 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
       <path d="M4.2 4.3V9H8.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
@@ -152,10 +154,6 @@
         <span id="ws-filename" class="filename-text"></span>
       </div>
       <div class="topbar-actions">
-        <button id="btn-top-save" class="btn btn-sm btn-primary" type="button" title="Save High Quality Image">
-          <svg class="ic"><use href="#icon-save"/></svg>
-          <span class="save-label-wrap"><span class="save-label">Save</span><span class="save-label-extra hide-xxs"> Image</span></span>
-        </button>
         <button id="btn-mob-upload" class="btn btn-sm btn-default show-mobile" type="button" title="Upload / Replace">
           <svg class="ic"><use href="#icon-upload"/></svg>
           <span class="hide-xxs">New</span>
@@ -360,7 +358,7 @@
   <div id="toast-banner" class="toast-banner hidden"></div>
 
   <!-- Hidden Video Source Element -->
-  <video id="hidden-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="position:fixed;left:-9999px;width:1px;height:1px;opacity:0"></video>
+  <video id="hidden-video" class="hidden-video-src" playsinline webkit-playsinline muted loop></video>
 
   <script src="app.js"></script>
 </body>
