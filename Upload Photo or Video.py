@@ -2,13 +2,14 @@ import ctypes
 import math
 import os
 import queue
+import random
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog
+from tkinter import colorchooser, filedialog
 import unicodedata
 import cv2
 import numpy as np
@@ -39,6 +40,887 @@ DEFAULT_CLARITY = 0.20
 DEFAULT_PLAYBACK_SPEED = 1.0
 DEFAULT_VISION_MODE = True
 DEFAULT_CUSTOM_PIXEL_CHARS = ""
+
+# Default "I Love You - 117 Languages" & ZIP Mouse Interaction Constants
+TRAIL_LIFE = 1.5
+MAX_TRAIL_POINTS = 72
+DEFAULT_ILY_ENABLED = False
+DEFAULT_ILY_COUNT = 117
+DEFAULT_ILY_SIZE = 13
+DEFAULT_ILY_COLOR_MODE = "photo"   # "photo" | "custom"
+DEFAULT_ILY_COLOR = (255, 255, 255)
+DEFAULT_ILY_OPACITY = 90
+DEFAULT_ILY_SPACING = 8
+DEFAULT_ILY_LAYOUT = "rows"
+
+ILY_LAYOUT_OPTIONS = [
+    ("rows", "Rows"),
+    ("spiral", "Spiral"),
+    ("scatter", "Scatter"),
+    ("arcs", "Wave"),
+    ("frame", "Frame"),
+]
+ILY_LAYOUT_LABELS = {
+    "rows": "Grid Rows",
+    "spiral": "Spiral",
+    "scatter": "Scatter",
+    "arcs": "Wave Arcs",
+    "frame": "Border Frame",
+}
+ILY_RTL_SCRIPTS = {"arabic", "urdu", "hebrew"}
+
+# All 117 unique [Language, Phrase, Script] tuples from reference phrases.json
+ILY_PHRASES = [
+    ("English", "I Love You", "latin"),
+    ("Hindi", "मैं तुमसे प्यार करता हूँ", "devanagari"),
+    ("Bengali", "আমি তোমাকে ভালোবাসি", "bengali"),
+    ("French", "Je t'aime", "latin"),
+    ("Spanish", "Te amo", "latin"),
+    ("Portuguese", "Eu te amo", "latin"),
+    ("Italian", "Ti amo", "latin"),
+    ("German", "Ich liebe dich", "latin"),
+    ("Japanese", "愛してる", "jp"),
+    ("Korean", "사랑해", "kr"),
+    ("Chinese (Simplified)", "我爱你", "sc"),
+    ("Arabic", "أحبك", "arabic"),
+    ("Russian", "Я тебя люблю", "latin"),
+    ("Turkish", "Seni seviyorum", "latin"),
+    ("Thai", "ฉันรักคุณ", "thai"),
+    ("Greek", "Σ' αγαπώ", "greek"),
+    ("Dutch", "Ik hou van jou", "latin"),
+    ("Indonesian", "Aku cinta kamu", "latin"),
+    ("Chinese (Traditional)", "我愛你", "tc"),
+    ("Marathi", "मी तुझ्यावर प्रेम करतो", "devanagari"),
+    ("Nepali", "म तिमीलाई माया गर्छु", "devanagari"),
+    ("Tamil", "நான் உன்னை காதலிக்கிறேன்", "tamil"),
+    ("Telugu", "నేను నిన్ను ప్రేమిస్తున్నాను", "telugu"),
+    ("Gujarati", "હું તને પ્રેમ કરું છું", "gujarati"),
+    ("Kannada", "ನಾನು ನಿನ್ನನ್ನು ಪ್ರೀತಿಸುತ್ತೇನೆ", "kannada"),
+    ("Malayalam", "ഞാൻ നിന്നെ സ്നേഹിക്കുന്നു", "malayalam"),
+    ("Punjabi", "ਮੈਂ ਤੈਨੂੰ ਪਿਆਰ ਕਰਦਾ ਹਾਂ", "gurmukhi"),
+    ("Odia", "ମୁଁ ତୁମକୁ ଭଲ ପାଏ", "oriya"),
+    ("Urdu", "میں تم سے محبت کرتا ہوں", "urdu"),
+    ("Persian", "دوستت دارم", "arabic"),
+    ("Hebrew", "אני אוהב אותך", "hebrew"),
+    ("Sinhala", "මම ඔයාට ආදරෙයි", "sinhala"),
+    ("Khmer", "ខ្ញុំស្រលាញ់អ្នក", "khmer"),
+    ("Armenian", "Ես քեզ սիրում եմ", "armenian"),
+    ("Georgian", "მიყვარხარ", "georgian"),
+    ("Amharic", "እወድሃለሁ", "ethiopic"),
+    ("Ukrainian", "Я тебе кохаю", "latin"),
+    ("Kazakh", "Мен сені сүйемін", "latin"),
+    ("Mongolian", "Би чамд хайртай", "latin"),
+    ("Vietnamese", "Anh yêu em", "latin"),
+    ("Filipino", "Mahal kita", "latin"),
+    ("Malay", "Saya cintakan awak", "latin"),
+    ("Swahili", "Nakupenda", "latin"),
+    ("Zulu", "Ngiyakuthanda", "latin"),
+    ("Polish", "Kocham cię", "latin"),
+    ("Czech", "Miluji tě", "latin"),
+    ("Hungarian", "Szeretlek", "latin"),
+    ("Romanian", "Te iubesc", "latin"),
+    ("Swedish", "Jag älskar dig", "latin"),
+    ("Norwegian", "Jeg elsker deg", "latin"),
+    ("Danish", "Jeg elsker dig", "latin"),
+    ("Finnish", "Minä rakastan sinua", "latin"),
+    ("Icelandic", "Ég elska þig", "latin"),
+    ("Irish", "Tá grá agam duit", "latin"),
+    ("Welsh", "Rwy'n dy garu di", "latin"),
+    ("Catalan", "T'estimo", "latin"),
+    ("Hawaiian", "Aloha au iā ʻoe", "latin"),
+    ("Māori", "Kei te aroha au ki a koe", "latin"),
+    ("Esperanto", "Mi amas vin", "latin"),
+    ("Sanskrit", "अहं त्वयि स्निह्यामि", "devanagari"),
+    ("Assamese", "মই তোমাক ভাল পাওঁ", "bengali"),
+    ("Korean (formal)", "사랑합니다", "kr"),
+    ("Lao", "ຂ້ອຍຮັກເຈົ້າ", "lao"),
+    ("Burmese", "ချစ်တယ်", "myanmar"),
+    ("Pashto", "زه تا سره مینه لرم", "arabic"),
+    ("Yiddish", "איך האָב דיך ליב", "hebrew"),
+    ("Afrikaans", "Ek het jou lief", "latin"),
+    ("Albanian", "Të dua", "latin"),
+    ("Basque", "Maite zaitut", "latin"),
+    ("Belarusian", "Я цябе кахаю", "latin"),
+    ("Bulgarian", "Обичам те", "latin"),
+    ("Croatian", "Volim te", "latin"),
+    ("Serbian", "Волим те", "latin"),
+    ("Macedonian", "Те сакам", "latin"),
+    ("Slovak", "Ľúbim ťa", "latin"),
+    ("Slovenian", "Ljubim te", "latin"),
+    ("Estonian", "Ma armastan sind", "latin"),
+    ("Latvian", "Es tevi mīlu", "latin"),
+    ("Lithuanian", "Aš tave myliu", "latin"),
+    ("Galician", "Quérote", "latin"),
+    ("Luxembourgish", "Ech hunn dech gär", "latin"),
+    ("Maltese", "Inħobbok", "latin"),
+    ("Scottish Gaelic", "Tha gaol agam ort", "latin"),
+    ("Faroese", "Eg elski teg", "latin"),
+    ("Breton", "Da garout a ran", "latin"),
+    ("Occitan", "T'aimi", "latin"),
+    ("Corsican", "Ti tengu caru", "latin"),
+    ("West Frisian", "Ik hâld fan dy", "latin"),
+    ("Yoruba", "Mo nifẹ rẹ", "latin"),
+    ("Igbo", "A hụrụ m gị n'anya", "latin"),
+    ("Hausa", "Ina son ka", "latin"),
+    ("Somali", "Waan ku jeclahay", "latin"),
+    ("Xhosa", "Ndiyakuthanda", "latin"),
+    ("Malagasy", "Tiako ianao", "latin"),
+    ("Kinyarwanda", "Ndagukunda", "latin"),
+    ("Tswana", "Ke a go rata", "latin"),
+    ("Shona", "Ndinokuda", "latin"),
+    ("Chichewa", "Ndimakukonda", "latin"),
+    ("Lingala", "Nalingi yo", "latin"),
+    ("Wolof", "Dama la nob", "latin"),
+    ("Oromo", "Sin jaalladha", "latin"),
+    ("Azerbaijani", "Səni sevirəm", "latin"),
+    ("Uzbek", "Men seni sevaman", "latin"),
+    ("Turkmen", "Men seni söýýärin", "latin"),
+    ("Kyrgyz", "Мен сени сүйөм", "latin"),
+    ("Tatar", "Мин сине яратам", "latin"),
+    ("Tajik", "Ман туро дӯст медорам", "latin"),
+    ("Kurdish (Kurmanji)", "Ez ji te hez dikim", "latin"),
+    ("Javanese", "Aku tresna marang kowe", "latin"),
+    ("Sundanese", "Abdi bogoh ka anjeun", "latin"),
+    ("Cebuano", "Gihigugma tika", "latin"),
+    ("Samoan", "Ou te alofa ia te oe", "latin"),
+    ("Tongan", "ʻOku ou ʻofa atu", "latin"),
+    ("Fijian", "Au domoni iko", "latin"),
+    ("Haitian Creole", "Mwen renmen ou", "latin"),
+    ("Quechua", "Munakuyki", "latin"),
+    ("Guarani", "Rohayhu", "latin"),
+]
+
+_ILY_SCRIPT_FONT_FILES = {
+    "latin": "segoeui.ttf",
+    "greek": "segoeui.ttf",
+    "arabic": "tahoma.ttf",
+    "urdu": "tahoma.ttf",
+    "hebrew": "tahoma.ttf",
+    "armenian": "sylfaen.ttf",
+    "georgian": "sylfaen.ttf",
+    "devanagari": "Nirmala.ttc",
+    "bengali": "Nirmala.ttc",
+    "tamil": "Nirmala.ttc",
+    "telugu": "Nirmala.ttc",
+    "gujarati": "Nirmala.ttc",
+    "kannada": "Nirmala.ttc",
+    "malayalam": "Nirmala.ttc",
+    "gurmukhi": "Nirmala.ttc",
+    "oriya": "Nirmala.ttc",
+    "sinhala": "Nirmala.ttc",
+    "thai": "LeelawUI.ttf",
+    "lao": "LeelawUI.ttf",
+    "khmer": "LeelawUI.ttf",
+    "myanmar": "mmrtext.ttf",
+    "ethiopic": "ebrima.ttf",
+    "sc": "msyh.ttc",
+    "tc": "msyh.ttc",
+    "jp": "YuGothR.ttc",
+    "kr": "malgun.ttf",
+}
+_ILY_SCRIPT_GDI_FACES = {
+    "latin": "Segoe UI",
+    "greek": "Segoe UI",
+    "arabic": "Tahoma",
+    "urdu": "Tahoma",
+    "hebrew": "Tahoma",
+    "armenian": "Sylfaen",
+    "georgian": "Sylfaen",
+    "devanagari": "Nirmala UI",
+    "bengali": "Nirmala UI",
+    "tamil": "Nirmala UI",
+    "telugu": "Nirmala UI",
+    "gujarati": "Nirmala UI",
+    "kannada": "Nirmala UI",
+    "malayalam": "Nirmala UI",
+    "gurmukhi": "Nirmala UI",
+    "oriya": "Nirmala UI",
+    "sinhala": "Nirmala UI",
+    "thai": "Leelawadee UI",
+    "lao": "Leelawadee UI",
+    "khmer": "Leelawadee UI",
+    "myanmar": "Myanmar Text",
+    "ethiopic": "Ebrima",
+    "sc": "Microsoft YaHei",
+    "tc": "Microsoft YaHei",
+    "jp": "Yu Gothic",
+    "kr": "Malgun Gothic",
+}
+_ILY_FONT_OBJ_CACHE = {}
+_ILY_MASK_CACHE = {}
+_ILY_LAYOUT_CACHE = {}
+_HALO_SURFACE_CACHE = {}
+_HAS_RAQM = False
+try:
+    from PIL import features as _pil_features
+    _HAS_RAQM = bool(_pil_features.check("raqm"))
+except Exception:
+    _HAS_RAQM = False
+
+_GDI32 = getattr(ctypes, "windll", None).gdi32 if os.name == "nt" else None
+_USER32 = getattr(ctypes, "windll", None).user32 if os.name == "nt" else None
+
+
+class _GdiBitmapInfoHeader(ctypes.Structure):
+    _fields_ = [
+        ("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
+        ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+        ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32), ("biYPelsPerMeter", ctypes.c_int32),
+        ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32),
+    ]
+
+
+class _GdiLogFontW(ctypes.Structure):
+    _fields_ = [
+        ("lfHeight", ctypes.c_int32), ("lfWidth", ctypes.c_int32), ("lfEscapement", ctypes.c_int32),
+        ("lfOrientation", ctypes.c_int32), ("lfWeight", ctypes.c_int32), ("lfItalic", ctypes.c_ubyte),
+        ("lfUnderline", ctypes.c_ubyte), ("lfStrikeOut", ctypes.c_ubyte), ("lfCharSet", ctypes.c_ubyte),
+        ("lfOutPrecision", ctypes.c_ubyte), ("lfClipPrecision", ctypes.c_ubyte), ("lfQuality", ctypes.c_ubyte),
+        ("lfPitchAndFamily", ctypes.c_ubyte), ("lfFaceName", ctypes.c_wchar * 32),
+    ]
+
+
+class _GdiSize(ctypes.Structure):
+    _fields_ = [("cx", ctypes.c_int32), ("cy", ctypes.c_int32)]
+
+
+class _GdiRect(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_int32), ("top", ctypes.c_int32), ("right", ctypes.c_int32), ("bottom", ctypes.c_int32)]
+
+
+def _get_ily_phrase_mask(phrase, script, size_px, weight=600):
+    """Render perfectly shaped anti-aliased glyph alpha mask (Windows GDI/Uniscribe + Pillow fallback)."""
+    px = max(6, int(round(size_px)))
+    key = (phrase, script, px, weight)
+    cached = _ILY_MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if len(_ILY_MASK_CACHE) > 1024:
+        _ILY_MASK_CACHE.clear()
+
+    if _GDI32 is not None and _USER32 is not None:
+        try:
+            face = _ILY_SCRIPT_GDI_FACES.get(script, "Segoe UI")
+            hdc = _GDI32.CreateCompatibleDC(0)
+            lf = _GdiLogFontW()
+            lf.lfHeight = -max(6, int(round(px * 1.15)))
+            lf.lfWeight = weight
+            lf.lfCharSet = 1
+            lf.lfQuality = 4  # ANTIALIASED_QUALITY
+            lf.lfFaceName = face[:31]
+            hfont = _GDI32.CreateFontIndirectW(ctypes.byref(lf))
+            old_f = _GDI32.SelectObject(hdc, hfont)
+            sz = _GdiSize()
+            _GDI32.GetTextExtentPoint32W(hdc, phrase, len(phrase), ctypes.byref(sz))
+            w = max(8, sz.cx + int(px * 0.9) + 10)
+            h = max(8, sz.cy + int(px * 0.6) + 8)
+            bmi = _GdiBitmapInfoHeader()
+            bmi.biSize = ctypes.sizeof(_GdiBitmapInfoHeader)
+            bmi.biWidth = w
+            bmi.biHeight = -h
+            bmi.biPlanes = 1
+            bmi.biBitCount = 32
+            bits = ctypes.c_void_p()
+            hbmp = _GDI32.CreateDIBSection(hdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+            if hbmp and bits.value:
+                old_b = _GDI32.SelectObject(hdc, hbmp)
+                _GDI32.SetBkMode(hdc, 1)
+                _GDI32.SetTextColor(hdc, 0x00FFFFFF)
+                rc = _GdiRect(0, 0, w, h)
+                flags = 0x01 | 0x04 | 0x20 | 0x800 | (0x20000 if script in ILY_RTL_SCRIPTS else 0)
+                _USER32.DrawTextW(hdc, phrase, len(phrase), ctypes.byref(rc), flags)
+                _GDI32.GdiFlush()
+                buf = np.ctypeslib.as_array((ctypes.c_ubyte * (w * h * 4)).from_address(bits.value)).reshape((h, w, 4)).copy()
+                _GDI32.SelectObject(hdc, old_b)
+                _GDI32.DeleteObject(hbmp)
+                _GDI32.SelectObject(hdc, old_f)
+                _GDI32.DeleteObject(hfont)
+                _GDI32.DeleteDC(hdc)
+                alpha_u8 = buf[:, :, 1]
+                nz = np.argwhere(alpha_u8 > 4)
+                if len(nz) > 0:
+                    y0, x0 = nz.min(axis=0)
+                    y1, x1 = nz.max(axis=0) + 1
+                    crop = alpha_u8[max(0, int(y0) - 1):min(h, int(y1) + 1), max(0, int(x0) - 1):min(w, int(x1) + 1)]
+                    im = Image.fromarray(crop, "L")
+                    _ILY_MASK_CACHE[key] = im
+                    return im
+            else:
+                _GDI32.SelectObject(hdc, old_f)
+                _GDI32.DeleteObject(hfont)
+                _GDI32.DeleteDC(hdc)
+        except Exception:
+            pass
+
+    fobj = _get_ily_font(script, px)
+    dtxt = _ily_draw_text(phrase, script)
+    dummy = ImageDraw.Draw(Image.new("L", (4, 4)))
+    try:
+        bb = dummy.textbbox((0, 0), dtxt, font=fobj)
+        tw = max(8, bb[2] - bb[0] + 6)
+        th = max(8, bb[3] - bb[1] + 6)
+    except Exception:
+        tw, th = max(8, int(px * len(phrase) * 0.65)), max(8, int(px * 1.4))
+    im = Image.new("L", (tw, th), 0)
+    ImageDraw.Draw(im).text((tw // 2, th // 2), dtxt, font=fobj, fill=255, anchor="mm")
+    _ILY_MASK_CACHE[key] = im
+    return im
+
+
+def _composite_tinted_mask(dst_rgba, mask_l, cx, cy, rgb, alpha_255):
+    if alpha_255 <= 0:
+        return
+    mw, mh = mask_l.size
+    dw, dh = dst_rgba.size
+    x0 = int(round(cx - mw * 0.5))
+    y0 = int(round(cy - mh * 0.5))
+    if x0 >= dw or y0 >= dh or x0 + mw <= 0 or y0 + mh <= 0:
+        return
+    if alpha_255 >= 254:
+        a_l = mask_l
+    else:
+        a_l = mask_l.point(lambda v: (v * alpha_255) // 255)
+    patch = Image.new("RGBA", (mw, mh), (int(rgb[0]), int(rgb[1]), int(rgb[2]), 0))
+    patch.putalpha(a_l)
+    sx = max(0, -x0)
+    sy = max(0, -y0)
+    ex = min(mw, dw - x0)
+    ey = min(mh, dh - y0)
+    if ex > sx and ey > sy:
+        if sx > 0 or sy > 0 or ex < mw or ey < mh:
+            patch = patch.crop((sx, sy, ex, ey))
+        dst_rgba.alpha_composite(patch, (max(0, x0), max(0, y0)))
+
+
+def _sample_glow_color(heat):
+    """Exact ZIP piecewise thermal ramp: red -> red-amber -> light yellow -> warm white."""
+    u = max(0.0, min(1.0, float(heat)))
+    if u < 0.48:
+        k = u / 0.48
+        return (int(round(230 + 25 * k)), int(round(20 + 39 * k)), 40)
+    if u < 0.80:
+        k = (u - 0.48) / 0.32
+        return (255, int(round(59 + 167 * k)), int(round(40 + 82 * k)))
+    k = (u - 0.80) / 0.20
+    return (255, int(round(226 + 27 * k)), int(round(122 + 122 * k)))
+
+
+def _get_ily_font(script, size_px):
+    px = max(6, int(round(size_px)))
+    key = (script, px)
+    cached = _ILY_FONT_OBJ_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if len(_ILY_FONT_OBJ_CACHE) > 256:
+        _ILY_FONT_OBJ_CACHE.clear()
+    fn = _ILY_SCRIPT_FONT_FILES.get(script, "segoeui.ttf")
+    for candidate in (fn, "segoeui.ttf", "arial.ttf"):
+        fp = os.path.join(r"C:\Windows\Fonts", candidate)
+        if os.path.exists(fp):
+            try:
+                f = ImageFont.truetype(fp, px)
+                _ILY_FONT_OBJ_CACHE[key] = f
+                return f
+            except Exception:
+                pass
+    f = ImageFont.load_default()
+    _ILY_FONT_OBJ_CACHE[key] = f
+    return f
+
+
+def _ily_draw_text(phrase, script):
+    if (not _HAS_RAQM) and script == "hebrew":
+        return phrase[::-1]
+    return phrase
+
+
+def build_ily_layout_py(fw, fh, count, text_size, spacing, layout_mode):
+    """Build auto-fit normalized layout for up to 117 unique I Love You translations."""
+    n = max(1, min(len(ILY_PHRASES), int(round(count))))
+    asp = fw / max(1.0, float(fh))
+    base_min = 560
+    rw = int(round(base_min * min(2.4, asp))) if asp >= 1.0 else base_min
+    rh = base_min if asp >= 1.0 else int(round(base_min / max(0.42, asp)))
+    ckey = (rw, rh, n, int(round(text_size)), int(round(spacing)), layout_mode)
+    if ckey in _ILY_LAYOUT_CACHE:
+        return _ILY_LAYOUT_CACHE[ckey]
+    if len(_ILY_LAYOUT_CACHE) > 32:
+        _ILY_LAYOUT_CACHE.clear()
+
+    lst = ILY_PHRASES[:n]
+    ref_px = max(6.0, float(text_size))
+    raw_w = []
+    for _lang, phrase, script in lst:
+        mw = _get_ily_phrase_mask(phrase, script, ref_px, 600).width + 6.0
+        raw_w.append(max(ref_px * 1.4, float(mw)))
+
+    pad_x = max(14.0, rw * 0.032)
+    pad_y = max(14.0, rh * 0.032)
+    avail_w = max(80.0, rw - pad_x * 2.0)
+    avail_h = max(80.0, rh - pad_y * 2.0)
+    items = []
+
+    if layout_mode in ("rows", "arcs"):
+        line_gap_ratio = 1.28 + min(1.4, spacing * 0.045)
+
+        def _simulate(scale):
+            rows_out = []
+            cur = []
+            cur_w = 0.0
+            gap = max(7.0, spacing * scale * 1.15)
+            for idx_i in range(n):
+                w = raw_w[idx_i] * scale
+                add_w = (cur_w + gap + w) if cur else w
+                if cur and add_w > avail_w:
+                    rows_out.append((cur, cur_w))
+                    cur = [(idx_i, w)]
+                    cur_w = w
+                else:
+                    cur.append((idx_i, w))
+                    cur_w = add_w
+            if cur:
+                rows_out.append((cur, cur_w))
+            row_h = ref_px * scale * line_gap_ratio + spacing * scale * 0.15
+            return rows_out, len(rows_out) * row_h, row_h, gap
+
+        lo, hi = 0.20, 1.30
+        for _ in range(12):
+            mid = (lo + hi) * 0.5
+            _, th, _, _ = _simulate(mid)
+            if th <= avail_h * 0.92:
+                lo = mid
+            else:
+                hi = mid
+        best_sc = lo
+        font_px = max(5.5, ref_px * best_sc)
+        rows_out, _, row_h, gap = _simulate(best_sc)
+        row_cnt = max(1, len(rows_out))
+        span_h = max(row_h * row_cnt, avail_h * (0.88 if n >= 40 else min(0.88, row_cnt * 0.14)))
+        step_y = max(row_h, span_h / row_cnt) if row_cnt > 1 else 0.0
+        start_y = pad_y + (avail_h - step_y * (row_cnt - 1)) * 0.5
+
+        for r_idx, (ritems, rwidth) in enumerate(rows_out):
+            base_y = (rh * 0.5) if row_cnt == 1 else (start_y + r_idx * step_y)
+            x_cur = (rw - rwidth) * 0.5
+            for idx_i, ew in ritems:
+                lang, text, script = lst[idx_i]
+                cx = x_cur + ew * 0.5
+                cy = base_y
+                if layout_mode == "arcs":
+                    cy += math.sin((cx / rw) * math.pi * 2.0 + r_idx * 0.65) * min(18.0, row_h * 0.42)
+                items.append({
+                    "lang": lang,
+                    "text": text,
+                    "script": script,
+                    "nx": max(0.03, min(0.97, cx / rw)),
+                    "ny": max(0.03, min(0.97, cy / rh)),
+                    "n_font": font_px / min(rw, rh),
+                    "w_norm": ew / rw,
+                    "h_norm": (font_px * 1.15) / rh,
+                })
+                x_cur += ew + gap
+    else:
+        sum_w1 = sum(raw_w)
+        line_px = ref_px * 1.25 + spacing * 0.45
+        budget = 0.44 if layout_mode == "frame" else 0.72
+        auto_sc = min(1.05, max(0.24, math.sqrt((avail_w * avail_h * budget) / max(1.0, sum_w1 * line_px))))
+        font_px = max(5.5, ref_px * auto_sc)
+        boxes = []
+        rng = random.Random(n * 997 + len(layout_mode) * 37)
+
+        if layout_mode == "spiral":
+            ga = math.pi * (3.0 - math.sqrt(5.0))
+            for i in range(n):
+                u = 0.0 if n == 1 else math.sqrt((i + 0.5) / n)
+                th = i * ga
+                bw = raw_w[i] * auto_sc + spacing * 0.45
+                bh = font_px * 1.25 + spacing * 0.28
+                bx = rw * 0.5 + math.cos(th) * (avail_w * 0.45 - bw * 0.35) * u
+                by = rh * 0.5 + math.sin(th) * (avail_h * 0.45 - bh * 0.40) * u
+                boxes.append([i, bx, by, bw, bh])
+        elif layout_mode == "scatter":
+            cols_g = max(1, int(math.ceil(math.sqrt(n * (avail_w / avail_h)))))
+            rows_g = max(1, int(math.ceil(n / cols_g)))
+            cell_w = avail_w / cols_g
+            cell_h = avail_h / rows_g
+            for i in range(n):
+                c = i % cols_g
+                r = i // cols_g
+                bw = raw_w[i] * auto_sc + spacing * 0.40
+                bh = font_px * 1.25 + spacing * 0.28
+                jx = (rng.random() - 0.5) * min(cell_w * 0.42, 22.0)
+                jy = (rng.random() - 0.5) * min(cell_h * 0.42, 18.0)
+                boxes.append([i, pad_x + (c + 0.5) * cell_w + jx, pad_y + (r + 0.5) * cell_h + jy, bw, bh])
+        else:
+            band_x = avail_w * 0.24
+            band_y = avail_h * 0.24
+            for i in range(n):
+                bw = raw_w[i] * auto_sc + spacing * 0.35
+                bh = font_px * 1.25 + spacing * 0.25
+                t = i / n
+                if t < 0.30:
+                    u = t / 0.30
+                    x = pad_x + bw * 0.5 + u * max(10.0, avail_w - bw)
+                    y = pad_y + bh * 0.5 + (i % 2) * (band_y * 0.42)
+                elif t < 0.60:
+                    u = (t - 0.30) / 0.30
+                    x = pad_x + bw * 0.5 + u * max(10.0, avail_w - bw)
+                    y = rh - pad_y - bh * 0.5 - (i % 2) * (band_y * 0.42)
+                elif t < 0.80:
+                    u = (t - 0.60) / 0.20
+                    x = pad_x + min(bw * 0.5 + (i % 2) * (band_x * 0.38), band_x)
+                    y = pad_y + band_y * 0.85 + u * (avail_h - band_y * 1.7)
+                else:
+                    u = (t - 0.80) / 0.20
+                    x = rw - pad_x - min(bw * 0.5 + (i % 2) * (band_x * 0.38), band_x)
+                    y = pad_y + band_y * 0.85 + u * (avail_h - band_y * 1.7)
+                boxes.append([i, x, y, bw, bh])
+
+        for _ in range(6):
+            for a in range(len(boxes)):
+                ba = boxes[a]
+                for b in range(a + 1, len(boxes)):
+                    bb = boxes[b]
+                    dx = bb[1] - ba[1]
+                    dy = bb[2] - ba[2]
+                    ox = (ba[3] + bb[3]) * 0.5 - abs(dx)
+                    oy = (ba[4] + bb[4]) * 0.5 - abs(dy)
+                    if ox > 0 and oy > 0:
+                        if oy < ox:
+                            push = oy * 0.52 * (1.0 if dy >= 0 else -1.0)
+                            ba[2] -= push
+                            bb[2] += push
+                        else:
+                            push = ox * 0.38 * (1.0 if dx >= 0 else -1.0)
+                            ba[1] -= push
+                            bb[1] += push
+                ba[1] = max(pad_x + ba[3] * 0.45, min(rw - pad_x - ba[3] * 0.45, ba[1]))
+                ba[2] = max(pad_y + ba[4] * 0.50, min(rh - pad_y - ba[4] * 0.50, ba[2]))
+
+        for idx_i, bx, by, bw, bh in boxes:
+            lang, text, script = lst[idx_i]
+            items.append({
+                "lang": lang,
+                "text": text,
+                "script": script,
+                "nx": max(0.03, min(0.97, bx / rw)),
+                "ny": max(0.03, min(0.97, by / rh)),
+                "n_font": font_px / min(rw, rh),
+                "w_norm": bw / rw,
+                "h_norm": bh / rh,
+            })
+
+    _ILY_LAYOUT_CACHE[ckey] = items
+    return items
+
+
+def render_ily_pil_overlay(dst_w, dst_h, proc_bgr, settings, zoom, pan_x, pan_y):
+    """Render visible 'I Love You - 117 Languages' translations into an RGBA PIL image + visible item coords."""
+    fh, fw = proc_bgr.shape[:2]
+    items = build_ily_layout_py(
+        fw, fh, settings.ily_count, settings.ily_size, settings.ily_spacing, settings.ily_layout
+    )
+    overlay = Image.new("RGBA", (max(1, dst_w), max(1, dst_h)), (0, 0, 0, 0))
+    if not items:
+        return overlay, []
+
+    vw = fw / max(1.0, zoom)
+    vh = fh / max(1.0, zoom)
+    sx0 = 0.0 if zoom <= 1.001 else max(0.0, pan_x)
+    sy0 = 0.0 if zoom <= 1.001 else max(0.0, pan_y)
+    px_per_x = dst_w / max(1e-6, vw)
+    px_per_y = dst_h / max(1e-6, vh)
+    px_scale = min(px_per_x, px_per_y)
+    min_media = min(fw, fh)
+    alpha = int(round(max(10, min(100, settings.ily_opacity)) * 2.55))
+    sh_alpha = int(round(alpha * 0.65))
+    visible = []
+
+    for it in items:
+        mx = it["nx"] * fw
+        my = it["ny"] * fh
+        vx = (mx - sx0) * px_per_x
+        vy = (my - sy0) * px_per_y
+        fpx = max(6.0, it["n_font"] * min_media * px_scale)
+        half_w = it["w_norm"] * fw * px_per_x * 0.55
+        half_h = fpx * 0.9
+        if vx + half_w < -4 or vx - half_w > dst_w + 4 or vy + half_h < -4 or vy - half_h > dst_h + 4:
+            continue
+
+        if settings.ily_color_mode == "photo":
+            px_i = max(0, min(fw - 1, int(round(mx))))
+            py_i = max(0, min(fh - 1, int(round(my))))
+            b, g, r = [int(v) for v in proc_bgr[py_i, px_i]]
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            if lum < 120:
+                boost = (120.0 - lum) * 0.82
+                r = min(255, int(round(r + boost)))
+                g = min(255, int(round(g + boost)))
+                b = min(255, int(round(b + boost)))
+        else:
+            r, g, b = settings.ily_color
+            if settings.grayscale:
+                l = int(round(0.299 * r + 0.587 * g + 0.114 * b))
+                r = g = b = l
+
+        mask_l = _get_ily_phrase_mask(it["text"], it["script"], fpx, 600)
+        sx_off = max(1.0, fpx * 0.05)
+        sy_off = max(1.0, fpx * 0.06)
+        _composite_tinted_mask(overlay, mask_l, vx + sx_off, vy + sy_off, (0, 0, 0), sh_alpha)
+        _composite_tinted_mask(overlay, mask_l, vx, vy, (r, g, b), alpha)
+
+        visible.append({
+            "lang": it["lang"],
+            "text": it["text"],
+            "script": it["script"],
+            "vx": vx,
+            "vy": vy,
+            "font_px": fpx,
+            "vw": half_w * 1.85,
+        })
+
+    return overlay, visible
+
+
+def composite_ily_onto_bgr(frame_bgr, settings, zoom=1.0, pan_x=0.0, pan_y=0.0):
+    """Composite active 'I Love You - 117 Languages' layer onto a BGR NumPy image cleanly."""
+    if not settings.ily_enabled:
+        return frame_bgr
+    h, w = frame_bgr.shape[:2]
+    ov_rgba, _ = render_ily_pil_overlay(w, h, frame_bgr, settings, zoom, pan_x, pan_y)
+    base_rgb = Image.fromarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
+    comp = Image.alpha_composite(base_rgb, ov_rgba).convert("RGB")
+    return cv2.cvtColor(np.array(comp), cv2.COLOR_RGB2BGR)
+
+
+def _get_halo_surface(radius):
+    gr = max(40, int(round(radius * 1.45)))
+    s = _HALO_SURFACE_CACHE.get(gr)
+    if s is not None:
+        return s, gr
+    if len(_HALO_SURFACE_CACHE) > 24:
+        _HALO_SURFACE_CACHE.clear()
+    sz = gr * 2
+    yy, xx = np.mgrid[0:sz, 0:sz]
+    dist = np.hypot(xx - gr, yy - gr) / max(1.0, float(gr))
+    arr = np.zeros((sz, sz, 4), dtype=np.uint8)
+    for ch_i, val0, val42, val76 in (
+        (0, 255 * 0.24, 220 * 0.13, 235 * 0.05),
+        (1, 224 * 0.24, 225 * 0.13, 200 * 0.05),
+        (2, 148 * 0.24, 232 * 0.13, 140 * 0.05),
+    ):
+        v = np.where(
+            dist < 0.42,
+            val0 + (val42 - val0) * (dist / 0.42),
+            np.where(
+                dist < 0.76,
+                val42 + (val76 - val42) * ((dist - 0.42) / 0.34),
+                np.where(dist < 1.0, val76 * (1.0 - (dist - 0.76) / 0.24), 0.0),
+            ),
+        )
+        arr[:, :, ch_i] = np.clip(v, 0, 255).astype(np.uint8)
+    arr[:, :, 3] = 255
+    s = pygame.image.frombuffer(arr[:, :, :3].tobytes(), (sz, sz), "RGB")
+    _HALO_SURFACE_CACHE[gr] = s
+    return s, gr
+
+
+def render_hover_overlay_py(screen, ui, fit_rect, settings, zoom, active_surface, hover_inside, mouse_pos, hover_trail, now_s, view_cache):
+    """Draw exact ZIP cursor trail ribbon, warm golden-silver halo, magnified glowing text/lens & capsule tip."""
+    while hover_trail and (now_s - hover_trail[0][2]) > TRAIL_LIFE:
+        hover_trail.pop(0)
+    has_ptr = bool(hover_inside and fit_rect.collidepoint(mouse_pos))
+    if not has_ptr and not hover_trail:
+        return
+
+    min_dim = max(80, min(fit_rect.w, fit_rect.h))
+    radius = max(68.0, min_dim * 0.185)
+    radius2 = radius * radius
+    trail_r = radius * 0.85
+    trail_r2 = trail_r * trail_r
+
+    prev_clip = screen.get_clip()
+    screen.set_clip(fit_rect)
+
+    # 1. Exact ZIP luminous cursor trail ribbon + warm white core (screen/additive glow)
+    if len(hover_trail) > 1:
+        trail_surf = pygame.Surface(fit_rect.size, pygame.SRCALPHA)
+        for i in range(1, len(hover_trail)):
+            ax, ay, _ = hover_trail[i - 1]
+            bx, by, bt = hover_trail[i]
+            life = max(0.0, 1.0 - (now_s - bt) / TRAIL_LIFE)
+            if life <= 0.01:
+                continue
+            gr, gg, gb = _sample_glow_color(life)
+            p1 = (int(round(ax - fit_rect.x)), int(round(ay - fit_rect.y)))
+            p2 = (int(round(bx - fit_rect.x)), int(round(by - fit_rect.y)))
+            ow = max(2, int(round(life * min_dim * 0.048)))
+            oa = min(255, int(round(life * 0.28 * 255)))
+            pygame.draw.line(trail_surf, (int(gr * oa / 255), int(gg * oa / 255), int(gb * oa / 255)), p1, p2, ow)
+            iw = max(1, int(round(life * 5.0)))
+            ia = min(255, int(round(life * life * 0.36 * 255)))
+            pygame.draw.line(trail_surf, (int(255 * ia / 255), int(248 * ia / 255), int(232 * ia / 255)), p1, p2, iw)
+        screen.blit(trail_surf, fit_rect.topleft, special_flags=pygame.BLEND_RGB_ADD)
+
+    # 2. Exact ZIP warm golden-silver ambient halo behind active cursor
+    if has_ptr:
+        halo_s, gr = _get_halo_surface(radius)
+        screen.blit(halo_s, (int(round(mouse_pos[0] - gr)), int(round(mouse_pos[1] - gr))), special_flags=pygame.BLEND_RGB_ADD)
+
+    def _heat_at(px, py):
+        best = 0.0
+        if has_ptr:
+            dx = px - mouse_pos[0]
+            dy = py - mouse_pos[1]
+            d2 = dx * dx + dy * dy
+            if d2 < radius2:
+                best = math.exp(-d2 / (radius2 * 0.52))
+        for pt_x, pt_y, pt_t in reversed(hover_trail):
+            life = max(0.0, 1.0 - (now_s - pt_t) / TRAIL_LIFE)
+            if life <= 0.04:
+                continue
+            dx = px - pt_x
+            dy = py - pt_y
+            d2 = dx * dx + dy * dy
+            if d2 < trail_r2:
+                h = life * math.exp(-d2 / (trail_r2 * 0.55)) * 0.92
+                if h > best:
+                    best = h
+        return best
+
+    nearest_tip = None
+    nearest_d2 = 1e18
+    visible_ily = (view_cache or {}).get("ily_visible") or []
+    vis_grid = (view_cache or {}).get("vision_grid_meta")
+
+    if settings.ily_enabled and visible_ily:
+        hot = []
+        for it in visible_ily:
+            ix = fit_rect.x + it["vx"]
+            iy = fit_rect.y + it["vy"]
+            h = _heat_at(ix, iy)
+            if h >= 0.09:
+                hot.append((h, ix, iy, it))
+            if has_ptr:
+                dx = ix - mouse_pos[0]
+                dy = iy - mouse_pos[1]
+                d2 = dx * dx + dy * dy
+                reach = max(radius * 0.65, it["vw"] * 0.65)
+                if d2 <= reach * reach and d2 < nearest_d2:
+                    nearest_d2 = d2
+                    nearest_tip = it
+        hot.sort(key=lambda t: t[0])
+        if hot:
+            glow_im = Image.new("RGBA", fit_rect.size, (0, 0, 0, 0))
+            for h, ix, iy, it in hot:
+                gr, gg, gb = _sample_glow_color(h)
+                alpha = int(round(min(1.0, 0.42 + h * 0.62) * 255))
+                mag_px = it["font_px"] * (1.0 + h * 0.54)
+                mask_l = _get_ily_phrase_mask(it["text"], it["script"], mag_px, 800 if h > 0.45 else 700)
+                lx = ix - fit_rect.x
+                ly = iy - fit_rect.y
+                sh_a = int(round(alpha * 0.80))
+                bloom_a = int(round(alpha * 0.36))
+                _composite_tinted_mask(glow_im, mask_l, lx + max(1.0, mag_px * 0.04), ly + max(1.0, mag_px * 0.05), (4, 4, 4), sh_a)
+                bc = (255, 236, 178) if h > 0.72 else (gr, gg, gb)
+                for ox, oy in ((-1.5, 0), (1.5, 0), (0, -1.5), (0, 1.5)):
+                    _composite_tinted_mask(glow_im, mask_l, lx + ox, ly + oy, bc, bloom_a)
+                _composite_tinted_mask(glow_im, mask_l, lx, ly, (gr, gg, gb), alpha)
+            screen.blit(_pil_to_surface(glow_im), fit_rect.topleft)
+
+    elif settings.vision_mode and zoom < Z_TEX_RENDER and vis_grid is not None:
+        ox_g, oy_g, dw_g, dh_g, cols_g, rows_g, idx_grid, active_ch, cust_toks, is_cust = vis_grid
+        cell_px_w = dw_g / max(1.0, float(cols_g))
+        cell_px_h = dh_g / max(1.0, float(rows_g))
+        reach = max(radius, trail_r) + max(cell_px_w, cell_px_h)
+        min_x = mouse_pos[0] if has_ptr else fit_rect.right
+        max_x = mouse_pos[0] if has_ptr else fit_rect.x
+        min_y = mouse_pos[1] if has_ptr else fit_rect.bottom
+        max_y = mouse_pos[1] if has_ptr else fit_rect.y
+        for pt_x, pt_y, _ in hover_trail:
+            min_x = min(min_x, pt_x)
+            max_x = max(max_x, pt_x)
+            min_y = min(min_y, pt_y)
+            max_y = max(max_y, pt_y)
+        gx0 = fit_rect.x + ox_g
+        gy0 = fit_rect.y + oy_g
+        c0 = max(0, int(math.floor((min_x - reach - gx0) / max(0.5, cell_px_w))))
+        c1 = min(cols_g - 1, int(math.ceil((max_x + reach - gx0) / max(0.5, cell_px_w))))
+        r0 = max(0, int(math.floor((min_y - reach - gy0) / max(0.5, cell_px_h))))
+        r1 = min(rows_g - 1, int(math.ceil((max_y + reach - gy0) / max(0.5, cell_px_h))))
+        if c1 >= c0 and r1 >= r0 and (c1 - c0 + 1) * (r1 - r0 + 1) <= 1800:
+            hot_cells = []
+            for ry in range(r0, r1 + 1):
+                cy = gy0 + (ry + 0.5) * cell_px_h
+                for cx in range(c0, c1 + 1):
+                    ci_val = int(idx_grid[ry, cx])
+                    if ci_val < 0:
+                        continue
+                    ch_s = (cust_toks[ci_val % len(cust_toks)] if (is_cust and cust_toks) else active_ch[min(len(active_ch) - 1, ci_val)])
+                    if not ch_s or ch_s == " ":
+                        continue
+                    px = gx0 + (cx + 0.5) * cell_px_w
+                    h = _heat_at(px, cy)
+                    if h >= 0.09:
+                        hot_cells.append((h, px, cy, ch_s))
+            hot_cells.sort(key=lambda t: t[0])
+            if hot_cells:
+                base_g_px = max(8.0, max(cell_px_h, cell_px_w) * 1.05)
+                for h, px, cy, ch_s in hot_cells:
+                    gr, gg, gb = _sample_glow_color(h)
+                    mag_px = max(8, int(round(base_g_px * (1.0 + h * 0.54))))
+                    gf = pygame.font.SysFont("Consolas", mag_px, bold=True)
+                    sh_s = gf.render(ch_s, True, (4, 4, 4))
+                    screen.blit(sh_s, (int(round(px - sh_s.get_width() * 0.5 + 1)), int(round(cy - sh_s.get_height() * 0.5 + 1))))
+                    fg_s = gf.render(ch_s, True, (gr, gg, gb))
+                    fg_s.set_alpha(min(245, int(round((0.25 + h * 0.72) * 255))))
+                    screen.blit(fg_s, (int(round(px - fg_s.get_width() * 0.5)), int(round(cy - fg_s.get_height() * 0.5))))
+
+    elif has_ptr and active_surface is not None:
+        # Optical ZIP glow lens magnification for normal image/video or deep zoom
+        lens_r = max(42, min(int(round(min_dim * 0.125)), 110))
+        rel_x = int(round(mouse_pos[0] - fit_rect.x))
+        rel_y = int(round(mouse_pos[1] - fit_rect.y))
+        sw_s, sh_s = active_surface.get_size()
+        mag = 1.32
+        src_r = max(8, int(round(lens_r / mag)))
+        crop_r = pygame.Rect(rel_x - src_r, rel_y - src_r, src_r * 2, src_r * 2).clip(pygame.Rect(0, 0, sw_s, sh_s))
+        if crop_r.w > 4 and crop_r.h > 4:
+            sub = active_surface.subsurface(crop_r)
+            mag_s = pygame.transform.smoothscale(sub, (lens_r * 2, lens_r * 2)).convert_alpha()
+            yy, xx = np.mgrid[0:(lens_r * 2), 0:(lens_r * 2)]
+            d = np.hypot(xx - lens_r, yy - lens_r) / max(1.0, float(lens_r))
+            a_mask = np.where(d < 0.72, 255, np.where(d < 1.0, 255 * (1.0 - (d - 0.72) / 0.28), 0)).astype(np.uint8)
+            pa = pygame.surfarray.pixels_alpha(mag_s)
+            pa[:] = a_mask.T
+            del pa
+            screen.blit(mag_s, (mouse_pos[0] - lens_r, mouse_pos[1] - lens_r))
+            gr, gg, gb = _sample_glow_color(0.78)
+            pygame.draw.circle(screen, (gr, gg, gb), mouse_pos, lens_r, 1)
+
+    screen.set_clip(prev_clip)
+
+    # 3. Cursor capsule tip for hovered "I Love You" translation
+    if nearest_tip is not None and has_ptr:
+        lang_s = ui.text(nearest_tip["lang"].upper(), "badge", (200, 204, 212))
+        sep_s = ui.text("·", "body", (120, 124, 134))
+        tip_m = _get_ily_phrase_mask(nearest_tip["text"], nearest_tip["script"], 14, 600)
+        pim = Image.new("RGBA", (tip_m.width + 4, tip_m.height + 4), (0, 0, 0, 0))
+        _composite_tinted_mask(pim, tip_m, pim.width * 0.5, pim.height * 0.5, (255, 255, 255), 255)
+        phr_s = _pil_to_surface(pim)
+        tot_w = lang_s.get_width() + 8 + sep_s.get_width() + 8 + phr_s.get_width() + 24
+        tot_h = max(28, max(lang_s.get_height(), phr_s.get_height()) + 10)
+        sw_win, sh_win = screen.get_size()
+        tx = max(8, min(sw_win - tot_w - 8, mouse_pos[0] - tot_w // 2))
+        ty = max(8, mouse_pos[1] - tot_h - 14)
+        tip_rect = pygame.Rect(tx, ty, tot_w, tot_h)
+        ui.glass_rect(screen, tip_rect, tot_h // 2, (8, 8, 10, 210), (255, 255, 255, 42), 1)
+        cx_t = tip_rect.x + 12
+        screen.blit(lang_s, (cx_t, tip_rect.centery - lang_s.get_height() // 2))
+        cx_t += lang_s.get_width() + 8
+        screen.blit(sep_s, (cx_t, tip_rect.centery - sep_s.get_height() // 2))
+        cx_t += sep_s.get_width() + 8
+        screen.blit(phr_s, (cx_t, tip_rect.centery - phr_s.get_height() // 2))
 
 # Zoom limits
 DEFAULT_ZOOM = 1.00
@@ -1301,6 +2183,10 @@ def render_vision_frame(
         ox = max(0, (win_w - out_w) // 2)
         oy = max(0, (win_h - out_h) // 2)
     surface.blit(vision_pg, (ox, oy))
+    if view_cache is not None:
+        final_dw = dst_w if (base_cols <= 0 and (out_w > win_w or out_h > win_h)) else out_w
+        final_dh = dst_h if (base_cols <= 0 and (out_w > win_w or out_h > win_h)) else out_h
+        view_cache["vision_grid_meta"] = (ox, oy, final_dw, final_dh, cols, rows, idx_grid, active_chars, custom_tokens, is_custom)
 
     return at_pixel_limit
 
@@ -1421,6 +2307,17 @@ class ProcessingSettings:
     def reset_tools(self):
         self.vision_mode = DEFAULT_VISION_MODE
         self.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
+        self.reset_iloveyou()
+
+    def reset_iloveyou(self):
+        self.ily_enabled = DEFAULT_ILY_ENABLED
+        self.ily_count = DEFAULT_ILY_COUNT
+        self.ily_size = DEFAULT_ILY_SIZE
+        self.ily_color_mode = DEFAULT_ILY_COLOR_MODE
+        self.ily_color = DEFAULT_ILY_COLOR
+        self.ily_opacity = DEFAULT_ILY_OPACITY
+        self.ily_spacing = DEFAULT_ILY_SPACING
+        self.ily_layout = DEFAULT_ILY_LAYOUT
 
     def reset_engine_settings(self):
         self.vision_cols = DEFAULT_COLS
@@ -1445,10 +2342,23 @@ class ProcessingSettings:
             (self.rotation_steps % 4) != 0,
         ])
 
+    def has_iloveyou_modified(self):
+        return any([
+            self.ily_enabled != DEFAULT_ILY_ENABLED,
+            self.ily_count != DEFAULT_ILY_COUNT,
+            self.ily_size != DEFAULT_ILY_SIZE,
+            self.ily_color_mode != DEFAULT_ILY_COLOR_MODE,
+            self.ily_color != DEFAULT_ILY_COLOR,
+            self.ily_opacity != DEFAULT_ILY_OPACITY,
+            self.ily_spacing != DEFAULT_ILY_SPACING,
+            self.ily_layout != DEFAULT_ILY_LAYOUT,
+        ])
+
     def has_tools_modified(self):
         return any([
             self.vision_mode != DEFAULT_VISION_MODE,
             self.custom_pixel_chars != DEFAULT_CUSTOM_PIXEL_CHARS,
+            self.has_iloveyou_modified(),
         ])
 
     def has_settings_modified(self):
@@ -1754,6 +2664,16 @@ def _make_icon(kind, size, color):
         for px, py, dx, dy in ((m0 + off, m0 + off, -1, -1), (m1 - off, m0 + off, 1, -1), (m0 + off, m1 - off, -1, 1), (m1 - off, m1 - off, 1, 1)):
             _round_line(d, (px, py), (px + dx * S * 0.18, py), 255, sw)
             _round_line(d, (px, py), (px, py + dy * S * 0.18), 255, sw)
+
+    elif kind == "heart":
+        pts = [
+            (S * 0.50, S * 0.82), (S * 0.20, S * 0.54), (S * 0.19, S * 0.34),
+            (S * 0.32, S * 0.21), (S * 0.45, S * 0.26), (S * 0.50, S * 0.34),
+            (S * 0.55, S * 0.26), (S * 0.68, S * 0.21), (S * 0.81, S * 0.34),
+            (S * 0.80, S * 0.54), (S * 0.50, S * 0.82),
+        ]
+        for idx_p in range(len(pts) - 1):
+            _round_line(d, pts[idx_p], pts[idx_p + 1], 255, sw)
 
     return _downsample_mono_icon(mask, size, color)
 
@@ -2191,6 +3111,31 @@ def render_workspace_media(
 
     screen.blit(active_surface, fit_rect.topleft)
 
+    if settings.ily_enabled:
+        ily_key = (
+            id(proc_bgr), fit_rect.size, round(zoom, 6), round(pan_x, 6), round(pan_y, 6),
+            settings.ily_count, settings.ily_size, settings.ily_color_mode, settings.ily_color,
+            settings.ily_opacity, settings.ily_spacing, settings.ily_layout, settings.grayscale,
+        )
+        cached_ily = view_cache.get("ily_cache") if view_cache is not None else None
+        if cached_ily is not None and cached_ily["key"] == ily_key:
+            ily_surf = cached_ily["surf"]
+            ily_visible = cached_ily["visible"]
+        else:
+            ov_pil, ily_visible = render_ily_pil_overlay(fit_rect.w, fit_rect.h, proc_bgr, settings, zoom, pan_x, pan_y)
+            ily_surf = _pil_to_surface(ov_pil)
+            if view_cache is not None:
+                view_cache["ily_cache"] = {"key": ily_key, "surf": ily_surf, "visible": ily_visible}
+        screen.blit(ily_surf, fit_rect.topleft)
+    elif view_cache is not None:
+        view_cache["ily_visible"] = []
+
+    if settings.ily_enabled and view_cache is not None:
+        view_cache["ily_visible"] = ily_visible
+
+    if view_cache is not None:
+        view_cache["active_surface"] = active_surface
+
     return fit_rect, at_pixel_limit, vision_surf
 
 
@@ -2237,7 +3182,11 @@ def run_viewer(color_mode=True):
     tools_max_scroll = 0
     tools_panel_body = pygame.Rect(0, 0, 0, 0)
 
-    # Zoom / pan state
+    # Zoom / pan & ZIP Hover Trail state
+    hover_trail = []
+    hover_inside = False
+    last_trail_pos = (-9999, -9999)
+    last_trail_t = -999.0
     current_zoom = DEFAULT_ZOOM
     target_zoom = DEFAULT_ZOOM
     current_pan_x = 0.0
@@ -2291,6 +3240,10 @@ def run_viewer(color_mode=True):
         "bright_boost": ("brightness_boost", 0.6, 2.0, False),
         "gamma": ("color_gamma", 0.4, 1.4, False),
         "sat_boost": ("saturation_boost", 0.4, 1.8, False),
+        "ily_count": ("ily_count", 1.0, 117.0, True),
+        "ily_size": ("ily_size", 6.0, 32.0, True),
+        "ily_opacity": ("ily_opacity", 10.0, 100.0, True),
+        "ily_spacing": ("ily_spacing", 2.0, 36.0, True),
     }
 
     def slider_is_modified(key):
@@ -2374,6 +3327,8 @@ def run_viewer(color_mode=True):
             pass
         tools_scroll_y = 0
         video_anim_time = 0.0
+        hover_trail.clear()
+        hover_inside = False
         view_cache.clear()
         upload_preview_cache.clear()
         reset_zoom()
@@ -2732,6 +3687,9 @@ def run_viewer(color_mode=True):
                     interp_z = cv2.INTER_AREA if (crop_bgr.shape[1] > ew or crop_bgr.shape[0] > eh) else cv2.INTER_LANCZOS4
                     export_bgr = cv2.resize(crop_bgr, (ew, eh), interpolation=interp_z)
 
+            if settings.ily_enabled:
+                export_bgr = composite_ily_onto_bgr(export_bgr, settings, 1.0, 0.0, 0.0)
+
             ext = os.path.splitext(out_path)[1].lower()
             if ext in (".jpg", ".jpeg"):
                 ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_JPEG_QUALITY, 98])
@@ -2861,7 +3819,15 @@ def run_viewer(color_mode=True):
             settings.color_gamma = 0.4 + t * 1.0
         elif key == "sat_boost":
             settings.saturation_boost = 0.4 + t * 1.4
-        if key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
+        elif key == "ily_count":
+            settings.ily_count = int(round(1 + t * 116))
+        elif key == "ily_size":
+            settings.ily_size = int(round(6 + t * 26))
+        elif key == "ily_opacity":
+            settings.ily_opacity = int(round(10 + t * 90))
+        elif key == "ily_spacing":
+            settings.ily_spacing = int(round(2 + t * 34))
+        if key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost", "ily_count", "ily_size", "ily_opacity", "ily_spacing"):
             view_cache.clear()
             vision_dirty = True
         else:
@@ -2880,7 +3846,7 @@ def run_viewer(color_mode=True):
             if prefetcher is not None:
                 prefetcher.set_speed(def_val)
             status_msg = "Reset playback speed to 1x"
-        elif key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
+        elif key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost", "ily_count", "ily_size", "ily_opacity", "ily_spacing"):
             view_cache.clear()
             vision_dirty = True
             status_msg = f"Reset {key.replace('_', ' ')} to default"
@@ -3116,6 +4082,33 @@ def run_viewer(color_mode=True):
                             slider_visual.pop("vision_font", None)
                         view_cache.clear()
                         vision_dirty = True
+                    elif clickable_rects.get("tog_ily") and clickable_rects["tog_ily"].collidepoint(event.pos):
+                        settings.ily_enabled = not settings.ily_enabled
+                        view_cache.clear()
+                        status_msg = f"I Love You – {settings.ily_count} Languages {'Enabled' if settings.ily_enabled else 'Disabled'}"
+                    elif clickable_rects.get("btn_ily_color_photo") and clickable_rects["btn_ily_color_photo"].collidepoint(event.pos):
+                        settings.ily_color_mode = "photo"
+                        settings.ily_enabled = True
+                        view_cache.clear()
+                        status_msg = "I Love You Color: Photo Match"
+                    elif clickable_rects.get("btn_ily_color_pick") and clickable_rects["btn_ily_color_pick"].collidepoint(event.pos):
+                        r_tk = tk.Tk()
+                        r_tk.withdraw()
+                        r_tk.attributes("-topmost", True)
+                        picked_c = colorchooser.askcolor(color=settings.ily_color, title="Pick I Love You Text Color")
+                        r_tk.destroy()
+                        if picked_c and picked_c[0]:
+                            settings.ily_color_mode = "custom"
+                            settings.ily_color = (int(picked_c[0][0]), int(picked_c[0][1]), int(picked_c[0][2]))
+                            settings.ily_enabled = True
+                            view_cache.clear()
+                            status_msg = f"I Love You Color: #{settings.ily_color[0]:02X}{settings.ily_color[1]:02X}{settings.ily_color[2]:02X}"
+                    elif clickable_rects.get("btn_reset_ily") and clickable_rects["btn_reset_ily"].collidepoint(event.pos):
+                        settings.reset_iloveyou()
+                        for k in ("ily_count", "ily_size", "ily_opacity", "ily_spacing"):
+                            slider_visual.pop(k, None)
+                        view_cache.clear()
+                        status_msg = "I Love You – 117 Languages reset to default"
                     elif clickable_rects.get("btn_rotate") and clickable_rects["btn_rotate"].collidepoint(event.pos):
                         settings.rotation_steps = (settings.rotation_steps + 1) % 4
                         reset_zoom()
@@ -3167,6 +4160,33 @@ def run_viewer(color_mode=True):
                         if target_zoom > 1.001:
                             panning = True
                             last_mouse_pos = event.pos
+                    else:
+                        handled_ily_btn = False
+                        for c_hex, c_rgb in (
+                            ("ily_c_ffffff", (255, 255, 255)),
+                            ("ily_c_ffd88a", (255, 216, 138)),
+                            ("ily_c_ff7aa2", (255, 122, 162)),
+                            ("ily_c_fb7185", (251, 113, 133)),
+                            ("ily_c_38bdf8", (56, 189, 248)),
+                        ):
+                            rr = clickable_rects.get(c_hex)
+                            if rr is not None and rr.collidepoint(event.pos):
+                                settings.ily_color_mode = "custom"
+                                settings.ily_color = c_rgb
+                                settings.ily_enabled = True
+                                view_cache.clear()
+                                status_msg = f"I Love You Color: #{c_rgb[0]:02X}{c_rgb[1]:02X}{c_rgb[2]:02X}"
+                                handled_ily_btn = True
+                                break
+                        if not handled_ily_btn:
+                            for l_key, _ in ILY_LAYOUT_OPTIONS:
+                                lr = clickable_rects.get(f"ily_l_{l_key}")
+                                if lr is not None and lr.collidepoint(event.pos):
+                                    settings.ily_layout = l_key
+                                    settings.ily_enabled = True
+                                    view_cache.clear()
+                                    status_msg = f"I Love You Arrangement: {ILY_LAYOUT_LABELS.get(l_key, l_key)}"
+                                    break
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 if active_slider is not None:
                     final_x = pending_slider_x if pending_slider_x is not None else event.pos[0]
@@ -3182,6 +4202,18 @@ def run_viewer(color_mode=True):
                 held_zoom_dir = 0
                 panning = False
             elif event.type == pygame.MOUSEMOTION:
+                if screen_mode == "workspace" and last_fit_rect.collidepoint(event.pos):
+                    hover_inside = True
+                    now_m = time.perf_counter()
+                    dist_m = math.hypot(event.pos[0] - last_trail_pos[0], event.pos[1] - last_trail_pos[1])
+                    if (not hover_trail) or dist_m >= 4.0 or (now_m - last_trail_t) >= 0.05:
+                        hover_trail.append((float(event.pos[0]), float(event.pos[1]), now_m))
+                        if len(hover_trail) > MAX_TRAIL_POINTS:
+                            hover_trail.pop(0)
+                        last_trail_pos = event.pos
+                        last_trail_t = now_m
+                else:
+                    hover_inside = False
                 if active_slider:
                     pending_slider_x = event.pos[0]
                 elif dragging_zoom_slider:
@@ -3253,6 +4285,8 @@ def run_viewer(color_mode=True):
 
         if screen_mode != "workspace" or active_tab not in ("changes", "settings", "tools") or is_maximized:
             slider_hit_rects.clear()
+        if not pygame.mouse.get_focused():
+            hover_inside = False
 
         # Apply coalesced slider motion once per frame (zero delay, zero shattering)
         if active_slider:
@@ -3419,6 +4453,7 @@ def run_viewer(color_mode=True):
                     view_cache=view_cache, fast_mode=fast_draw, maximized=True,
                 )
                 vision_dirty = False
+                render_hover_overlay_py(screen, ui, last_fit_rect, settings, current_zoom, view_cache.get("active_surface"), hover_inside, mouse_pos, hover_trail, time.perf_counter(), view_cache)
 
             r_max = pygame.Rect(win_w - 114, 14, 100, 32)
             draw_button(screen, ui, r_max, "Restore", "restore", "active", r_max.collidepoint(mouse_pos))
@@ -3611,6 +4646,100 @@ def run_viewer(color_mode=True):
                 clickable_rects["btn_reset_shape"] = b_sh_rst.clip(tools_panel_body)
                 cy += 134
 
+                # --- I Love You - 117 Languages Section ---
+                ily_card = pygame.Rect(rx, cy, rw_t, 362)
+                ui.glass_rect(screen, ily_card, 10, (14, 14, 18, 220), (255, 255, 255, 34), 1)
+                ix, iw_in = ily_card.x + 10, ily_card.w - 20
+                iy = ily_card.y + 8
+                h_ic = ui.icon("heart", (251, 113, 133))
+                screen.blit(h_ic, (ix, iy + 1))
+                screen.blit(ui.text("I Love You – 117 Languages", "semi", COL_TEXT), (ix + h_ic.get_width() + 7, iy))
+                tog_ily_r = pygame.Rect(ix, iy, iw_in, 26)
+                # Pill switch on the right of the header row
+                sw_w, sw_h = 36, 20
+                sw_r = pygame.Rect(ily_card.right - 10 - sw_w, iy - 1, sw_w, sw_h)
+                sw_bg = (14, 165, 233) if settings.ily_enabled else (46, 46, 56)
+                pygame.draw.rect(screen, sw_bg, sw_r, border_radius=10)
+                kx_s = (sw_r.right - 10) if settings.ily_enabled else (sw_r.x + 10)
+                pygame.draw.circle(screen, (255, 255, 255), (kx_s, sw_r.centery), 7)
+                clickable_rects["tog_ily"] = tog_ily_r.clip(tools_panel_body)
+                iy += 28
+
+                ily_sl_list = [
+                    ("ily_count", "Languages Count", settings.ily_count, 1, 117, lambda v: f"{int(round(v))} / 117"),
+                    ("ily_size", "Text Size", settings.ily_size, 6, 32, lambda v: f"{int(round(v))}px"),
+                    ("ily_opacity", "Text Opacity", settings.ily_opacity, 10, 100, lambda v: f"{int(round(v))}%"),
+                    ("ily_spacing", "Text Spacing", settings.ily_spacing, 2, 36, lambda v: f"{int(round(v))}px"),
+                ]
+                for skey, slbl, sval, vmin, vmax, sfmt in ily_sl_list:
+                    sr = pygame.Rect(ix, iy, iw_in, 38)
+                    vis_t = slider_visual.get(skey)
+                    if active_slider != skey and vis_t is not None:
+                        target_t = max(0.0, min(1.0, (sval - vmin) / max(1e-6, vmax - vmin)))
+                        vis_t += (target_t - vis_t) * 0.45
+                        if abs(vis_t - target_t) < 0.002:
+                            slider_visual.pop(skey, None)
+                            vis_t = None
+                        else:
+                            slider_visual[skey] = vis_t
+                    prev_mrect = slider_hit_rects.get(skey, (None, None, None))[2]
+                    m_hover = bool(prev_mrect is not None and prev_mrect.collidepoint(mouse_pos) and active_slider is None and tools_panel_body.collidepoint(mouse_pos))
+                    raw_tr, raw_hr, raw_mr = draw_slider(
+                        screen, ui, sr, slbl, sval, vmin, vmax, sfmt,
+                        active_slider == skey, visual_t=vis_t,
+                        is_modified=slider_is_modified(skey), mini_hover=m_hover,
+                    )
+                    if tools_panel_body.colliderect(sr):
+                        slider_hit_rects[skey] = (raw_tr, raw_hr.clip(tools_panel_body), raw_mr.clip(tools_panel_body))
+                    iy += 46
+
+                screen.blit(ui.text("Text Color", "small", COL_TEXT_MUTED), (ix, iy))
+                col_val_s = ui.text(
+                    "Photo Match" if settings.ily_color_mode == "photo" else f"#{settings.ily_color[0]:02X}{settings.ily_color[1]:02X}{settings.ily_color[2]:02X}",
+                    "mono", COL_ACCENT_HOVER
+                )
+                screen.blit(col_val_s, (ily_card.right - 10 - col_val_s.get_width(), iy))
+                iy += 18
+                r_ph = pygame.Rect(ix, iy, 54, 24)
+                draw_button(screen, ui, r_ph, "Photo", None, "active" if settings.ily_color_mode == "photo" else "default", r_ph.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                clickable_rects["btn_ily_color_photo"] = r_ph.clip(tools_panel_body)
+                dx_c = r_ph.right + 8
+                for c_hex, c_rgb in (
+                    ("ily_c_ffffff", (255, 255, 255)),
+                    ("ily_c_ffd88a", (255, 216, 138)),
+                    ("ily_c_ff7aa2", (255, 122, 162)),
+                    ("ily_c_fb7185", (251, 113, 133)),
+                    ("ily_c_38bdf8", (56, 189, 248)),
+                ):
+                    cr_dot = pygame.Rect(dx_c, iy + 2, 20, 20)
+                    pygame.draw.circle(screen, c_rgb, cr_dot.center, 9)
+                    if settings.ily_color_mode == "custom" and settings.ily_color == c_rgb:
+                        pygame.draw.circle(screen, (56, 189, 248), cr_dot.center, 11, 2)
+                    clickable_rects[c_hex] = cr_dot.clip(tools_panel_body)
+                    dx_c += 24
+                r_pick = pygame.Rect(dx_c + 2, iy, max(44, ily_card.right - 10 - (dx_c + 2)), 24)
+                draw_button(screen, ui, r_pick, "Pick", None, "default", r_pick.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                clickable_rects["btn_ily_color_pick"] = r_pick.clip(tools_panel_body)
+                iy += 32
+
+                screen.blit(ui.text("Arrangement", "small", COL_TEXT_MUTED), (ix, iy))
+                lay_val_s = ui.text(ILY_LAYOUT_LABELS.get(settings.ily_layout, "Grid Rows"), "mono", COL_ACCENT_HOVER)
+                screen.blit(lay_val_s, (ily_card.right - 10 - lay_val_s.get_width(), iy))
+                iy += 18
+                pill_w = (iw_in - 16) // 5
+                px_c = ix
+                for l_key, l_lbl in ILY_LAYOUT_OPTIONS:
+                    pr = pygame.Rect(px_c, iy, pill_w, 26)
+                    draw_button(screen, ui, pr, l_lbl, None, "active" if settings.ily_layout == l_key else "default", pr.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                    clickable_rects[f"ily_l_{l_key}"] = pr.clip(tools_panel_body)
+                    px_c += pill_w + 4
+                iy += 34
+
+                b_ily_rst = pygame.Rect(ix, iy, iw_in, 30)
+                draw_button(screen, ui, b_ily_rst, "Reset 117 Languages", "reset", "danger", b_ily_rst.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=settings.has_iloveyou_modified())
+                clickable_rects["btn_reset_ily"] = b_ily_rst.clip(tools_panel_body)
+                cy += 370
+
                 b_auto = pygame.Rect(rx, cy, rw_t - 82, 36)
                 b_auto_rst = pygame.Rect(b_auto.right + 8, cy, 74, 36)
                 draw_button(screen, ui, b_auto, "Auto Clarity Preset", "changes", "default", b_auto.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
@@ -3708,6 +4837,7 @@ def run_viewer(color_mode=True):
                     view_cache=view_cache, fast_mode=fast_draw, maximized=False,
                 )
                 vision_dirty = False
+                render_hover_overlay_py(screen, ui, last_fit_rect, settings, current_zoom, view_cache.get("active_surface"), hover_inside, mouse_pos, hover_trail, time.perf_counter(), view_cache)
 
             r_max = pygame.Rect(ws_rect.right - 110, ws_rect.y + 10, 98, 30)
             draw_button(screen, ui, r_max, "Maximize", "maximize", "default", r_max.collidepoint(mouse_pos))
@@ -3792,6 +4922,8 @@ def run_viewer(color_mode=True):
         active_window = pygame.display.get_active()
         if not active_window:
             clock.tick(15)
+        elif screen_mode == "workspace" and (hover_inside or hover_trail):
+            clock.tick(min(60, TARGET_VIDEO_FPS))
         elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
             clock.tick(24)
         else:

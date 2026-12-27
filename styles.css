@@ -808,6 +808,12 @@ html, body {
   color: var(--accent-hover);
   flex-shrink: 0;
 }
+.ic-rose {
+  width: 15px;
+  height: 15px;
+  color: #fb7185;
+  flex-shrink: 0;
+}
 .tool-section-title {
   font-size: 13px;
   font-weight: 700;
@@ -858,6 +864,140 @@ html, body {
 .toggle-row-compact {
   height: 34px;
   padding: 0 10px;
+}
+
+/* ---------------- I Love You – 117 Languages Controls & Cursor Tip ---------------- */
+.ily-controls-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ily-controls-body.ily-muted .slider-item,
+.ily-controls-body.ily-muted .ily-sub-block {
+  opacity: 0.52;
+}
+.ily-sub-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ily-color-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ily-swatch-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-light);
+  background: #0c0c12;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.ily-swatch-btn.active {
+  background: rgba(251, 113, 133, 0.22);
+  border-color: rgba(251, 113, 133, 0.65);
+  color: #ffe4e6;
+}
+.ily-dot-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s, border-color 0.12s;
+}
+.ily-dot-swatch:hover { transform: scale(1.1); }
+.ily-dot-swatch.active {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+}
+.ily-color-picker {
+  width: 28px;
+  height: 24px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: #050507;
+  padding: 1px;
+  cursor: pointer;
+}
+.ily-layout-pills {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.ily-pill {
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(14, 14, 20, 0.85);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.ily-pill:hover {
+  border-color: var(--border-light);
+  color: var(--text);
+}
+.ily-pill.active {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+}
+
+#cursor-tip {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  padding: 6px 12px;
+  background: rgba(8, 8, 10, 0.68);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  font-size: 12px;
+  color: #f4f4f6;
+  letter-spacing: 0.01em;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, -120%) translateY(4px);
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.65);
+}
+#cursor-tip.show {
+  opacity: 1;
+  transform: translate(-50%, -120%) translateY(0);
+}
+#cursor-tip .t-lang {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #c8ccd4;
+  font-weight: 700;
+}
+#cursor-tip .t-sep {
+  color: rgba(255, 255, 255, 0.28);
+}
+#cursor-tip .t-phrase {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+}
+@media (hover: none), (pointer: coarse) {
+  #cursor-tip { display: none; }
 }
 
 /* ---------------- Histogram & Metrics (Black Telemetry Cards) ---------------- */
