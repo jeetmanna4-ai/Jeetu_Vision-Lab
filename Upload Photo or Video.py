@@ -9,6 +9,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog
+import unicodedata
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
@@ -30,11 +31,21 @@ COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
 
 DEFAULT_BRIGHTNESS = 0.0
-DEFAULT_CONTRAST = 1.08
+DEFAULT_CONTRAST = 1.0
 DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
 DEFAULT_PLAYBACK_SPEED = 1.0
 DEFAULT_VISION_MODE = True
+DEFAULT_CUSTOM_PIXEL_CHARS = ""
+
+DEFAULT_FLASH_ENABLED = False
+DEFAULT_FLASH_INTENSITY = 1.00
+DEFAULT_FLASH_BRIGHTNESS = 0.70
+DEFAULT_FLASH_DURATION = 1.00
+DEFAULT_FLASH_SPEED = 1.00
+DEFAULT_FLASH_FREQUENCY = 1.00
+DEFAULT_FLASH_SPREAD = 1.00
+DEFAULT_FLASH_OPACITY = 0.85
 
 # Zoom limits
 DEFAULT_ZOOM = 1.00
@@ -345,51 +356,215 @@ def boost_color_frame(
     return rgb, gray
 
 
+_FONT_ASSET_CACHE = {}
+_FONT_TOFU_CACHE = {}
+
+
+def parse_custom_glyph_tokens(raw):
+    """Split user input into visual grapheme tokens (preserving emojis, VS16, skin tones & ZWJ)."""
+    clean = str(raw or "").strip()
+    if not clean:
+        return []
+    tokens = []
+    i = 0
+    n = len(clean)
+    while i < n:
+        ch = clean[i]
+        tok = ch
+        i += 1
+        while i < n:
+            nxt = clean[i]
+            cp = ord(nxt)
+            if nxt == "\u200d":
+                tok += nxt
+                i += 1
+                if i < n:
+                    tok += clean[i]
+                    i += 1
+            elif cp in (0xFE0E, 0xFE0F, 0x20E3) or (0x1F3FB <= cp <= 0x1F3FF) or unicodedata.category(nxt) in ("Mn", "Mc"):
+                tok += nxt
+                i += 1
+            else:
+                break
+        if tok.strip():
+            tokens.append(tok)
+            if len(tokens) >= 48:
+                break
+    return tokens
+
+
+def _get_pillow_font(font_name, size):
+    key = (font_name, size)
+    cached = _FONT_ASSET_CACHE.get(key)
+    if cached is not None:
+        return cached
+    wdir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    fpath = os.path.join(wdir, font_name)
+    if os.path.exists(fpath):
+        try:
+            f = ImageFont.truetype(fpath, size)
+            _FONT_ASSET_CACHE[key] = f
+            _FONT_TOFU_CACHE[key] = bytes(f.getmask("\ufffe"))
+            return f
+        except OSError:
+            pass
+    return None
+
+
+def _pick_font_for_token(token, size):
+    clean_tok = token.replace("\ufe0f", "").replace("\ufe0e", "") or token
+    has_sym = any(ord(c) >= 0x2300 for c in clean_tok) or ("\ufe0f" in token) or ("\u200d" in token)
+    order = (
+        ("seguiemj.ttf", "seguisym.ttf", "seguisb.ttf", "consolab.ttf")
+        if has_sym
+        else ("consolab.ttf", "seguisb.ttf", "seguisym.ttf", "seguiemj.ttf")
+    )
+    for fn in order:
+        f = _get_pillow_font(fn, size)
+        if f is None:
+            continue
+        try:
+            mb = bytes(f.getmask(clean_tok))
+            tofu = _FONT_TOFU_CACHE.get((fn, size), b"")
+            if mb and mb != tofu and mb != (b"\x00" * len(mb)):
+                return fn, f, clean_tok
+        except Exception:
+            pass
+    f = _get_pillow_font("seguisb.ttf", size) or _get_pillow_font("arialbd.ttf", size) or ImageFont.load_default()
+    return "fallback", f, clean_tok
+
+
+def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
+    """Rasterize a letter, digit, symbol, or emoji proportionally centered into (cell_h, cell_w) uint16 mask."""
+    hi_font = max(20, int(round(cell_h * 2.4)))
+    fn, font_obj, draw_tok = _pick_font_for_token(token, hi_font)
+    tmp_size = hi_font * 2
+    img = Image.new("RGBA", (tmp_size, tmp_size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    kw = {"embedded_color": True} if fn == "seguiemj.ttf" else {}
+    try:
+        d.text((tmp_size // 2, tmp_size // 2), draw_tok, font=font_obj, fill=(255, 255, 255, 255), anchor="mm", **kw)
+    except Exception:
+        d.text((tmp_size // 5, tmp_size // 5), draw_tok, font=font_obj, fill=(255, 255, 255, 255), **kw)
+
+    arr = np.array(img, dtype=np.uint8)
+    ys, xs = np.nonzero(arr[:, :, 3] > 16)
+    out_mask = np.zeros((cell_h, cell_w), dtype=np.uint16)
+    if xs.size == 0 or ys.size == 0:
+        return out_mask
+
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    crop = img.crop((x0, y0, x1, y1))
+    bw, bh = crop.size
+    pad_x = max(0.4, cell_w * 0.08)
+    pad_y = max(0.4, cell_h * 0.08)
+    scale = min((cell_w - pad_x * 2) / max(1, bw), (cell_h - pad_y * 2) / max(1, bh))
+    dw = max(1, int(round(bw * scale)))
+    dh = max(1, int(round(bh * scale)))
+    resized = crop.resize((dw, dh), Image.LANCZOS)
+    cell_img = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
+    cell_img.paste(resized, ((cell_w - dw) // 2, (cell_h - dh) // 2))
+
+    gd = np.array(cell_img, dtype=np.float32)
+    alpha = gd[:, :, 3]
+    op_mask = arr[:, :, 3] > 180
+    if np.any(op_mask):
+        lum_orig = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+        max_lum = float(lum_orig[op_mask].max())
+        min_lum = float(lum_orig[op_mask].min())
+        if max_lum > 85.0 and min_lum < 45.0:
+            lum_c = 0.299 * gd[:, :, 0] + 0.587 * gd[:, :, 1] + 0.114 * gd[:, :, 2]
+            mod = 0.32 + 0.68 * np.minimum(1.0, lum_c / max(1.0, max_lum))
+            alpha = np.clip(alpha * mod, 0, 255)
+    return alpha.astype(np.uint16)
+
+
 def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
-    """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized 160 FPS VISION rendering."""
+    """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized VISION rendering (default or custom glyphs)."""
     font_size = min(96, max(4, int(round(base_font_size * (max(1.0, zoom) ** 0.42)))))
-    cached = font_cache.get(font_size)
+    is_custom = not (isinstance(vision_chars, str) and vision_chars == VISION_CHARS)
+    tokens = parse_custom_glyph_tokens(vision_chars) if isinstance(vision_chars, str) else list(vision_chars)
+    cache_key = ("custom", font_size, tuple(tokens)) if is_custom else font_size
+    cached = font_cache.get(cache_key)
     if cached is not None:
         return cached
 
-    font = pygame.font.SysFont("Courier New", font_size, bold=True)
-    cell_w = max(1, font.size("A")[0])
-    cell_h = max(1, font.get_linesize())
+    if not is_custom:
+        font = pygame.font.SysFont("Courier New", font_size, bold=True)
+        cell_w = max(1, font.size("A")[0])
+        cell_h = max(1, font.get_linesize())
 
-    # Pre-bake anti-aliased uint16 glyph intensity masks (N, cell_h, cell_w) once per font size
-    masks = np.zeros((len(vision_chars), cell_h, cell_w), dtype=np.uint16)
-    for idx, ch in enumerate(vision_chars):
-        if ch == " ":
-            continue
-        gsurf = font.render(ch, True, (255, 255, 255), (0, 0, 0))
-        arr = pygame.surfarray.array3d(gsurf)[:, :, 0].T  # (gh, gw)
-        gh, gw = min(cell_h, arr.shape[0]), min(cell_w, arr.shape[1])
-        masks[idx, :gh, :gw] = arr[:gh, :gw]
+        # Pre-bake anti-aliased uint16 glyph intensity masks (N, cell_h, cell_w) once per font size
+        masks = np.zeros((len(vision_chars), cell_h, cell_w), dtype=np.uint16)
+        for idx, ch in enumerate(vision_chars):
+            if ch == " ":
+                continue
+            gsurf = font.render(ch, True, (255, 255, 255), (0, 0, 0))
+            arr = pygame.surfarray.array3d(gsurf)[:, :, 0].T  # (gh, gw)
+            gh, gw = min(cell_h, arr.shape[0]), min(cell_w, arr.shape[1])
+            masks[idx, :gh, :gw] = arr[:gh, :gw]
 
-    font_cache[font_size] = (font, cell_w, cell_h, masks)
-    return font_cache[font_size]
+        font_cache[cache_key] = (font, cell_w, cell_h, masks)
+        return font_cache[cache_key]
+
+    cell_h = max(6, int(round(font_size * 1.18)))
+    has_wide = any(any(ord(c) >= 0x2000 for c in tok) for tok in tokens)
+    cell_w = cell_h if has_wide else max(5, int(round(font_size * 0.80)))
+    if not tokens:
+        return get_font_for_zoom(zoom, font_cache, VISION_CHARS, base_font_size)
+
+    masks = np.zeros((len(tokens), cell_h, cell_w), dtype=np.uint16)
+    seen = {}
+    for idx, tok in enumerate(tokens):
+        if tok in seen:
+            masks[idx] = seen[tok]
+        else:
+            m = _rasterize_custom_glyph_mask(tok, cell_w, cell_h)
+            seen[tok] = m
+            masks[idx] = m
+
+    if len(font_cache) > 96:
+        font_cache.clear()
+    font_cache[cache_key] = (None, cell_w, cell_h, masks)
+    return font_cache[cache_key]
 
 
-def compute_letter_flash_grid(cols, rows, t_sec):
+def compute_letter_flash_grid(cols, rows, t_sec, flash_params=None):
     """Compute ongoing forked electric lightning wave intensities across the glyph grid."""
+    if flash_params is not None:
+        f_int, _f_bri, f_dur, f_spd, f_freq, f_spr, _f_op = flash_params
+    else:
+        f_int, f_dur, f_spd, f_freq, f_spr = 1.0, 1.0, 1.0, 1.0, 1.0
+
+    ts = t_sec * float(f_spd)
+    freq = max(0.20, float(f_freq))
+    dur_exp = 1.0 / max(0.25, float(f_dur))
+    spr = max(0.25, float(f_spr))
+    w1 = 0.048 * spr
+    w2 = 0.038 * spr
+    phase_scale = max(0.35, freq)
+
     u = ((np.arange(cols, dtype=np.float32) + 0.5) / max(1, cols))[None, :]
     v = ((np.arange(rows, dtype=np.float32) + 0.5) / max(1, rows))[:, None]
 
-    jag1 = 0.068 * np.sin(v * 23.0 - t_sec * 4.2) + 0.032 * np.cos(u * 37.0 + t_sec * 5.6)
-    p1 = (u * 0.78 + v * 0.58 - t_sec * 0.32 + jag1) % 1.0
+    jag1 = 0.068 * np.sin(v * 23.0 - ts * 4.2) + 0.032 * np.cos(u * 37.0 + ts * 5.6)
+    p1 = ((u * 0.78 + v * 0.58) * phase_scale - ts * 0.32 * phase_scale + jag1) % 1.0
     d1 = np.abs(p1 - 0.5)
-    k1 = np.clip(1.0 - d1 / 0.048, 0.0, 1.0)
-    surge1 = 0.45 + 0.55 * np.maximum(0.0, np.sin(t_sec * 2.1 + u * 2.0))
+    k1 = np.clip(1.0 - d1 / w1, 0.0, 1.0)
+    wave1 = 0.5 + 0.5 * np.sin(ts * 2.1 * freq + u * 2.0)
+    surge1 = 0.25 + 0.75 * np.power(np.maximum(0.01, wave1), dur_exp)
     bolt1 = (k1 * k1 * k1) * surge1
 
-    jag2 = 0.055 * np.cos(u * 29.0 - t_sec * 4.8) - 0.028 * np.sin(v * 33.0 + t_sec * 3.9)
-    p2 = (u * 0.62 - v * 0.82 + t_sec * 0.24 + jag2) % 1.0
+    jag2 = 0.055 * np.cos(u * 29.0 - ts * 4.8) - 0.028 * np.sin(v * 33.0 + ts * 3.9)
+    p2 = ((u * 0.62 - v * 0.82) * phase_scale + ts * 0.24 * phase_scale + jag2) % 1.0
     d2 = np.abs(p2 - 0.5)
-    k2 = np.clip(1.0 - d2 / 0.038, 0.0, 1.0)
-    surge2 = max(0.0, math.sin(t_sec * 2.7 + 1.1)) ** 1.4
+    k2 = np.clip(1.0 - d2 / w2, 0.0, 1.0)
+    wave2 = max(0.0, math.sin(ts * 2.7 * freq + 1.1))
+    surge2 = wave2 ** (1.35 * dur_exp)
     bolt2 = (k2 * k2 * k2) * (0.85 * surge2)
 
-    return np.minimum(1.0, bolt1 + bolt2).astype(np.float32)
+    return np.minimum(1.6, (bolt1 + bolt2) * float(f_int)).astype(np.float32)
 
 
 def render_vision_frame(
@@ -406,12 +581,17 @@ def render_vision_frame(
     base_font_size=FONT_SIZE,
     boost_params=None,
     anim_time=0.0,
-    apply_flash=True,
+    apply_flash=False,
     view_cache=None,
+    flash_params=None,
+    custom_chars="",
 ):
-    """Render a BGR OpenCV frame as vectorized crisp VISION art with ongoing lightning letter flash."""
+    """Render a BGR OpenCV frame as vectorized crisp VISION art (supports custom shapes & optional Flash Effect)."""
     win_w, win_h = surface.get_size()
-    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size)
+    custom_tokens = parse_custom_glyph_tokens(custom_chars)
+    is_custom = len(custom_tokens) > 0
+    active_chars = tuple(custom_tokens) if is_custom else vision_chars
+    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size)
     cols = max(8, win_w // cell_w) if (zoom <= 1.001 and base_cols <= 0) else (base_cols if zoom <= 1.001 else max(1, win_w // cell_w))
     rows = max(8, win_h // cell_h) if (zoom <= 1.001 and base_rows <= 0) else (base_rows if zoom <= 1.001 else max(1, win_h // cell_h))
 
@@ -426,6 +606,7 @@ def render_vision_frame(
         cell_w,
         cell_h,
         tuple(boost_params) if boost_params else None,
+        tuple(custom_tokens),
     )
 
     cached_base = view_cache.get("vision_base") if view_cache is not None else None
@@ -465,9 +646,19 @@ def render_vision_frame(
             gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
             color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
-        max_index = len(vision_chars) - 1
-        idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
-        cell_masks = glyph_masks[idx_grid]
+        if is_custom:
+            k_len = len(custom_tokens)
+            col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
+            idx_grid = np.broadcast_to(col_pattern, (rows, cols)).copy()
+            idx_grid[gray <= 6] = -1
+            padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
+            lookup_idx = np.where(idx_grid < 0, k_len, idx_grid)
+            cell_masks = padded_masks[lookup_idx]
+        else:
+            max_index = len(vision_chars) - 1
+            idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+            cell_masks = glyph_masks[idx_grid]
+
         lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
         base_img = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
         if view_cache is not None:
@@ -479,21 +670,22 @@ def render_vision_frame(
                 "limit": at_pixel_limit,
             }
 
-    if apply_flash:
+    if apply_flash and (flash_params is None or (flash_params[0] > 0.005 and flash_params[6] > 0.005)):
+        f_bri = flash_params[1] if flash_params is not None else 0.70
+        f_op = flash_params[6] if flash_params is not None else 0.85
         out_img = base_img.copy()
-        flash_map = compute_letter_flash_grid(cols, rows, float(anim_time))
-        ar, ac = np.nonzero((flash_map > 0.015) & (idx_grid > 0))
+        flash_map = compute_letter_flash_grid(cols, rows, float(anim_time), flash_params=flash_params)
+        valid_cell = (idx_grid >= 0) if is_custom else (idx_grid > 0)
+        ar, ac = np.nonzero((flash_map > 0.015) & valid_cell)
         if ar.size > 0:
             fl = flash_map[ar, ac][:, None]
             base_c = color_grid[ar, ac].astype(np.float32)
+            mix = np.minimum(1.0, fl * (0.68 * float(f_op)))
+            gain = 1.0 + fl * (0.75 * float(f_bri))
             if color_mode:
-                mix = fl * 0.68
-                gain = 1.0 + fl * 0.58
                 target = np.array([232.0, 247.0, 255.0], dtype=np.float32)[None, :]
                 fc = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255).astype(np.uint16)
             else:
-                mix = fl * 0.65
-                gain = 1.0 + fl * 0.55
                 fc = np.clip(base_c * gain * (1.0 - mix) + 255.0 * mix, 0, 255).astype(np.uint16)
             act_masks = glyph_masks[idx_grid[ar, ac]]
             lit_cells = ((act_masks[:, :, :, None] * fc[:, None, None, :]) >> 8).astype(np.uint8)
@@ -511,8 +703,8 @@ def render_vision_frame(
     return at_pixel_limit
 
 
-def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_size=None):
-    """Thread-safe vectorized NumPy high-quality BGR VISION renderer preserving resolution & crisp letters."""
+def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_size=None, custom_chars=None):
+    """Thread-safe vectorized NumPy high-quality BGR VISION renderer preserving resolution & custom shapes."""
     _, cell_w, cell_h, glyph_masks = glyph_data
     fh, fw = proc_bgr.shape[:2]
     if exact_size is not None:
@@ -535,9 +727,20 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
         gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
         color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
-    max_index = len(VISION_CHARS) - 1
-    idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
-    cell_masks = glyph_masks[idx_grid]
+    c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
+    c_tokens = parse_custom_glyph_tokens(c_str)
+    if c_tokens and len(glyph_masks) == len(c_tokens):
+        k_len = len(c_tokens)
+        col_pat = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
+        idx_grid = np.broadcast_to(col_pat, (rows, cols)).copy()
+        idx_grid[gray <= 6] = k_len
+        padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
+        cell_masks = padded_masks[idx_grid]
+    else:
+        max_index = len(VISION_CHARS) - 1
+        idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+        cell_masks = glyph_masks[idx_grid]
+
     lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
     out_rgb = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
     bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
@@ -615,6 +818,26 @@ class ProcessingSettings:
 
     def reset_tools(self):
         self.vision_mode = DEFAULT_VISION_MODE
+        self.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
+        self.flash_enabled = DEFAULT_FLASH_ENABLED
+        self.flash_intensity = DEFAULT_FLASH_INTENSITY
+        self.flash_brightness = DEFAULT_FLASH_BRIGHTNESS
+        self.flash_duration = DEFAULT_FLASH_DURATION
+        self.flash_speed = DEFAULT_FLASH_SPEED
+        self.flash_frequency = DEFAULT_FLASH_FREQUENCY
+        self.flash_spread = DEFAULT_FLASH_SPREAD
+        self.flash_opacity = DEFAULT_FLASH_OPACITY
+
+    def flash_tuple(self):
+        return (
+            self.flash_intensity,
+            self.flash_brightness,
+            self.flash_duration,
+            self.flash_speed,
+            self.flash_frequency,
+            self.flash_spread,
+            self.flash_opacity,
+        )
 
     def reset_engine_settings(self):
         self.vision_cols = DEFAULT_COLS
@@ -640,7 +863,18 @@ class ProcessingSettings:
         ])
 
     def has_tools_modified(self):
-        return self.vision_mode != DEFAULT_VISION_MODE
+        return any([
+            self.vision_mode != DEFAULT_VISION_MODE,
+            self.custom_pixel_chars != DEFAULT_CUSTOM_PIXEL_CHARS,
+            self.flash_enabled != DEFAULT_FLASH_ENABLED,
+            abs(self.flash_intensity - DEFAULT_FLASH_INTENSITY) > 0.01,
+            abs(self.flash_brightness - DEFAULT_FLASH_BRIGHTNESS) > 0.01,
+            abs(self.flash_duration - DEFAULT_FLASH_DURATION) > 0.01,
+            abs(self.flash_speed - DEFAULT_FLASH_SPEED) > 0.01,
+            abs(self.flash_frequency - DEFAULT_FLASH_FREQUENCY) > 0.01,
+            abs(self.flash_spread - DEFAULT_FLASH_SPREAD) > 0.01,
+            abs(self.flash_opacity - DEFAULT_FLASH_OPACITY) > 0.01,
+        ])
 
     def has_settings_modified(self):
         return any([
@@ -908,8 +1142,66 @@ def _make_icon(kind, size, color):
     elif kind == "play":
         d.polygon([(S * 0.28, S * 0.18), (S * 0.82, S * 0.50), (S * 0.28, S * 0.82)], fill=col)
 
+    elif kind == "maximize":
+        m0, m1, arm = S * 0.19, S * 0.81, S * 0.22
+        for x0, y0, dx, dy in ((m0, m0, 1, 1), (m1, m0, -1, 1), (m0, m1, 1, -1), (m1, m1, -1, -1)):
+            _round_line(d, (x0, y0), (x0 + dx * arm, y0), col, sw)
+            _round_line(d, (x0, y0), (x0, y0 + dy * arm), col, sw)
+
+    elif kind == "restore":
+        m0, m1, off = S * 0.18, S * 0.82, S * 0.21
+        for px, py, dx, dy in ((m0 + off, m0 + off, -1, -1), (m1 - off, m0 + off, 1, -1), (m0 + off, m1 - off, -1, 1), (m1 - off, m1 - off, 1, 1)):
+            _round_line(d, (px, py), (px + dx * S * 0.18, py), col, sw)
+            _round_line(d, (px, py), (px, py + dy * S * 0.18), col, sw)
+
     img = img.resize((size, size), Image.LANCZOS)
     return _pil_to_surface(img)
+
+
+def render_mixed_ui_surface(text_str, font_size, color):
+    """Render mixed letters, symbols, and emojis into a crisp RGBA Pygame surface without tofu boxes."""
+    tokens = parse_custom_glyph_tokens(text_str)
+    if not tokens:
+        return pygame.Surface((1, font_size + 4), pygame.SRCALPHA)
+    parts = []
+    total_w = 0
+    max_h = font_size + 8
+    for tok in tokens:
+        fn, fobj, draw_tok = _pick_font_for_token(tok, font_size)
+        kw = {"embedded_color": True} if fn == "seguiemj.ttf" else {}
+        try:
+            bbox = fobj.getbbox(draw_tok)
+            w = max(2, int(math.ceil(fobj.getlength(draw_tok))))
+        except Exception:
+            bbox = (0, 0, font_size, font_size)
+            w = font_size
+        h = max(max_h, (bbox[3] - bbox[1]) + 6)
+        im = Image.new("RGBA", (w + 4, h), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(im)
+        try:
+            dr.text((2, h // 2), draw_tok, font=fobj, fill=(*color, 255), anchor="lm", **kw)
+        except Exception:
+            dr.text((2, 2), draw_tok, font=fobj, fill=(*color, 255), **kw)
+        parts.append((im, w))
+        total_w += w
+        max_h = max(max_h, h)
+    canvas = Image.new("RGBA", (max(1, total_w + 4), max_h), (0, 0, 0, 0))
+    cx = 1
+    for im, w in parts:
+        canvas.alpha_composite(im, (cx, (max_h - im.height) // 2))
+        cx += w
+    return _pil_to_surface(canvas)
+
+
+def _get_clipboard_text():
+    try:
+        r = tk.Tk()
+        r.withdraw()
+        txt = r.clipboard_get()
+        r.destroy()
+        return str(txt)
+    except Exception:
+        return ""
 
 
 def _make_slider_knob(radius, active=False):
@@ -990,7 +1282,7 @@ class UIKit:
             (True, True): _make_mini_reset_button(24, modified=True, hovered=True),
         }
         self.icons = {}
-        for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play"):
+        for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play", "maximize", "restore"):
             self.icons[(name, COL_TEXT)] = _make_icon(name, 16, COL_TEXT)
             self.icons[(name, COL_TEXT_MUTED)] = _make_icon(name, 16, COL_TEXT_MUTED)
             self.icons[(name, COL_ACCENT_HOVER)] = _make_icon(name, 16, COL_ACCENT_HOVER)
@@ -1218,112 +1510,15 @@ def compute_fit_rect(fw, fh, box_rect):
     return pygame.Rect(box_rect.x + (box_rect.w - dw) // 2, box_rect.y + (box_rect.h - dh) // 2, dw, dh)
 
 
-class SlowMoExplosionTransition:
-    """Cinematic slow-motion explosion & magnetic reconstruction transition for upload/replace."""
-
-    def __init__(self, frame_bgr, vision_mode=True, duration_s=3.5):
-        h, w = frame_bgr.shape[:2]
-        aspect = w / max(1, h)
-        cols = max(28, min(78, int(round(math.sqrt(2800 * aspect)))))
-        rows = max(18, min(58, int(round(cols / max(0.25, aspect)))))
-        small = cv2.resize(frame_bgr, (cols, rows), interpolation=cv2.INTER_AREA)
-        if vision_mode:
-            rgb_grid, _ = boost_color_frame(small)
-        else:
-            rgb_grid = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-        u_g, v_g = np.meshgrid((np.arange(cols) + 0.5) / cols, (np.arange(rows) + 0.5) / rows)
-        u = u_g.reshape(-1).astype(np.float32)
-        v = v_g.reshape(-1).astype(np.float32)
-        rgb = np.maximum(rgb_grid.reshape(-1, 3), 20).astype(np.uint8)
-
-        rng = np.random.default_rng(0x51A7C3)
-        dx = u - 0.5
-        dy = v - 0.5
-        ang = np.arctan2(dy, dx) + (rng.random(u.size, dtype=np.float32) - 0.5) * 0.90
-        dist = np.hypot(dx, dy)
-        mag = 0.45 + rng.random(u.size, dtype=np.float32) * 0.95 + dist * 0.48
-        self.u = u
-        self.v = v
-        self.cols = cols
-        self.rows = rows
-        self.rgb = rgb
-        self.vx = (np.cos(ang) * mag).astype(np.float32)
-        self.vy = (np.sin(ang) * mag).astype(np.float32)
-        self.vz = ((rng.random(u.size, dtype=np.float32) - 0.35) * 1.55).astype(np.float32)
-        self.curl = ((rng.random(u.size, dtype=np.float32) - 0.5) * 0.65).astype(np.float32)
-        self.is_glyph = (rng.random(u.size) < 0.25)
-        self.start_t = time.perf_counter()
-        self.duration_s = float(duration_s)
-        self.vision_mode = bool(vision_mode)
-        self.active = True
-
-    def draw(self, screen, ws_rect, fit_rect, full_surface):
-        now = time.perf_counter()
-        p = min(1.0, max(0.0, (now - self.start_t) / max(0.1, self.duration_s)))
-        if p < 0.38:
-            t1 = p / 0.38
-            amp = 1.0 - (1.0 - t1) ** 4
-        elif p < 0.50:
-            t2 = (p - 0.38) / 0.12
-            amp = 1.0 + 0.04 * math.sin(t2 * math.pi)
-        else:
-            t3 = (p - 0.50) / 0.50
-            ease = 8 * (t3 ** 4) if t3 < 0.5 else 1.0 - ((-2 * t3 + 2) ** 4) / 2.0
-            amp = max(0.0, 1.0 - ease)
-
-        if p >= 0.80 and full_surface is not None:
-            rev = (p - 0.80) / 0.20
-            temp = full_surface.copy()
-            temp.set_alpha(int(min(255, max(0, (rev * rev) * 255))))
-            screen.blit(temp, fit_rect.topleft)
-
-        spread = min(ws_rect.w, ws_rect.h) * 0.58 * amp
-        swirl = math.sin(p * math.pi) * 0.42
-        ang_off = self.curl * swirl
-        ca = np.cos(ang_off)
-        sa = np.sin(ang_off)
-        px = np.rint(fit_rect.x + self.u * fit_rect.w + (self.vx * ca - self.vy * sa) * spread).astype(np.int32)
-        py = np.rint(fit_rect.y + self.v * fit_rect.h + (self.vx * sa + self.vy * ca) * spread).astype(np.int32)
-
-        buf = np.zeros((ws_rect.h, ws_rect.w, 3), dtype=np.uint8)
-        lx = px - ws_rect.x
-        ly = py - ws_rect.y
-        mask = (lx >= 1) & (lx < ws_rect.w - 3) & (ly >= 1) & (ly < ws_rect.h - 3)
-        lx = lx[mask]
-        ly = ly[mask]
-        cols_m = self.rgb[mask].astype(np.float32)
-
-        if self.vision_mode:
-            fg = compute_letter_flash_grid(self.cols, self.rows, now).reshape(-1)[mask]
-            gm = self.is_glyph[mask] & (fg > 0.04)
-            if np.any(gm):
-                mx = (fg[gm] * 0.65)[:, None]
-                target = np.array([235.0, 248.0, 255.0], dtype=np.float32)[None, :]
-                cols_m[gm] = cols_m[gm] * (1.0 - mx) + target * mx
-
-        fade = 1.0 if p <= 0.88 else max(0.0, 1.0 - (p - 0.88) * 6.0)
-        cols_u8 = np.clip(np.rint(cols_m * fade), 0, 255).astype(np.uint8)
-
-        for dy_p in (0, 1, 2):
-            for dx_p in (0, 1, 2):
-                buf[ly + dy_p, lx + dx_p] = cols_u8
-        psurf = pygame.image.frombuffer(buf.tobytes(), (ws_rect.w, ws_rect.h), "RGB")
-        psurf.set_colorkey((0, 0, 0))
-        screen.blit(psurf, ws_rect.topleft)
-
-        if p >= 1.0:
-            self.active = False
-        return self.active
-
-
 def render_workspace_media(
     screen, ui, workspace_rect, raw_bgr, proc_bgr, settings,
     zoom, pan_x, pan_y, vision_surf, vision_font_cache, vision_dirty,
-    view_cache=None, fast_mode=False, intro_anim=None, anim_time=0.0
+    view_cache=None, fast_mode=False, maximized=False, anim_time=0.0
 ):
-    """Render processed image/video (or VISION Engine with lightning letter flash) smoothly cleanly."""
+    """Render processed image/video (or VISION Engine with custom shapes & optional Flash Effect) cleanly."""
     fh, fw = proc_bgr.shape[:2]
-    base_fit = compute_fit_rect(fw, fh, workspace_rect.inflate(-28, -28))
+    target_box = workspace_rect if maximized else workspace_rect.inflate(-28, -28)
+    base_fit = compute_fit_rect(fw, fh, target_box)
     if zoom < 0.999:
         dw = max(16, int(round(base_fit.w * zoom)))
         dh = max(16, int(round(base_fit.h * zoom)))
@@ -1358,8 +1553,10 @@ def render_workspace_media(
                 base_font_size=settings.vision_font_size,
                 boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
                 anim_time=anim_time,
-                apply_flash=True,
+                apply_flash=bool(settings.flash_enabled),
                 view_cache=view_cache,
+                flash_params=settings.flash_tuple(),
+                custom_chars=settings.custom_pixel_chars,
             )
         active_surface = vision_surf
     else:
@@ -1387,10 +1584,27 @@ def render_workspace_media(
                 view_cache["limit"] = at_pixel_limit
         active_surface = proc_surf
 
-    if intro_anim is not None and intro_anim.active:
-        intro_anim.draw(screen, workspace_rect, fit_rect, active_surface)
-    else:
-        screen.blit(active_surface, fit_rect.topleft)
+    screen.blit(active_surface, fit_rect.topleft)
+
+    if not settings.vision_mode and settings.flash_enabled and settings.flash_intensity > 0.005 and settings.flash_opacity > 0.005:
+        ts = float(anim_time) * settings.flash_speed
+        freq = max(0.2, settings.flash_frequency)
+        dur_exp = 1.0 / max(0.25, settings.flash_duration)
+        phase = (ts * 0.35 * freq) % 1.0
+        pulse = max(0.05, 0.35 + 0.65 * math.sin(ts * 2.1 * freq)) ** dur_exp
+        alpha = int(min(220, max(0, 68 * settings.flash_intensity * settings.flash_opacity * (0.6 + 0.55 * settings.flash_brightness) * pulse)))
+        bw = max(8, int(round(fit_rect.w * 0.09 * settings.flash_spread)))
+        cx = int(round(fit_rect.x + (-0.25 + phase * 1.5) * fit_rect.w))
+        ov = pygame.Surface(fit_rect.size, pygame.SRCALPHA)
+        lx = cx - fit_rect.x
+        for dx_o in range(-bw, bw + 1, 2):
+            px = lx + dx_o
+            if 0 <= px < fit_rect.w:
+                k = 1.0 - abs(dx_o) / max(1, bw)
+                a_col = int(alpha * (k * k))
+                if a_col > 1:
+                    pygame.draw.line(ov, (232, 247, 255, a_col), (px, 0), (px, fit_rect.h), 2)
+        screen.blit(ov, fit_rect.topleft)
 
     return fit_rect, at_pixel_limit, vision_surf
 
@@ -1416,10 +1630,10 @@ def run_viewer(color_mode=True):
     # Media & processing state
     screen_mode = "upload"          # "upload" or "workspace"
     active_tab = "changes"          # "tools", "analysis", "changes", "settings"
+    is_maximized = False
     media_path = None
     is_image = True
     is_paused = False
-    intro_anim = None
     cap = None
     prefetcher = None
     fps = float(TARGET_VIDEO_FPS)
@@ -1432,6 +1646,11 @@ def run_viewer(color_mode=True):
     proc_frame = None
     analysis_data = None
     analysis_dirty = True
+    shape_input_text = ""
+    shape_input_focused = False
+    tools_scroll_y = 0
+    tools_max_scroll = 0
+    tools_panel_body = pygame.Rect(0, 0, 0, 0)
 
     # Zoom / pan state
     current_zoom = DEFAULT_ZOOM
@@ -1482,6 +1701,13 @@ def run_viewer(color_mode=True):
         "contrast": ("contrast", 0.2, 2.5, False),
         "sharpness": ("sharpness", 0.0, 2.0, False),
         "clarity": ("clarity", 0.0, 2.0, False),
+        "flash_intensity": ("flash_intensity", 0.0, 2.5, False),
+        "flash_brightness": ("flash_brightness", 0.0, 1.5, False),
+        "flash_duration": ("flash_duration", 0.2, 3.0, False),
+        "flash_speed": ("flash_speed", 0.2, 3.5, False),
+        "flash_frequency": ("flash_frequency", 0.2, 3.0, False),
+        "flash_spread": ("flash_spread", 0.25, 3.0, False),
+        "flash_opacity": ("flash_opacity", 0.05, 1.0, False),
         "vision_cols": ("vision_cols", 40.0, 200.0, True),
         "vision_font": ("vision_font_size", 4.0, 18.0, True),
         "bright_boost": ("brightness_boost", 0.6, 2.0, False),
@@ -1548,7 +1774,7 @@ def run_viewer(color_mode=True):
         vision_dirty = True
 
     def unload_media():
-        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused, intro_anim
+        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused, is_maximized, shape_input_text, shape_input_focused, tools_scroll_y
         if prefetcher is not None:
             prefetcher.stop()
             prefetcher = None
@@ -1561,7 +1787,14 @@ def run_viewer(color_mode=True):
         proc_frame = None
         analysis_data = None
         is_paused = False
-        intro_anim = None
+        is_maximized = False
+        shape_input_text = ""
+        shape_input_focused = False
+        try:
+            pygame.key.stop_text_input()
+        except Exception:
+            pass
+        tools_scroll_y = 0
         video_anim_time = 0.0
         view_cache.clear()
         upload_preview_cache.clear()
@@ -1570,7 +1803,7 @@ def run_viewer(color_mode=True):
         status_msg = "File removed — upload a new image or video"
 
     def load_uploaded_file(path, enter_workspace=False):
-        nonlocal media_path, is_image, is_paused, intro_anim, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
+        nonlocal media_path, is_image, is_paused, is_maximized, shape_input_text, shape_input_focused, tools_scroll_y, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
         if not path or not os.path.exists(path):
             set_error("Selected file does not exist.")
             return
@@ -1592,6 +1825,14 @@ def run_viewer(color_mode=True):
         cap = new_cap
         fps = float(TARGET_VIDEO_FPS)
         is_paused = False
+        is_maximized = False
+        shape_input_text = ""
+        shape_input_focused = False
+        try:
+            pygame.key.stop_text_input()
+        except Exception:
+            pass
+        tools_scroll_y = 0
         current_frame_idx = 0
         video_anim_time = 0.0
         total_frames = 1 if is_image else max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
@@ -1608,7 +1849,6 @@ def run_viewer(color_mode=True):
         kind = "IMAGE" if is_image else f"VIDEO ({total_frames} FRAMES @ 1x)"
         status_msg = f"LOADED {kind}: {os.path.basename(path).upper()}"
         if enter_workspace:
-            intro_anim = SlowMoExplosionTransition(proc_frame if proc_frame is not None else raw_frame, vision_mode=settings.vision_mode, duration_s=3.5)
             screen_mode = "workspace"
 
     def start_video_export(out_path=None):
@@ -1638,7 +1878,9 @@ def run_viewer(color_mode=True):
             target_cols = max(snap.vision_cols, min(340, ew // max(5, snap.vision_font_size)))
             est_cw = max(4, ew // max(1, target_cols))
             hq_font_pt = max(6, min(34, int(round(est_cw / 0.62))))
-            hq_glyph_data = get_font_for_zoom(1.0, vision_font_cache, VISION_CHARS, hq_font_pt)
+            hq_tokens = parse_custom_glyph_tokens(snap.custom_pixel_chars)
+            hq_chars = tuple(hq_tokens) if hq_tokens else VISION_CHARS
+            hq_glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, hq_font_pt)
 
         ffmpeg_exe = _find_ffmpeg_exe()
         export_cancel_event.clear()
@@ -1836,7 +2078,9 @@ def run_viewer(color_mode=True):
                 proc_full = apply_image_processing(raw_frame, settings)
                 if settings.vision_mode:
                     hq_pt = max(12, min(32, settings.vision_font_size * 2))
-                    glyph_data = get_font_for_zoom(1.0, vision_font_cache, VISION_CHARS, hq_pt)
+                    hq_tokens = parse_custom_glyph_tokens(settings.custom_pixel_chars)
+                    hq_chars = tuple(hq_tokens) if hq_tokens else VISION_CHARS
+                    glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, hq_pt)
                     export_bgr = render_hq_vision_bgr(proc_full, settings, glyph_data)
                 else:
                     export_bgr = proc_full
@@ -1963,6 +2207,20 @@ def run_viewer(color_mode=True):
             settings.sharpness = t * 2.0
         elif key == "clarity":
             settings.clarity = t * 2.0
+        elif key == "flash_intensity":
+            settings.flash_intensity = t * 2.5
+        elif key == "flash_brightness":
+            settings.flash_brightness = t * 1.5
+        elif key == "flash_duration":
+            settings.flash_duration = 0.2 + t * 2.8
+        elif key == "flash_speed":
+            settings.flash_speed = 0.2 + t * 3.3
+        elif key == "flash_frequency":
+            settings.flash_frequency = 0.2 + t * 2.8
+        elif key == "flash_spread":
+            settings.flash_spread = 0.25 + t * 2.75
+        elif key == "flash_opacity":
+            settings.flash_opacity = 0.05 + t * 0.95
         elif key == "vision_cols":
             settings.vision_cols = int(round(40 + t * 160))
         elif key == "vision_font":
@@ -1973,7 +2231,9 @@ def run_viewer(color_mode=True):
             settings.color_gamma = 0.4 + t * 1.0
         elif key == "sat_boost":
             settings.saturation_boost = 0.4 + t * 1.4
-        if key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
+        if key.startswith("flash"):
+            vision_dirty = True
+        elif key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
             view_cache.clear()
             vision_dirty = True
         else:
@@ -1992,6 +2252,9 @@ def run_viewer(color_mode=True):
             if prefetcher is not None:
                 prefetcher.set_speed(def_val)
             status_msg = "Reset playback speed to 1x"
+        elif key.startswith("flash"):
+            vision_dirty = True
+            status_msg = f"Reset {key.replace('_', ' ')} to default"
         elif key in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
             view_cache.clear()
             vision_dirty = True
@@ -2006,16 +2269,21 @@ def run_viewer(color_mode=True):
 
     clock = pygame.time.Clock()
     running = True
+    last_pointer_pos = (0, 0)
 
     while running:
         win_w, win_h = screen.get_size()
-        mouse_pos = pygame.mouse.get_pos()
+        raw_mpos = pygame.mouse.get_pos()
+        mouse_pos = last_pointer_pos if (raw_mpos == (0, 0) and last_pointer_pos != (0, 0)) else raw_mpos
         pending_slider_x = None
 
         # ---------------------------------------------------------------
         # Event Handling
         # ---------------------------------------------------------------
         for event in pygame.event.get():
+            if hasattr(event, "pos"):
+                last_pointer_pos = event.pos
+                mouse_pos = event.pos
             if event.type == pygame.QUIT:
                 running = False
             elif event.type == pygame.VIDEORESIZE:
@@ -2026,10 +2294,22 @@ def run_viewer(color_mode=True):
             elif event.type == pygame.DROPFILE:
                 load_uploaded_file(event.file, enter_workspace=(screen_mode == "workspace"))
             elif event.type == pygame.MOUSEWHEEL and screen_mode == "workspace" and proc_frame is not None:
-                ws_rect = clickable_rects.get("workspace")
-                if ws_rect and ws_rect.collidepoint(mouse_pos) and event.y != 0:
-                    apply_zoom_at(ZOOM_STEP ** event.y, mouse_pos[0], mouse_pos[1])
+                if (not is_maximized) and active_tab == "tools" and tools_panel_body.collidepoint(mouse_pos) and tools_max_scroll > 0:
+                    tools_scroll_y = max(0, min(tools_max_scroll, tools_scroll_y - event.y * 40))
+                else:
+                    ws_rect = clickable_rects.get("workspace")
+                    if ws_rect and ws_rect.collidepoint(mouse_pos) and event.y != 0:
+                        apply_zoom_at(ZOOM_STEP ** event.y, mouse_pos[0], mouse_pos[1])
+            elif event.type == pygame.TEXTINPUT and screen_mode == "workspace" and shape_input_focused:
+                if len(shape_input_text) < 48:
+                    shape_input_text += event.text
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if shape_input_focused and not (clickable_rects.get("inp_custom_shape") and clickable_rects["inp_custom_shape"].collidepoint(event.pos)):
+                    shape_input_focused = False
+                    try:
+                        pygame.key.stop_text_input()
+                    except Exception:
+                        pass
                 if screen_mode == "upload":
                     if clickable_rects.get("up_browse") and clickable_rects["up_browse"].collidepoint(event.pos):
                         picked = choose_media_file()
@@ -2047,10 +2327,9 @@ def run_viewer(color_mode=True):
                             load_uploaded_file(picked, enter_workspace=False)
                     elif clickable_rects.get("up_open") and clickable_rects["up_open"].collidepoint(event.pos):
                         screen_mode = "workspace"
+                        is_maximized = False
                         reset_zoom()
                         reprocess_current()
-                        if raw_frame is not None:
-                            intro_anim = SlowMoExplosionTransition(proc_frame if proc_frame is not None else raw_frame, vision_mode=settings.vision_mode, duration_s=3.5)
                 else:
                     # Check per-slider mini reset buttons first, then slider tracks
                     hit_mini_reset = None
@@ -2062,7 +2341,11 @@ def run_viewer(color_mode=True):
                         if srect.collidepoint(event.pos):
                             hit_slider = skey
                             break
-                    if hit_mini_reset:
+                    if clickable_rects.get("btn_maximize") and clickable_rects["btn_maximize"].collidepoint(event.pos):
+                        is_maximized = not is_maximized
+                        status_msg = "Maximized View (Borderless)" if is_maximized else "Restored Workspace"
+                        vision_dirty = True
+                    elif hit_mini_reset:
                         active_slider = None
                         last_slider_x = None
                         reset_single_slider(hit_mini_reset)
@@ -2070,6 +2353,34 @@ def run_viewer(color_mode=True):
                         active_slider = hit_slider
                         pending_slider_x = event.pos[0]
                         last_slider_x = event.pos[0]
+                    elif clickable_rects.get("inp_custom_shape") and clickable_rects["inp_custom_shape"].collidepoint(event.pos):
+                        shape_input_focused = True
+                        try:
+                            pygame.key.start_text_input()
+                        except Exception:
+                            pass
+                    elif clickable_rects.get("btn_apply_shape") and clickable_rects["btn_apply_shape"].collidepoint(event.pos):
+                        toks = parse_custom_glyph_tokens(shape_input_text)
+                        if toks:
+                            settings.custom_pixel_chars = "".join(toks)
+                            settings.vision_mode = True
+                            status_msg = f"CUSTOM PIXEL SHAPE: {settings.custom_pixel_chars}"
+                        else:
+                            settings.custom_pixel_chars = ""
+                            shape_input_text = ""
+                            status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
+                        view_cache.clear()
+                        vision_dirty = True
+                    elif clickable_rects.get("btn_reset_shape") and clickable_rects["btn_reset_shape"].collidepoint(event.pos):
+                        settings.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
+                        shape_input_text = ""
+                        view_cache.clear()
+                        vision_dirty = True
+                        status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
+                    elif clickable_rects.get("tog_flash") and clickable_rects["tog_flash"].collidepoint(event.pos):
+                        settings.flash_enabled = not settings.flash_enabled
+                        vision_dirty = True
+                        status_msg = f"Flash Effect {'Enabled' if settings.flash_enabled else 'Disabled'}"
                     elif clickable_rects.get("nav_upload") and clickable_rects["nav_upload"].collidepoint(event.pos):
                         picked = choose_media_file(os.path.dirname(media_path) if media_path else None)
                         if picked:
@@ -2089,6 +2400,8 @@ def run_viewer(color_mode=True):
                         active_tab = "settings"
                     elif clickable_rects.get("nav_reset") and clickable_rects["nav_reset"].collidepoint(event.pos):
                         settings.reset_processing()
+                        shape_input_text = ""
+                        shape_input_focused = False
                         is_paused = False
                         if prefetcher is not None:
                             prefetcher.set_speed(settings.playback_speed)
@@ -2109,6 +2422,10 @@ def run_viewer(color_mode=True):
                         status_msg = "RESET CHANGES & CONTROLS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_tools") and clickable_rects["btn_reset_tools"].collidepoint(event.pos):
                         settings.reset_tools()
+                        shape_input_text = ""
+                        shape_input_focused = False
+                        slider_visual.clear()
+                        view_cache.clear()
                         vision_dirty = True
                         status_msg = "RESET PROCESSING TOOLS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_settings") and clickable_rects["btn_reset_settings"].collidepoint(event.pos):
@@ -2213,8 +2530,45 @@ def run_viewer(color_mode=True):
                         target_zoom, fw, fh,
                     )
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
-                    running = False
+                if screen_mode == "workspace" and shape_input_focused:
+                    if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        toks = parse_custom_glyph_tokens(shape_input_text)
+                        if toks:
+                            settings.custom_pixel_chars = "".join(toks)
+                            settings.vision_mode = True
+                            status_msg = f"CUSTOM PIXEL SHAPE: {settings.custom_pixel_chars}"
+                        else:
+                            settings.custom_pixel_chars = ""
+                            shape_input_text = ""
+                            status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
+                        view_cache.clear()
+                        vision_dirty = True
+                    elif event.key == pygame.K_BACKSPACE:
+                        toks = parse_custom_glyph_tokens(shape_input_text)
+                        shape_input_text = "".join(toks[:-1]) if toks else ""
+                    elif event.key == pygame.K_ESCAPE:
+                        shape_input_focused = False
+                        try:
+                            pygame.key.stop_text_input()
+                        except Exception:
+                            pass
+                    elif (event.mod & pygame.KMOD_CTRL) and event.key == pygame.K_v:
+                        pasted = _get_clipboard_text().strip()
+                        if pasted:
+                            shape_input_text = (shape_input_text + pasted)[:48]
+                    elif (event.mod & pygame.KMOD_CTRL) and event.key in (pygame.K_a, pygame.K_BACKSPACE):
+                        if event.key == pygame.K_BACKSPACE:
+                            shape_input_text = ""
+                    elif getattr(event, "unicode", "") and ord(event.unicode[0]) >= 32 and not (event.mod & pygame.KMOD_CTRL):
+                        if not pygame.event.peek(pygame.TEXTINPUT) and len(shape_input_text) < 48:
+                            shape_input_text += event.unicode
+                elif event.key == pygame.K_ESCAPE:
+                    if screen_mode == "workspace" and is_maximized:
+                        is_maximized = False
+                        status_msg = "Restored Workspace"
+                        vision_dirty = True
+                    else:
+                        running = False
                 elif screen_mode == "workspace" and proc_frame is not None:
                     if event.key in (pygame.K_0, pygame.K_f):
                         reset_zoom()
@@ -2222,6 +2576,7 @@ def run_viewer(color_mode=True):
                         zoom_to_original_100()
                     elif event.key == pygame.K_r:
                         settings.reset_processing()
+                        shape_input_text = ""
                         is_paused = False
                         if prefetcher is not None:
                             prefetcher.set_speed(settings.playback_speed)
@@ -2236,7 +2591,7 @@ def run_viewer(color_mode=True):
                             prefetcher.set_paused(is_paused)
                         status_msg = "Video Paused" if is_paused else "Video Resumed"
 
-        if screen_mode != "workspace" or active_tab not in ("changes", "settings"):
+        if screen_mode != "workspace" or active_tab not in ("changes", "settings", "tools") or is_maximized:
             slider_hit_rects.clear()
 
         # Apply coalesced slider motion once per frame (zero delay, zero shattering)
@@ -2250,7 +2605,7 @@ def run_viewer(color_mode=True):
                 finished_key = active_slider
                 active_slider = None
                 last_slider_x = None
-                if is_image and finished_key not in ("speed", "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
+                if is_image and finished_key not in ("speed", "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost") and not finished_key.startswith("flash"):
                     reprocess_current(use_proxy=False)
         if dragging_zoom_slider and not pygame.mouse.get_pressed()[0]:
             dragging_zoom_slider = False
@@ -2382,6 +2737,24 @@ def run_viewer(color_mode=True):
                 clickable_rects["up_replace"] = r_rep
                 clickable_rects["up_open"] = r_open
 
+        elif is_maximized:
+            # Borderless Maximize View occupying the entire application window
+            ws_rect = pygame.Rect(0, 0, win_w, win_h)
+            pygame.draw.rect(screen, (4, 7, 14), ws_rect)
+            clickable_rects["workspace"] = ws_rect
+            if proc_frame is not None:
+                fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
+                last_fit_rect, at_limit, vision_surf = render_workspace_media(
+                    screen, ui, ws_rect, raw_frame, proc_frame, settings,
+                    current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
+                    view_cache=view_cache, fast_mode=fast_draw, maximized=True, anim_time=time.perf_counter(),
+                )
+                vision_dirty = False
+
+            r_max = pygame.Rect(win_w - 114, 14, 100, 32)
+            draw_button(screen, ui, r_max, "Restore", "restore", "active", r_max.collidepoint(mouse_pos))
+            clickable_rects["btn_maximize"] = r_max
+
         else:
             # --- 3-Pane Transparent Glass Dashboard Workspace ---
             # 1. Floating Translucent Top Header Bar
@@ -2458,8 +2831,8 @@ def run_viewer(color_mode=True):
             clickable_rects["nav_remove"] = r_rem_ws
             clickable_rects["nav_reset"] = r_rst_ws
 
-            # 3. Floating Frosted Glass Right Inspector Card
-            right_card = pygame.Rect(win_w - RIGHT_SIDEBAR_W + 6, TOPBAR_H + 8, RIGHT_SIDEBAR_W - 14, win_h - TOPBAR_H - 16)
+            # 3. Floating Frosted Glass Right Inspector Card (leaves footer clear for credit badge)
+            right_card = pygame.Rect(win_w - RIGHT_SIDEBAR_W + 6, TOPBAR_H + 8, RIGHT_SIDEBAR_W - 14, win_h - TOPBAR_H - 42)
             ui.glass_rect(screen, right_card, 12, (14, 24, 46, 144), (148, 187, 255, 44), 1)
 
             rx = right_card.x + 12
@@ -2486,14 +2859,19 @@ def run_viewer(color_mode=True):
                     ry += 42
 
                 ry += 6
-                for old_k in ("vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
+                for old_k in (
+                    "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost",
+                    "flash_intensity", "flash_brightness", "flash_duration", "flash_speed",
+                    "flash_frequency", "flash_spread", "flash_opacity",
+                ):
                     slider_hit_rects.pop(old_k, None)
                 speed_fmt = lambda v: f"{int(round(v))}x" if abs(v - round(v)) < 0.05 else f"{v:.1f}x"
+                contrast_fmt = lambda v: "1.0x" if abs(v - 1.0) < 0.005 else f"{v:.2f}x"
                 speed_lbl = "Playback Speed (Video Only)" if is_image else "Playback Speed"
                 sliders = [
                     ("speed", speed_lbl, settings.playback_speed, 0.5, 3.0, speed_fmt),
                     ("brightness", "Brightness", settings.brightness, -100.0, 100.0, lambda v: f"{v:+.0f}"),
-                    ("contrast", "Contrast", settings.contrast, 0.2, 2.5, lambda v: f"{v:.2f}x"),
+                    ("contrast", "Contrast", settings.contrast, 0.2, 2.5, contrast_fmt),
                     ("sharpness", "Sharpness", settings.sharpness, 0.0, 2.0, lambda v: f"{int(round(v * 50))}%"),
                     ("clarity", "Clarity", settings.clarity, 0.0, 2.0, lambda v: f"{int(round(v * 50))}%"),
                 ]
@@ -2527,28 +2905,133 @@ def run_viewer(color_mode=True):
                 clickable_rects["btn_reset_main"] = r_rst_r
 
             elif active_tab == "tools":
-                t_asc = pygame.Rect(rx, ry, rw, 34)
-                draw_toggle_row(screen, ui, t_asc, "VISION Pixel Engine", settings.vision_mode, t_asc.collidepoint(mouse_pos))
-                clickable_rects["tog_vision"] = t_asc
-                ry += 44
+                for old_k in ("speed", "brightness", "contrast", "sharpness", "clarity", "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
+                    slider_hit_rects.pop(old_k, None)
+                tools_panel_body = pygame.Rect(right_card.x + 6, ry, right_card.w - 12, max(80, right_card.bottom - 14 - ry))
+                screen.set_clip(tools_panel_body)
+                cy_start = ry - tools_scroll_y
+                cy = cy_start
+                rw_t = rw - 6
 
-                b_auto = pygame.Rect(rx, ry, rw - 82, 36)
-                b_auto_rst = pygame.Rect(b_auto.right + 8, ry, 74, 36)
-                draw_button(screen, ui, b_auto, "Auto Clarity Preset", "changes", "default", b_auto.collidepoint(mouse_pos))
-                draw_button(screen, ui, b_auto_rst, "Reset", "reset", "danger", b_auto_rst.collidepoint(mouse_pos), enabled=is_auto_clarity_modified())
-                clickable_rects["btn_auto_enhance"] = b_auto
-                clickable_rects["btn_auto_reset"] = b_auto_rst
-                ry += 44
+                t_asc = pygame.Rect(rx, cy, rw_t, 34)
+                draw_toggle_row(screen, ui, t_asc, "VISION Pixel Engine", settings.vision_mode, t_asc.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                clickable_rects["tog_vision"] = t_asc.clip(tools_panel_body)
+                cy += 42
+
+                # --- Custom Pixel Shape Section ---
+                shape_card = pygame.Rect(rx, cy, rw_t, 126)
+                ui.glass_rect(screen, shape_card, 10, (16, 28, 52, 130), (148, 187, 255, 55), 1)
+                sx, sw_in = shape_card.x + 10, shape_card.w - 20
+                sy = shape_card.y + 8
+                screen.blit(ui.text("Custom Pixel Shape", "semi", COL_TEXT), (sx, sy))
+                st_txt = settings.custom_pixel_chars if settings.custom_pixel_chars else "Default"
+                st_badge = render_mixed_ui_surface(st_txt, 11, (186, 230, 253) if settings.custom_pixel_chars else COL_TEXT_MUTED)
+                bw_st = min(92, st_badge.get_width() + 12)
+                b_pill = pygame.Rect(shape_card.right - bw_st - 10, sy - 1, bw_st, 20)
+                ui.glass_rect(screen, b_pill, 5, (14, 165, 233, 62) if settings.custom_pixel_chars else (46, 66, 106, 120), (56, 189, 248, 140) if settings.custom_pixel_chars else None, 1)
+                screen.blit(st_badge, (b_pill.x + 6, b_pill.centery - st_badge.get_height() // 2))
+                sy += 26
+
+                inp_r = pygame.Rect(sx, sy, sw_in, 34)
+                inp_bord = (56, 189, 248, 220) if shape_input_focused else (148, 187, 255, 85)
+                ui.glass_rect(screen, inp_r, 7, (6, 12, 24, 185), inp_bord, 1)
+                clickable_rects["inp_custom_shape"] = inp_r.clip(tools_panel_body)
+                if shape_input_text:
+                    txt_s = render_mixed_ui_surface(shape_input_text, 13, COL_TEXT)
+                    max_tx = sw_in - 16
+                    if txt_s.get_width() > max_tx:
+                        screen.blit(txt_s, (inp_r.x + 8, inp_r.centery - txt_s.get_height() // 2), (txt_s.get_width() - max_tx, 0, max_tx, txt_s.get_height()))
+                        caret_x = inp_r.x + 8 + max_tx
+                    else:
+                        screen.blit(txt_s, (inp_r.x + 8, inp_r.centery - txt_s.get_height() // 2))
+                        caret_x = inp_r.x + 10 + txt_s.get_width()
+                else:
+                    ph_s = ui.text("A, LOVE, \u2764\ufe0f, \u2b50...", "small", COL_TEXT_DIM)
+                    screen.blit(ph_s, (inp_r.x + 8, inp_r.centery - ph_s.get_height() // 2))
+                    caret_x = inp_r.x + 8
+                if shape_input_focused and int(time.perf_counter() * 2) % 2 == 0:
+                    pygame.draw.line(screen, COL_ACCENT_HOVER, (caret_x, inp_r.y + 7), (caret_x, inp_r.bottom - 7), 2)
+                sy += 42
+
+                b_proc = pygame.Rect(sx, sy, (sw_in - 8) // 2 - 12, 32)
+                b_sh_rst = pygame.Rect(b_proc.right + 8, sy, sw_in - b_proc.w - 8, 32)
+                can_rst_shape = bool(settings.custom_pixel_chars or shape_input_text)
+                draw_button(screen, ui, b_proc, "Process", None, "primary", b_proc.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                draw_button(screen, ui, b_sh_rst, "Reset to Default", None, "danger", b_sh_rst.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=can_rst_shape)
+                clickable_rects["btn_apply_shape"] = b_proc.clip(tools_panel_body)
+                clickable_rects["btn_reset_shape"] = b_sh_rst.clip(tools_panel_body)
+                cy += 134
+
+                # --- Flash Effect Section (OFF by default) ---
+                flash_sliders_spec = [
+                    ("flash_intensity", "Flash Intensity", settings.flash_intensity, 0.0, 2.5, lambda v: f"{int(round(v * 100))}%"),
+                    ("flash_brightness", "Flash Brightness", settings.flash_brightness, 0.0, 1.5, lambda v: f"{int(round(v * 100))}%"),
+                    ("flash_duration", "Flash Duration", settings.flash_duration, 0.2, 3.0, lambda v: f"{v:.2f}s"),
+                    ("flash_speed", "Flash Speed", settings.flash_speed, 0.2, 3.5, lambda v: f"{v:.2f}x"),
+                    ("flash_frequency", "Flash Frequency", settings.flash_frequency, 0.2, 3.0, lambda v: f"{v:.2f}x"),
+                    ("flash_spread", "Flash Spread", settings.flash_spread, 0.25, 3.0, lambda v: f"{v:.2f}x"),
+                    ("flash_opacity", "Flash Opacity", settings.flash_opacity, 0.05, 1.0, lambda v: f"{int(round(v * 100))}%"),
+                ]
+                flash_card_h = 56 + len(flash_sliders_spec) * 46
+                flash_card = pygame.Rect(rx, cy, rw_t, flash_card_h)
+                ui.glass_rect(screen, flash_card, 10, (16, 28, 52, 130), (148, 187, 255, 55), 1)
+                fx, fw_in = flash_card.x + 10, flash_card.w - 20
+                fy = flash_card.y + 8
+                t_flash = pygame.Rect(fx, fy, fw_in, 34)
+                draw_toggle_row(screen, ui, t_flash, "Flash Effect", settings.flash_enabled, t_flash.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                clickable_rects["tog_flash"] = t_flash.clip(tools_panel_body)
+                fy += 44
+
+                for skey, slbl, sval, vmin, vmax, sfmt in flash_sliders_spec:
+                    sr = pygame.Rect(fx, fy, fw_in, 40)
+                    vis_t = slider_visual.get(skey)
+                    if active_slider != skey and vis_t is not None:
+                        target_t = max(0.0, min(1.0, (sval - vmin) / max(1e-6, vmax - vmin)))
+                        vis_t += (target_t - vis_t) * 0.45
+                        if abs(vis_t - target_t) < 0.002:
+                            slider_visual.pop(skey, None)
+                            vis_t = None
+                        else:
+                            slider_visual[skey] = vis_t
+                    prev_mrect = slider_hit_rects.get(skey, (None, None, None))[2]
+                    m_hover = bool(prev_mrect is not None and prev_mrect.collidepoint(mouse_pos) and active_slider is None and tools_panel_body.collidepoint(mouse_pos))
+                    tr, hr, mr = draw_slider(
+                        screen, ui, sr, slbl, sval, vmin, vmax, sfmt,
+                        active_slider == skey, visual_t=vis_t,
+                        is_modified=slider_is_modified(skey), mini_hover=m_hover,
+                    )
+                    if sr.bottom > tools_panel_body.y and sr.y < tools_panel_body.bottom:
+                        slider_hit_rects[skey] = (tr, hr.clip(tools_panel_body), mr.clip(tools_panel_body))
+                    fy += 46
+                cy += flash_card_h + 10
+
+                b_auto = pygame.Rect(rx, cy, rw_t - 82, 36)
+                b_auto_rst = pygame.Rect(b_auto.right + 8, cy, 74, 36)
+                draw_button(screen, ui, b_auto, "Auto Clarity Preset", "changes", "default", b_auto.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                draw_button(screen, ui, b_auto_rst, "Reset", "reset", "danger", b_auto_rst.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=is_auto_clarity_modified())
+                clickable_rects["btn_auto_enhance"] = b_auto.clip(tools_panel_body)
+                clickable_rects["btn_auto_reset"] = b_auto_rst.clip(tools_panel_body)
+                cy += 44
 
                 if not is_image:
-                    b_exp = pygame.Rect(rx, ry, rw, 38)
-                    draw_button(screen, ui, b_exp, "Export Processed Video", "save", "primary", b_exp.collidepoint(mouse_pos), enabled=not bg_busy)
-                    clickable_rects["btn_export_video"] = b_exp
-                    ry += 46
+                    b_exp = pygame.Rect(rx, cy, rw_t, 38)
+                    draw_button(screen, ui, b_exp, "Export Processed Video", "save", "primary", b_exp.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=not bg_busy)
+                    clickable_rects["btn_export_video"] = b_exp.clip(tools_panel_body)
+                    cy += 46
 
-                b_rst_t = pygame.Rect(rx, ry, rw, 38)
-                draw_button(screen, ui, b_rst_t, "Reset Tools", "reset", "danger", b_rst_t.collidepoint(mouse_pos), enabled=settings.has_tools_modified())
-                clickable_rects["btn_reset_tools"] = b_rst_t
+                b_rst_t = pygame.Rect(rx, cy, rw_t, 38)
+                draw_button(screen, ui, b_rst_t, "Reset Tools", "reset", "danger", b_rst_t.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=settings.has_tools_modified())
+                clickable_rects["btn_reset_tools"] = b_rst_t.clip(tools_panel_body)
+                cy += 44
+
+                screen.set_clip(None)
+                total_tools_h = cy - cy_start
+                tools_max_scroll = max(0, total_tools_h - tools_panel_body.h)
+                tools_scroll_y = max(0, min(tools_max_scroll, tools_scroll_y))
+                if tools_max_scroll > 0:
+                    sb_h = max(28, int(tools_panel_body.h * (tools_panel_body.h / max(1, total_tools_h))))
+                    sb_y = tools_panel_body.y + int((tools_panel_body.h - sb_h) * (tools_scroll_y / max(1, tools_max_scroll)))
+                    pygame.draw.rect(screen, (98, 136, 198), (right_card.right - 7, sb_y, 3, sb_h), border_radius=2)
 
             elif active_tab == "analysis" and analysis_data is not None:
                 h_rect = pygame.Rect(rx, ry, rw, 128)
@@ -2572,7 +3055,11 @@ def run_viewer(color_mode=True):
                     ry += 36
 
             elif active_tab == "settings":
-                for old_k in ("speed", "brightness", "contrast", "sharpness", "clarity"):
+                for old_k in (
+                    "speed", "brightness", "contrast", "sharpness", "clarity",
+                    "flash_intensity", "flash_brightness", "flash_duration", "flash_speed",
+                    "flash_frequency", "flash_spread", "flash_opacity",
+                ):
                     slider_hit_rects.pop(old_k, None)
                 eng_sliders = [
                     ("vision_cols", "VISION Grid Columns", settings.vision_cols, 40, 200, lambda v: f"{int(v)}"),
@@ -2620,11 +3107,13 @@ def run_viewer(color_mode=True):
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
-                    view_cache=view_cache, fast_mode=fast_draw, intro_anim=intro_anim, anim_time=time.perf_counter(),
+                    view_cache=view_cache, fast_mode=fast_draw, maximized=False, anim_time=time.perf_counter(),
                 )
-                if intro_anim is not None and not intro_anim.active:
-                    intro_anim = None
                 vision_dirty = False
+
+            r_max = pygame.Rect(ws_rect.right - 110, ws_rect.y + 10, 98, 30)
+            draw_button(screen, ui, r_max, "Maximize", "maximize", "default", r_max.collidepoint(mouse_pos))
+            clickable_rects["btn_maximize"] = r_max
 
             # Floating Frosted Glass Bottom Workspace Control Dock
             cbar = pygame.Rect(LEFT_SIDEBAR_W + 2, win_h - CONTROL_BAR_H, ws_rect.w, CONTROL_BAR_H - 8)
@@ -2697,13 +3186,14 @@ def run_viewer(color_mode=True):
                 ui.glass_rect(screen, er, 10, (6, 78, 59, 195), (52, 211, 153, 195), 1)
             screen.blit(es, (er.x + 16, er.centery - es.get_height() // 2))
 
-        screen.blit(credit_surf, (win_w - credit_surf.get_width() - 18, win_h - credit_surf.get_height() - 14))
+        if not is_maximized:
+            screen.blit(credit_surf, (win_w - credit_surf.get_width() - 18, win_h - credit_surf.get_height() - 14))
         pygame.display.flip()
         active_window = pygame.display.get_active()
         if not active_window:
             clock.tick(15)
-        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0 and intro_anim is None:
-            clock.tick(30 if settings.vision_mode else 24)
+        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
+            clock.tick(30 if settings.flash_enabled else 24)
         else:
             clock.tick(TARGET_VIDEO_FPS)
 

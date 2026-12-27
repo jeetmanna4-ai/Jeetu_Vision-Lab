@@ -25,15 +25,10 @@
     const cores = Number(navigator.hardwareConcurrency || 4);
     const mem = Number(navigator.deviceMemory || 4);
     const mobile = window.innerWidth < 960;
-    const reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const tier = (!mobile && cores >= 8 && mem >= 8) ? "high" : ((mobile || cores <= 3 || mem <= 2) ? "low" : "medium");
     if (tier === "low") {
       return {
         tier,
-        reduced,
-        maxParticles: 1600,
-        glyphLimit: 240,
-        introMs: 2900,
         flashStepMs: 48,
         sampleVisionFast: 240,
         sampleVisionStill: 340,
@@ -44,10 +39,6 @@
     if (tier === "high") {
       return {
         tier,
-        reduced,
-        maxParticles: 4000,
-        glyphLimit: 520,
-        introMs: 3700,
         flashStepMs: 32,
         sampleVisionFast: 360,
         sampleVisionStill: 520,
@@ -57,10 +48,6 @@
     }
     return {
       tier,
-      reduced,
-      maxParticles: 2800,
-      glyphLimit: 360,
-      introMs: 3400,
       flashStepMs: 36,
       sampleVisionFast: 300,
       sampleVisionStill: 440,
@@ -75,11 +62,20 @@
     grayscale: false,
     speed: 1.0,
     brightness: 0.0,
-    contrast: 1.08,
+    contrast: 1.0,
     sharpness: 0.20,
     clarity: 0.20,
     rotationSteps: 0,
     visionMode: true,
+    customPixelChars: "",
+    flashEnabled: false,
+    flashIntensity: 1.00,
+    flashBrightness: 0.70,
+    flashDuration: 1.00,
+    flashSpeed: 1.00,
+    flashFrequency: 1.00,
+    flashSpread: 1.00,
+    flashOpacity: 0.85,
     visionCols: 120,
     visionFontSize: 6,
     brightnessBoost: 1.25,
@@ -98,9 +94,19 @@
       videoOnly: true,
     },
     { key: "brightness", label: "Brightness", min: -100, max: 100, step: 1, fmt: v => `${v >= 0 ? "+" : ""}${Math.round(v)}` },
-    { key: "contrast", label: "Contrast", min: 0.2, max: 2.5, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
+    { key: "contrast", label: "Contrast", min: 0.2, max: 2.5, step: 0.01, fmt: v => (Math.abs(v - 1.0) < 0.005 ? "1.0x" : `${v.toFixed(2)}x`) },
     { key: "sharpness", label: "Sharpness", min: 0, max: 2.0, step: 0.01, fmt: v => `${Math.round(v * 50)}%` },
     { key: "clarity", label: "Clarity", min: 0, max: 2.0, step: 0.01, fmt: v => `${Math.round(v * 50)}%` },
+  ];
+
+  const FLASH_SLIDERS = [
+    { key: "flashIntensity", label: "Flash Intensity", min: 0.0, max: 2.5, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
+    { key: "flashBrightness", label: "Flash Brightness", min: 0.0, max: 1.5, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
+    { key: "flashDuration", label: "Flash Duration", min: 0.2, max: 3.0, step: 0.05, fmt: v => `${v.toFixed(2)}s` },
+    { key: "flashSpeed", label: "Flash Speed", min: 0.2, max: 3.5, step: 0.05, fmt: v => `${v.toFixed(2)}x` },
+    { key: "flashFrequency", label: "Flash Frequency", min: 0.2, max: 3.0, step: 0.05, fmt: v => `${v.toFixed(2)}x` },
+    { key: "flashSpread", label: "Flash Spread", min: 0.25, max: 3.0, step: 0.05, fmt: v => `${v.toFixed(2)}x` },
+    { key: "flashOpacity", label: "Flash Opacity", min: 0.05, max: 1.0, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
   ];
 
   const SETTINGS_SLIDERS = [
@@ -111,12 +117,13 @@
     { key: "saturationBoost", label: "Vision Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
   ];
 
-  const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...SETTINGS_SLIDERS];
+  const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...FLASH_SLIDERS, ...SETTINGS_SLIDERS];
 
   const state = {
     mode: "upload", // "upload" | "workspace"
     tab: "changes",
     sheetOpen: false,
+    isMaximized: false,
     isImage: true,
     filename: "",
     objectUrl: null,
@@ -138,7 +145,6 @@
     curVideoCanvas: null,
     videoUserPaused: false,
     wasPlayingBeforeHidden: false,
-    intro: null,
     mediaCacheDirty: true,
     cachedFit: null,
     lastFlashMs: 0,
@@ -208,7 +214,14 @@
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
     chkVision: document.getElementById("chk-vision"),
+    chkFlash: document.getElementById("chk-flash"),
+    btnMaximize: document.getElementById("btn-maximize"),
+    inputCustomShape: document.getElementById("input-custom-shape"),
+    customShapeBadge: document.getElementById("custom-shape-badge"),
+    btnApplyCustomShape: document.getElementById("btn-apply-custom-shape"),
+    btnResetCustomShape: document.getElementById("btn-reset-custom-shape"),
     changesSliders: document.getElementById("changes-sliders"),
+    flashSliders: document.getElementById("flash-sliders"),
     settingsSliders: document.getElementById("settings-sliders"),
     btnRotate: document.getElementById("btn-rotate"),
     btnResetChanges: document.getElementById("btn-reset-changes"),
@@ -257,7 +270,12 @@
   }
 
   function hasToolsModified() {
-    return state.settings.visionMode !== DEFAULTS.visionMode;
+    return (
+      state.settings.visionMode !== DEFAULTS.visionMode ||
+      state.settings.flashEnabled !== DEFAULTS.flashEnabled ||
+      state.settings.customPixelChars !== DEFAULTS.customPixelChars ||
+      FLASH_SLIDERS.some(s => sliderIsModified(s.key))
+    );
   }
 
   function isAutoClarityModified() {
@@ -324,11 +342,21 @@
           state.analysisDirty = true;
         }
         syncUIState();
-        requestRender();
+        if (s.key.startsWith("flash")) {
+          if (state.settings.flashEnabled) renderQueued = true;
+          else requestRender();
+        } else {
+          requestRender();
+        }
       });
       const finishDrag = () => {
         state.activeSlider = null;
-        if (s.key !== "speed") requestRender(true);
+        if (s.key === "speed") return;
+        if (s.key.startsWith("flash")) {
+          if (state.settings.flashEnabled) renderQueued = true;
+        } else {
+          requestRender(true);
+        }
       };
       input.addEventListener("pointerup", finishDrag);
       input.addEventListener("change", finishDrag);
@@ -347,6 +375,12 @@
           if (!state.isImage) el.hiddenVideo.playbackRate = DEFAULTS.speed;
           state.statusText = "Reset Playback Speed to 1x";
           syncUIState();
+          return;
+        }
+        if (s.key.startsWith("flash")) {
+          state.statusText = `Reset ${s.label} to default`;
+          syncUIState();
+          if (state.settings.flashEnabled) renderQueued = true;
           return;
         }
         state.analysisDirty = true;
@@ -389,6 +423,26 @@
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
+    if (el.chkFlash) el.chkFlash.checked = state.settings.flashEnabled;
+    if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
+    if (el.btnMaximize) {
+      el.btnMaximize.classList.toggle("active", state.isMaximized);
+      const u = el.btnMaximize.querySelector("use");
+      const sp = el.btnMaximize.querySelector("span");
+      if (u) u.setAttribute("href", state.isMaximized ? "#icon-restore" : "#icon-maximize");
+      if (sp) sp.textContent = state.isMaximized ? "Restore" : "Maximize";
+      el.btnMaximize.title = state.isMaximized ? "Restore Workspace" : "Maximize Viewport";
+      el.btnMaximize.setAttribute("aria-label", state.isMaximized ? "Restore Workspace" : "Maximize Viewport");
+    }
+    if (el.customShapeBadge) {
+      const activeShape = state.settings.customPixelChars;
+      el.customShapeBadge.textContent = activeShape ? activeShape : "Default";
+      el.customShapeBadge.classList.toggle("custom-active", Boolean(activeShape));
+    }
+    if (el.btnResetCustomShape) {
+      const typed = el.inputCustomShape ? el.inputCustomShape.value.trim() : "";
+      el.btnResetCustomShape.disabled = !state.settings.customPixelChars && !typed;
+    }
     syncPlaybackButton();
 
     for (const s of ALL_SLIDER_SPECS) {
@@ -504,6 +558,7 @@
 
   function resetAllSettings() {
     state.settings = { ...DEFAULTS };
+    if (el.inputCustomShape) el.inputCustomShape.value = "";
     state.videoUserPaused = false;
     if (!state.isImage) {
       el.hiddenVideo.currentTime = 0;
@@ -535,6 +590,7 @@
     state.filename = name.toUpperCase();
     state.objectUrl = URL.createObjectURL(file);
     state.settings = { ...DEFAULTS };
+    if (el.inputCustomShape) el.inputCustomShape.value = "";
     state.isImage = isImg;
 
     if (isImg) {
@@ -585,7 +641,6 @@
     el.hiddenVideo.removeAttribute("src");
     el.previewVid.pause();
     el.previewVid.removeAttribute("src");
-    state.intro = null;
     state.videoUserPaused = false;
     state.wasPlayingBeforeHidden = false;
     state.lastFlashMs = 0;
@@ -601,10 +656,12 @@
 
   function unloadMedia() {
     cleanupMediaUrls();
+    state.isMaximized = false;
     state.mode = "upload";
     state.filename = "";
     state.srcWidth = 0;
     state.srcHeight = 0;
+    if (el.inputCustomShape) el.inputCustomShape.value = "";
     el.uploadScreen.classList.add("active");
     el.workspaceScreen.classList.remove("active");
     el.dropzone.classList.remove("hidden");
@@ -614,112 +671,6 @@
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
     }
-  }
-
-  function populateExplosionColors(intro) {
-    if (!intro || !rotCanvas.width || !rotCanvas.height) return;
-    const { cols, rows, count, rgb, chIdx } = intro;
-    workCanvas.width = cols;
-    workCanvas.height = rows;
-    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-    wctx.imageSmoothingEnabled = true;
-    wctx.drawImage(rotCanvas, 0, 0, rotCanvas.width, rotCanvas.height, 0, 0, cols, rows);
-    const imgData = processPixels(wctx.getImageData(0, 0, cols, rows)).data;
-    const maxSym = VISION_CHARS.length - 1;
-    const bBoost = state.settings.brightnessBoost;
-    const cGamma = state.settings.colorGamma;
-    const sBoost = state.settings.saturationBoost;
-    const useVisionTint = state.settings.visionMode;
-
-    for (let i = 0; i < count; i++) {
-      const p4 = i * 4;
-      const r0 = imgData[p4], g0 = imgData[p4 + 1], b0 = imgData[p4 + 2];
-      let cr = r0, cg = g0, cb = b0;
-      if (useVisionTint && !state.settings.grayscale) {
-        [cr, cg, cb] = boostRGB(r0, g0, b0, bBoost, cGamma, sBoost);
-      } else if (state.settings.grayscale) {
-        const y = Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0);
-        cr = cg = cb = y;
-      }
-      rgb[i * 3] = Math.max(cr, 18);
-      rgb[i * 3 + 1] = Math.max(cg, 24);
-      rgb[i * 3 + 2] = Math.max(cb, 36);
-      const lum = Math.max(cr, cg, cb);
-      chIdx[i] = Math.min(maxSym, Math.max(1, Math.round((lum / 255) * maxSym)));
-    }
-    intro.hasPixels = true;
-  }
-
-  function startSlowMoExplosion() {
-    if (!rotCanvas.width || !rotCanvas.height) {
-      state.intro = null;
-      return;
-    }
-    PERF = getPerfProfile();
-    const targetCount = PERF.maxParticles;
-    const aspect = rotCanvas.width / Math.max(1, rotCanvas.height);
-    const cols = Math.max(28, Math.min(104, Math.round(Math.sqrt(targetCount * aspect))));
-    const rows = Math.max(18, Math.min(76, Math.round(cols / Math.max(0.25, aspect))));
-    const count = cols * rows;
-
-    const u = new Float32Array(count);
-    const v = new Float32Array(count);
-    const vx = new Float32Array(count);
-    const vy = new Float32Array(count);
-    const vz = new Float32Array(count);
-    const curl = new Float32Array(count);
-    const rgb = new Uint8Array(count * 3);
-    const chIdx = new Uint8Array(count);
-    const isGlyph = new Uint8Array(count);
-    const glyphProb = Math.min(0.42, PERF.glyphLimit / Math.max(1, count));
-
-    let seed = 0x51a7c3;
-    const nextRand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const i = r * cols + c;
-        const nu = (c + 0.5) / cols;
-        const nv = (r + 0.5) / rows;
-        u[i] = nu;
-        v[i] = nv;
-        isGlyph[i] = nextRand() < glyphProb ? 1 : 0;
-
-        const dx = nu - 0.5;
-        const dy = nv - 0.5;
-        const baseAng = Math.atan2(dy, dx) + (nextRand() - 0.5) * 0.90;
-        const dist = Math.hypot(dx, dy);
-        const mag = 0.45 + nextRand() * 0.95 + dist * 0.48;
-        vx[i] = Math.cos(baseAng) * mag;
-        vy[i] = Math.sin(baseAng) * mag;
-        vz[i] = (nextRand() - 0.35) * 1.55;
-        curl[i] = (nextRand() - 0.5) * 0.65;
-      }
-    }
-
-    const intro = {
-      active: true,
-      hasPixels: false,
-      startMs: performance.now(),
-      durationMs: PERF.introMs,
-      count,
-      cols,
-      rows,
-      u,
-      v,
-      vx,
-      vy,
-      vz,
-      curl,
-      rgb,
-      chIdx,
-      isGlyph,
-    };
-    populateExplosionColors(intro);
-    state.intro = intro;
   }
 
   function enterWorkspace() {
@@ -735,7 +686,6 @@
     state.mediaCacheDirty = true;
     visionFlashCache.key = "";
 
-    let hasInitialPixels = true;
     if (!state.isImage && state.objectUrl) {
       el.hiddenVideo.src = state.objectUrl;
       el.hiddenVideo.loop = true;
@@ -747,7 +697,6 @@
         origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.previewVid, 0, 0, state.srcWidth, state.srcHeight);
         refreshRotatedCanvas();
       } else {
-        hasInitialPixels = false;
         origCanvas.width = state.srcWidth;
         origCanvas.height = state.srcHeight;
         refreshRotatedCanvas();
@@ -763,10 +712,6 @@
     state.analysisDirty = true;
     state.sheetOpen = false;
     el.controlPanel.classList.remove("sheet-open");
-    startSlowMoExplosion();
-    if (!hasInitialPixels && state.intro) {
-      state.intro.hasPixels = false;
-    }
     syncUIState();
     resizeCanvasToViewport();
     requestRender(true);
@@ -980,70 +925,205 @@
     ];
   }
 
-  function getGlyphAtlas(fontSize) {
-    if (glyphAtlasCache.has(fontSize)) return glyphAtlasCache.get(fontSize);
-    const probe = document.createElement("canvas").getContext("2d");
-    probe.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
-    const cw = Math.max(3, Math.ceil(probe.measureText("A").width));
-    const ch = Math.max(4, Math.ceil(fontSize * 1.15));
+  function parseCustomGlyphTokens(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) return [];
+    let segs;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      segs = [...seg.segment(clean)].map(s => s.segment);
+    } else {
+      segs = Array.from(clean);
+    }
+    return segs.filter(t => t.trim().length > 0).slice(0, 48);
+  }
 
-    const masks = [];
+  function hasWideOrEmojiToken(tokens) {
+    for (const tok of tokens) {
+      for (const ch of tok) {
+        const cp = ch.codePointAt(0) || 0;
+        if (cp >= 0x2000) return true;
+      }
+    }
+    return false;
+  }
+
+  function getGlyphAtlas(fontSize, customTokens = null) {
+    const hasCustom = Boolean(customTokens && customTokens.length > 0);
+    const cacheKey = hasCustom ? `${fontSize}:${customTokens.join("\u0001")}` : `default:${fontSize}`;
+    if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
+
+    if (!hasCustom) {
+      const probe = document.createElement("canvas").getContext("2d");
+      probe.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
+      const cw = Math.max(3, Math.ceil(probe.measureText("A").width));
+      const ch = Math.max(4, Math.ceil(fontSize * 1.15));
+
+      const masks = [];
+      const gc = document.createElement("canvas");
+      gc.width = cw;
+      gc.height = ch;
+      const gctx = gc.getContext("2d", { willReadFrequently: true });
+      gctx.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
+      gctx.textBaseline = "top";
+
+      for (let i = 0; i < VISION_CHARS.length; i++) {
+        gctx.fillStyle = "#000";
+        gctx.fillRect(0, 0, cw, ch);
+        if (VISION_CHARS[i] !== " ") {
+          gctx.fillStyle = "#fff";
+          gctx.fillText(VISION_CHARS[i], 0, 0);
+        }
+        const d = gctx.getImageData(0, 0, cw, ch).data;
+        const alpha = new Uint8Array(cw * ch);
+        for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+        masks.push(alpha);
+      }
+
+      const entry = { cw, ch, masks };
+      glyphAtlasCache.set(cacheKey, entry);
+      return entry;
+    }
+
+    // Custom characters, numbers, symbols, or emojis: crisp tight-bounded proportional silhouette masks
+    const ch = Math.max(6, Math.ceil(fontSize * 1.18));
+    const wideMode = hasWideOrEmojiToken(customTokens);
+    const cw = wideMode ? ch : Math.max(5, Math.ceil(fontSize * 0.80));
+    const hiFont = Math.max(18, Math.round(ch * 2.4));
+    const tmpSize = hiFont * 2;
+    const tmpCanvas = document.createElement("canvas");
+    tmpCanvas.width = tmpSize;
+    tmpCanvas.height = tmpSize;
+    const tctx = tmpCanvas.getContext("2d", { willReadFrequently: true });
     const gc = document.createElement("canvas");
     gc.width = cw;
     gc.height = ch;
     const gctx = gc.getContext("2d", { willReadFrequently: true });
-    gctx.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
-    gctx.textBaseline = "top";
 
-    for (let i = 0; i < VISION_CHARS.length; i++) {
-      gctx.fillStyle = "#000";
-      gctx.fillRect(0, 0, cw, ch);
-      if (VISION_CHARS[i] !== " ") {
-        gctx.fillStyle = "#fff";
-        gctx.fillText(VISION_CHARS[i], 0, 0);
+    const masks = [];
+    const seenMasks = new Map();
+    for (const tok of customTokens) {
+      if (seenMasks.has(tok)) {
+        masks.push(seenMasks.get(tok));
+        continue;
       }
-      const d = gctx.getImageData(0, 0, cw, ch).data;
+      tctx.clearRect(0, 0, tmpSize, tmpSize);
+      tctx.font = `bold ${hiFont}px "Segoe UI Emoji", "Segoe UI Symbol", "Apple Color Emoji", "Noto Color Emoji", Consolas, "Courier New", sans-serif`;
+      tctx.textAlign = "center";
+      tctx.textBaseline = "middle";
+      tctx.fillStyle = "#ffffff";
+      tctx.fillText(tok, tmpSize * 0.5, tmpSize * 0.5);
+
+      const td = tctx.getImageData(0, 0, tmpSize, tmpSize).data;
+      let minX = tmpSize, minY = tmpSize, maxX = -1, maxY = -1;
+      let maxLum = 0, minLum = 255;
+      for (let y = 0; y < tmpSize; y++) {
+        for (let x = 0; x < tmpSize; x++) {
+          const p = (y * tmpSize + x) * 4;
+          const a = td[p + 3];
+          if (a > 16) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (a > 180) {
+              const lum = 0.299 * td[p] + 0.587 * td[p + 1] + 0.114 * td[p + 2];
+              if (lum > maxLum) maxLum = lum;
+              if (lum < minLum) minLum = lum;
+            }
+          }
+        }
+      }
+
       const alpha = new Uint8Array(cw * ch);
-      for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+      if (maxX >= minX && maxY >= minY) {
+        const bw = maxX - minX + 1;
+        const bh = maxY - minY + 1;
+        const padX = Math.max(0.4, cw * 0.08);
+        const padY = Math.max(0.4, ch * 0.08);
+        const scale = Math.min((cw - padX * 2) / bw, (ch - padY * 2) / bh);
+        const dw = Math.max(1, bw * scale);
+        const dh = Math.max(1, bh * scale);
+        const dx = (cw - dw) * 0.5;
+        const dy = (ch - dh) * 0.5;
+
+        gctx.clearRect(0, 0, cw, ch);
+        gctx.imageSmoothingEnabled = true;
+        gctx.drawImage(tmpCanvas, minX, minY, bw, bh, dx, dy, dw, dh);
+        const gd = gctx.getImageData(0, 0, cw, ch).data;
+        const hasDarkInterior = (maxLum > 85 && minLum < 45);
+        for (let p = 0; p < cw * ch; p++) {
+          const p4 = p * 4;
+          const a = gd[p4 + 3];
+          if (a === 0) {
+            alpha[p] = 0;
+          } else if (hasDarkInterior) {
+            const lum = 0.299 * gd[p4] + 0.587 * gd[p4 + 1] + 0.114 * gd[p4 + 2];
+            alpha[p] = Math.min(255, Math.round(a * (0.32 + 0.68 * Math.min(1, lum / Math.max(1, maxLum)))));
+          } else {
+            alpha[p] = a;
+          }
+        }
+      }
+      seenMasks.set(tok, alpha);
       masks.push(alpha);
     }
 
     const entry = { cw, ch, masks };
-    glyphAtlasCache.set(fontSize, entry);
+    if (glyphAtlasCache.size > 80) glyphAtlasCache.clear();
+    glyphAtlasCache.set(cacheKey, entry);
     return entry;
   }
 
-  function computeLetterFlash(u, v, tSec) {
-    // Ongoing forked diagonal lightning waves sweeping across Vision characters
-    const jag1 = 0.068 * Math.sin(v * 23.0 - tSec * 4.2) + 0.032 * Math.cos(u * 37.0 + tSec * 5.6);
-    const p1 = ((u * 0.78 + v * 0.58 - tSec * 0.32 + jag1) % 1.0 + 1.0) % 1.0;
+  function computeLetterFlash(u, v, tSec, s) {
+    const spd = s ? s.flashSpeed : 1.0;
+    const freq = s ? s.flashFrequency : 1.0;
+    const dur = s ? s.flashDuration : 1.0;
+    const spr = s ? Math.max(0.25, s.flashSpread) : 1.0;
+    const intensity = s ? s.flashIntensity : 1.0;
+
+    const ts = tSec * spd;
+    const w1 = 0.048 * spr;
+    const w2 = 0.038 * spr;
+    const phaseScale = Math.max(0.35, freq);
+    const durExp = 1.0 / Math.max(0.25, dur);
+
+    const jag1 = 0.068 * Math.sin(v * 23.0 - ts * 4.2) + 0.032 * Math.cos(u * 37.0 + ts * 5.6);
+    const p1 = ((((u * 0.78 + v * 0.58) * phaseScale - ts * 0.32 * phaseScale + jag1) % 1.0) + 1.0) % 1.0;
     const d1 = Math.abs(p1 - 0.5);
     let bolt1 = 0.0;
-    if (d1 < 0.048) {
-      const k1 = 1.0 - d1 / 0.048;
-      const surge1 = 0.45 + 0.55 * Math.max(0.0, Math.sin(tSec * 2.1 + u * 2.0));
+    if (d1 < w1) {
+      const k1 = 1.0 - d1 / w1;
+      const wave1 = 0.5 + 0.5 * Math.sin(ts * 2.1 * freq + u * 2.0);
+      const surge1 = 0.25 + 0.75 * Math.pow(Math.max(0.01, wave1), durExp);
       bolt1 = k1 * k1 * k1 * surge1;
     }
 
-    const jag2 = 0.055 * Math.cos(u * 29.0 - tSec * 4.8) - 0.028 * Math.sin(v * 33.0 + tSec * 3.9);
-    const p2 = ((u * 0.62 - v * 0.82 + tSec * 0.24 + jag2) % 1.0 + 1.0) % 1.0;
+    const jag2 = 0.055 * Math.cos(u * 29.0 - ts * 4.8) - 0.028 * Math.sin(v * 33.0 + ts * 3.9);
+    const p2 = ((((u * 0.62 - v * 0.82) * phaseScale + ts * 0.24 * phaseScale + jag2) % 1.0) + 1.0) % 1.0;
     const d2 = Math.abs(p2 - 0.5);
     let bolt2 = 0.0;
-    if (d2 < 0.038) {
-      const k2 = 1.0 - d2 / 0.038;
-      const s2raw = Math.max(0.0, Math.sin(tSec * 2.7 + 1.1));
-      bolt2 = k2 * k2 * k2 * Math.pow(s2raw, 1.4) * 0.85;
+    if (d2 < w2) {
+      const k2 = 1.0 - d2 / w2;
+      const wave2 = Math.max(0.0, Math.sin(ts * 2.7 * freq + 1.1));
+      const surge2 = Math.pow(wave2, 1.35 * durExp);
+      bolt2 = k2 * k2 * k2 * surge2 * 0.85;
     }
 
-    return Math.min(1.0, bolt1 + bolt2);
+    return Math.min(1.6, (bolt1 + bolt2) * intensity);
   }
 
   function applyFlashToVisionBuffer(vc, nowMs) {
     const { cols, rows, cw, ch, outW, outH, masks, charIdx, baseRGB, basePixels, outPixels, isColor } = vc;
     outPixels.set(basePixels);
+    const s = state.settings;
+    if (!s.flashEnabled || s.flashIntensity <= 0.005 || s.flashOpacity <= 0.005) return;
+
     const tSec = nowMs * 0.001;
     const invCols = 1.0 / Math.max(1, cols);
     const invRows = 1.0 / Math.max(1, rows);
+    const brightFactor = 0.75 * s.flashBrightness;
+    const opacFactor = 0.68 * s.flashOpacity;
 
     for (let ry = 0; ry < rows; ry++) {
       const v = (ry + 0.5) * invRows;
@@ -1051,9 +1131,9 @@
       for (let cx = 0; cx < cols; cx++) {
         const ci = ry * cols + cx;
         const cId = charIdx[ci];
-        if (cId === 0) continue; // Keep space cells untouched
+        if (cId === 255) continue; // Keep empty/space cells untouched
         const u = (cx + 0.5) * invCols;
-        const flash = computeLetterFlash(u, v, tSec);
+        const flash = computeLetterFlash(u, v, tSec, s);
         if (flash <= 0.015) continue;
 
         const r3 = ci * 3;
@@ -1061,16 +1141,14 @@
         const cg = baseRGB[r3 + 1];
         const cb = baseRGB[r3 + 2];
 
+        const mix = Math.min(1.0, flash * opacFactor);
+        const gain = 1.0 + flash * brightFactor;
         let fr, fg, fb;
         if (isColor) {
-          const mix = flash * 0.68;
-          const gain = 1.0 + flash * 0.58;
           fr = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 232 * mix));
           fg = Math.min(255, Math.round(cg * gain * (1.0 - mix) + 247 * mix));
           fb = Math.min(255, Math.round(cb * gain * (1.0 - mix) + 255 * mix));
         } else {
-          const mix = flash * 0.65;
-          const gain = 1.0 + flash * 0.55;
           const lumF = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 255 * mix));
           fr = fg = fb = lumF;
         }
@@ -1096,11 +1174,13 @@
 
   function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null, applyFlash = null, nowMs = performance.now()) {
     const s = state.settings;
-    const liveFlash = applyFlash !== null ? applyFlash : (forceCols == null);
+    const liveFlash = applyFlash !== null ? Boolean(applyFlash) : Boolean(s.flashEnabled && forceCols == null);
     const fontSize = forceFontSize != null
       ? Math.min(72, Math.max(4, Math.round(forceFontSize)))
       : Math.min(72, Math.max(4, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
-    const { cw, ch, masks } = getGlyphAtlas(fontSize);
+    const customTokens = parseCustomGlyphTokens(s.customPixelChars);
+    const isCustom = customTokens.length > 0;
+    const { cw, ch, masks } = getGlyphAtlas(fontSize, customTokens);
     const cols = forceCols != null
       ? Math.max(16, Math.min(240, Math.round(forceCols)))
       : Math.max(8, Math.floor(targetW / cw));
@@ -1130,6 +1210,7 @@
     const dst = destImg.data;
 
     const maxIdx = VISION_CHARS.length - 1;
+    const tokenLen = customTokens.length;
     const isColor = !s.grayscale;
     const cellCount = rows * cols;
     const charIdxArr = liveFlash ? new Uint8Array(cellCount) : null;
@@ -1153,17 +1234,38 @@
           cr = cg = cb = gray;
         }
 
-        const cId = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
+        let mIdx;
+        if (isCustom) {
+          mIdx = gray <= 6 ? 255 : (cx % tokenLen);
+        } else {
+          const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
+          mIdx = dIdx === 0 ? 255 : dIdx;
+        }
+
         if (liveFlash) {
-          charIdxArr[ci] = cId;
+          charIdxArr[ci] = mIdx;
           baseRGBArr[ci * 3] = cr;
           baseRGBArr[ci * 3 + 1] = cg;
           baseRGBArr[ci * 3 + 2] = cb;
         }
-        const mask = masks[cId];
 
         const baseY = ry * ch;
         const baseX = cx * cw;
+        if (mIdx === 255) {
+          for (let my = 0; my < ch; my++) {
+            const dstRow = ((baseY + my) * outW + baseX) * 4;
+            for (let mx = 0; mx < cw; mx++) {
+              const di = dstRow + mx * 4;
+              dst[di] = 6;
+              dst[di + 1] = 8;
+              dst[di + 2] = 12;
+              dst[di + 3] = 255;
+            }
+          }
+          continue;
+        }
+
+        const mask = masks[mIdx];
         for (let my = 0; my < ch; my++) {
           const dstRow = ((baseY + my) * outW + baseX) * 4;
           const mRow = my * cw;
@@ -1186,7 +1288,7 @@
     }
 
     if (liveFlash) {
-      visionFlashCache.key = `${targetW}x${targetH}`;
+      visionFlashCache.key = `${targetW}x${targetH}:${s.customPixelChars}`;
       visionFlashCache.cols = cols;
       visionFlashCache.rows = rows;
       visionFlashCache.cw = cw;
@@ -1223,7 +1325,7 @@
   }
 
   function updateVisionFlashOnly(fit, nowMs) {
-    if (!visionFlashCache.basePixels || visionFlashCache.key !== `${fit.w}x${fit.h}`) return false;
+    if (!visionFlashCache.basePixels || visionFlashCache.key !== `${fit.w}x${fit.h}:${state.settings.customPixelChars}`) return false;
     visionCanvas.width = visionFlashCache.outW;
     visionCanvas.height = visionFlashCache.outH;
     const actx = visionCanvas.getContext("2d");
@@ -1396,7 +1498,7 @@
     outCanvas.getContext("2d").putImageData(procData, 0, 0);
 
     if (state.settings.visionMode) {
-      const visObj = renderVisionSurface(procData, fit.w, fit.h, null, null, true, nowMs);
+      const visObj = renderVisionSurface(procData, fit.w, fit.h, null, null, Boolean(state.settings.flashEnabled), nowMs);
       blitVisionCanvasToMediaCache(fit, visObj);
     } else {
       visionFlashCache.key = "";
@@ -1408,92 +1510,33 @@
     state.cachedFit = { w: fit.w, h: fit.h };
   }
 
-  function drawSlowMoExplosion(vctx, fit, cw, ch, nowMs) {
-    const intro = state.intro;
-    if (!intro || !intro.active) return false;
-    const elapsed = Math.max(0, nowMs - intro.startMs);
-    const p = Math.min(1.0, elapsed / intro.durationMs);
-
-    // Slow-motion bullet-time curve: energetic burst -> suspended float -> smooth reassembly
-    let amp;
-    if (p < 0.38) {
-      const t = p / 0.38;
-      amp = 1.0 - Math.pow(1.0 - t, 4);
-    } else if (p < 0.50) {
-      const t = (p - 0.38) / 0.12;
-      amp = 1.0 + 0.04 * Math.sin(t * Math.PI);
-    } else {
-      const t = (p - 0.50) / 0.50;
-      const easeInOut = t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
-      amp = Math.max(0.0, 1.0 - easeInOut);
-    }
-
-    const spread = Math.min(cw, ch) * 0.58 * amp;
-    const swirlAmt = Math.sin(p * Math.PI) * 0.42;
-
-    if (p >= 0.80 && mediaCacheCanvas.width > 0) {
-      const rev = Math.min(1.0, (p - 0.80) / 0.20);
-      vctx.save();
-      vctx.globalAlpha = rev * rev;
-      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-      vctx.restore();
-    }
-
-    const cellW = fit.w / Math.max(1, intro.cols);
-    const cellH = fit.h / Math.max(1, intro.rows);
-    const basePx = Math.max(2.0, Math.min(5.2, Math.min(cellW, cellH) * 0.82));
-    const count = intro.count;
-    const tSec = nowMs * 0.001;
+  function drawDirectFlashOverlay(vctx, fit, nowMs) {
+    const s = state.settings;
+    if (!s.flashEnabled || s.flashIntensity <= 0.005 || s.flashOpacity <= 0.005) return;
+    const tSec = nowMs * 0.001 * s.flashSpeed;
+    const freq = Math.max(0.2, s.flashFrequency);
+    const durExp = 1.0 / Math.max(0.25, s.flashDuration);
+    const phase = ((tSec * 0.35 * freq) % 1.0 + 1.0) % 1.0;
+    const pulseRaw = 0.35 + 0.65 * Math.sin(tSec * 2.1 * freq);
+    const pulse = Math.pow(Math.max(0.05, pulseRaw), durExp);
+    const alpha = Math.min(0.85, 0.26 * s.flashIntensity * s.flashOpacity * (0.6 + 0.55 * s.flashBrightness) * pulse);
+    const bw = Math.max(0.04, 0.08 * s.flashSpread);
+    const sweepCenter = -0.3 + phase * 1.6;
+    const x0 = fit.x + (sweepCenter - bw) * fit.w;
+    const x1 = fit.x + (sweepCenter + bw) * fit.w;
 
     vctx.save();
-    const glyphFont = `${Math.max(8, Math.round(basePx * (2.1 + amp * 1.4)))}px Consolas, "Courier New", monospace`;
-    vctx.font = `bold ${glyphFont}`;
-    vctx.textAlign = "center";
-    vctx.textBaseline = "middle";
-
-    for (let i = 0; i < count; i++) {
-      const nu = intro.u[i];
-      const nv = intro.v[i];
-      const hx = fit.x + nu * fit.w;
-      const hy = fit.y + nv * fit.h;
-      const angOff = intro.curl[i] * swirlAmt;
-      const ca = Math.cos(angOff), sa = Math.sin(angOff);
-      const rvx = intro.vx[i] * ca - intro.vy[i] * sa;
-      const rvy = intro.vx[i] * sa + intro.vy[i] * ca;
-
-      const px = hx + rvx * spread;
-      const py = hy + rvy * spread;
-      if (px < -24 || px > cw + 24 || py < -24 || py > ch + 24) continue;
-
-      let r = intro.rgb[i * 3], g = intro.rgb[i * 3 + 1], b = intro.rgb[i * 3 + 2];
-      const depthScale = Math.max(0.45, Math.min(2.6, 1.0 + intro.vz[i] * amp * 0.85));
-      const sz = basePx * (0.85 + 0.55 * amp) * depthScale;
-
-      if (intro.isGlyph[i]) {
-        const fl = state.settings.visionMode ? computeLetterFlash(nu, nv, tSec) : 0.0;
-        if (fl > 0.04) {
-          const mx = fl * 0.65;
-          r = Math.min(255, Math.round(r * (1.0 - mx) + 235 * mx));
-          g = Math.min(255, Math.round(g * (1.0 - mx) + 248 * mx));
-          b = Math.min(255, Math.round(b * (1.0 - mx) + 255 * mx));
-        }
-        vctx.fillStyle = `rgb(${r},${g},${b})`;
-        vctx.globalAlpha = Math.max(0.35, 0.96 - (p > 0.86 ? (p - 0.86) * 6.5 : 0));
-        vctx.fillText(VISION_CHARS[intro.chIdx[i]], px, py);
-      } else {
-        vctx.fillStyle = `rgb(${r},${g},${b})`;
-        vctx.globalAlpha = Math.max(0.28, (0.90 - amp * 0.15) * (p > 0.86 ? Math.max(0, 1.0 - (p - 0.86) * 7.0) : 1.0));
-        vctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz);
-      }
-    }
+    vctx.beginPath();
+    vctx.rect(fit.x, fit.y, fit.w, fit.h);
+    vctx.clip();
+    vctx.globalCompositeOperation = "screen";
+    const grad = vctx.createLinearGradient(x0, fit.y, x1, fit.y + fit.h);
+    grad.addColorStop(0.0, "rgba(186,230,253,0)");
+    grad.addColorStop(0.5, `rgba(232,247,255,${alpha.toFixed(3)})`);
+    grad.addColorStop(1.0, "rgba(186,230,253,0)");
+    vctx.fillStyle = grad;
+    vctx.fillRect(fit.x, fit.y, fit.w, fit.h);
     vctx.restore();
-
-    if (p >= 1.0) {
-      state.intro = null;
-      state.mediaCacheDirty = true;
-      return false;
-    }
-    return true;
   }
 
   function renderFrame(nowMs = performance.now()) {
@@ -1542,9 +1585,8 @@
       }
     }
 
-    const introActive = Boolean(state.intro && state.intro.active);
-    const flashDue = state.settings.visionMode && (nowMs - state.lastFlashMs >= PERF.flashStepMs);
-    const needDraw = renderQueued || state.lastHighResForce || introActive || videoAdvanced || flashDue;
+    const flashDue = Boolean(state.settings.flashEnabled && (nowMs - state.lastFlashMs >= PERF.flashStepMs));
+    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || flashDue;
     if (!needDraw) return;
 
     renderQueued = false;
@@ -1566,22 +1608,24 @@
     const fullRebuildNeeded = state.mediaCacheDirty || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h;
     if (fullRebuildNeeded) {
       rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
-    } else if (flashDue && state.settings.visionMode) {
-      if (!updateVisionFlashOnly(fit, nowMs)) {
-        rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
+    } else if (flashDue) {
+      if (state.settings.visionMode) {
+        if (!updateVisionFlashOnly(fit, nowMs)) {
+          rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
+        }
+      } else {
+        state.lastFlashMs = nowMs;
       }
     }
 
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
 
-    if (introActive) {
-      const stillRunning = drawSlowMoExplosion(vctx, fit, cw, ch, nowMs);
-      if (!stillRunning && mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-        vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-      }
-    } else if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+    if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
       vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+      if (!state.settings.visionMode && state.settings.flashEnabled) {
+        drawDirectFlashOverlay(vctx, fit, nowMs);
+      }
     }
 
     // Subtle adaptive frame-time monitor for thermal protection
@@ -1679,6 +1723,7 @@
 
   // ---------------- Event Wiring ----------------
   buildSlidersUI(el.changesSliders, CHANGES_SLIDERS);
+  if (el.flashSliders) buildSlidersUI(el.flashSliders, FLASH_SLIDERS);
   buildSlidersUI(el.settingsSliders, SETTINGS_SLIDERS);
 
   const triggerPick = () => {
@@ -1745,6 +1790,75 @@
     syncUIState();
     requestRender(true);
   });
+
+  if (el.chkFlash) {
+    el.chkFlash.addEventListener("change", () => {
+      state.settings.flashEnabled = el.chkFlash.checked;
+      state.statusText = `Flash Effect ${state.settings.flashEnabled ? "Enabled" : "Disabled"}`;
+      syncUIState();
+      requestRender(true);
+    });
+  }
+
+  function applyCustomPixelShape() {
+    const raw = el.inputCustomShape ? el.inputCustomShape.value : "";
+    const tokens = parseCustomGlyphTokens(raw);
+    if (!tokens.length) {
+      state.settings.customPixelChars = "";
+      if (el.inputCustomShape) el.inputCustomShape.value = "";
+      state.statusText = "Custom Pixel Shape restored to Default";
+    } else {
+      state.settings.customPixelChars = tokens.join("");
+      state.settings.visionMode = true;
+      state.statusText = `Custom Pixel Shape applied: ${state.settings.customPixelChars}`;
+    }
+    visionFlashCache.key = "";
+    syncUIState();
+    requestRender(true);
+    renderFrame();
+  }
+
+  function resetCustomPixelShape() {
+    state.settings.customPixelChars = "";
+    if (el.inputCustomShape) el.inputCustomShape.value = "";
+    visionFlashCache.key = "";
+    state.statusText = "Custom Pixel Shape restored to Default";
+    syncUIState();
+    requestRender(true);
+    renderFrame();
+  }
+
+  if (el.inputCustomShape) {
+    el.inputCustomShape.addEventListener("input", () => syncUIState());
+    el.inputCustomShape.addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        applyCustomPixelShape();
+      }
+    });
+  }
+  if (el.btnApplyCustomShape) {
+    el.btnApplyCustomShape.addEventListener("click", applyCustomPixelShape);
+  }
+  if (el.btnResetCustomShape) {
+    el.btnResetCustomShape.addEventListener("click", resetCustomPixelShape);
+  }
+
+  function toggleMaximizeViewport() {
+    if (state.mode !== "workspace") return;
+    state.isMaximized = !state.isMaximized;
+    state.statusText = state.isMaximized ? "Maximized View (Borderless)" : "Restored Workspace";
+    syncUIState();
+    requestAnimationFrame(() => {
+      resizeCanvasToViewport();
+      requestRender(true);
+      renderFrame(performance.now());
+    });
+  }
+
+  if (el.btnMaximize) {
+    el.btnMaximize.addEventListener("click", toggleMaximizeViewport);
+  }
 
   el.btnRotate.addEventListener("click", () => {
     state.settings.rotationSteps = (state.settings.rotationSteps + 1) % 4;
@@ -1919,17 +2033,17 @@
 
     const s = state.settings;
     // Choose crisp glyph size preserving exact full resolution (1080p/4K) and small character detail
+    const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const minCols = Math.max(s.visionCols, Math.min(340, Math.floor(ew / Math.max(5, s.visionFontSize))));
     const targetCw = Math.max(4, Math.floor(ew / minCols));
     let fontSize = Math.max(6, Math.min(36, Math.round(targetCw / 0.58)));
-    let atlas = getGlyphAtlas(fontSize);
+    let atlas = getGlyphAtlas(fontSize, customTokens);
     while (fontSize > 6 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
       fontSize--;
-      atlas = getGlyphAtlas(fontSize);
+      atlas = getGlyphAtlas(fontSize, customTokens);
     }
     const cols = Math.max(16, Math.floor(ew / atlas.cw));
-    const rows = Math.max(8, Math.floor(eh / atlas.ch));
-    const { canvas: vis, outW, outH } = renderVisionSurface(procData, ew, eh, fontSize, cols);
+    const { canvas: vis, outW, outH } = renderVisionSurface(procData, ew, eh, fontSize, cols, false);
     const dx = Math.floor((ew - outW) / 2);
     const dy = Math.floor((eh - outH) / 2);
     if (outW <= ew && outH <= eh) {
@@ -2443,6 +2557,11 @@
 
   el.btnResetTools.addEventListener("click", () => {
     state.settings.visionMode = DEFAULTS.visionMode;
+    state.settings.flashEnabled = DEFAULTS.flashEnabled;
+    state.settings.customPixelChars = DEFAULTS.customPixelChars;
+    if (el.inputCustomShape) el.inputCustomShape.value = "";
+    for (const s of FLASH_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
+    visionFlashCache.key = "";
     state.statusText = "Processing tools reset to default";
     syncUIState();
     requestRender(true);
@@ -2559,9 +2678,6 @@
         origCanvas.height = state.srcHeight;
         origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
         refreshRotatedCanvas();
-        if (state.intro && !state.intro.hasPixels) {
-          populateExplosionColors(state.intro);
-        }
         state.lastVideoTime = el.hiddenVideo.currentTime;
         state.mediaCacheDirty = true;
         requestRender(true);
@@ -2609,7 +2725,13 @@
 
   window.addEventListener("keydown", e => {
     if (state.mode !== "workspace") return;
-    if (e.key === "0" || e.key.toLowerCase() === "f") resetZoom(false);
+    const activeTag = document.activeElement ? document.activeElement.tagName : "";
+    if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
+      if (e.key === "Escape") document.activeElement.blur();
+      return;
+    }
+    if (e.key === "Escape" && state.isMaximized) toggleMaximizeViewport();
+    else if (e.key === "0" || e.key.toLowerCase() === "f") resetZoom(false);
     else if (e.key === "1") zoomTo100();
     else if (e.key.toLowerCase() === "r") resetAllSettings();
     else if (e.code === "Space" && !state.isImage && e.target.tagName !== "INPUT" && e.target.tagName !== "BUTTON") {

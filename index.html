@@ -59,6 +59,12 @@
     <symbol id="icon-play" viewBox="0 0 24 24">
       <path d="M7.5 4.8a1 1 0 0 1 1.5-.86l11.2 6.8a1 1 0 0 1 0 1.72L9 19.26a1 1 0 0 1-1.5-.86z" fill="currentColor"/>
     </symbol>
+    <symbol id="icon-maximize" viewBox="0 0 24 24">
+      <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-restore" viewBox="0 0 24 24">
+      <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
   </svg>
 
   <!-- ==================== SCREEN 1: UPLOAD VIEW ==================== -->
@@ -177,6 +183,10 @@
       <main class="centre-column">
         <div id="viewport-wrap" class="viewport-wrap">
           <canvas id="viewer-canvas"></canvas>
+          <button id="btn-maximize" class="btn btn-sm btn-maximize" type="button" title="Maximize Viewport" aria-label="Maximize Viewport">
+            <svg class="ic"><use href="#icon-maximize"/></svg>
+            <span>Maximize</span>
+          </button>
         </div>
 
         <div class="control-bar">
@@ -242,6 +252,31 @@
                 <span class="switch-pill"></span>
               </span>
             </label>
+
+            <!-- Custom Pixel Shape Section -->
+            <div class="tool-section-card" id="custom-shape-section">
+              <div class="tool-section-head">
+                <span class="tool-section-title">Custom Pixel Shape</span>
+                <span id="custom-shape-badge" class="shape-status-pill">Default</span>
+              </div>
+              <input id="input-custom-shape" class="shape-input" type="text" maxlength="48" placeholder="Letter, word, symbol or emoji (e.g. A, LOVE, ❤️, ⭐)" aria-label="Custom pixel character or emoji">
+              <div class="btn-row-auto">
+                <button id="btn-apply-custom-shape" class="btn btn-primary btn-sm" type="button">Process</button>
+                <button id="btn-reset-custom-shape" class="btn btn-danger btn-sm" type="button" disabled>Reset to Default</button>
+              </div>
+            </div>
+
+            <!-- Flash Effect Section (OFF by default) -->
+            <div class="tool-section-card" id="flash-effect-section">
+              <label class="toggle-row toggle-row-compact" for="chk-flash">
+                <span>Flash Effect</span>
+                <span class="switch">
+                  <input id="chk-flash" type="checkbox">
+                  <span class="switch-pill"></span>
+                </span>
+              </label>
+              <div class="sliders-stack" id="flash-sliders"></div>
+            </div>
 
             <div class="btn-row-auto">
               <button id="btn-auto-clarity" class="btn btn-default" type="button">
