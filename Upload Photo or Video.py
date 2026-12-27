@@ -986,86 +986,6 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, 
     return font_cache[cache_key]
 
 
-_GRAY_HALFTONE_CACHE = {}
-_GRAY_HALFTONE_HI = None
-_GRAY_BASE_RGB = (4.0, 14.0, 22.0)
-_GRAY_DELTA_RGB = (242.0, 240.0, 233.0)
-_GRAY_TOP_RGB = (246.0, 254.0, 255.0)
-
-
-def _compute_halftone_cell_level(hw, hh, q, levels):
-    """Build single 0..255 halftone cell weight mask matching reference cool-slate lattice texture."""
-    if q <= 0:
-        return np.zeros((hh, hw), dtype=np.uint8)
-    uu = ((np.arange(hw, dtype=np.float32) + 0.5) / hw) * 2.0 - 1.0
-    vv = ((np.arange(hh, dtype=np.float32) + 0.5) / hh) * 2.0 - 1.0
-    ug, vg = np.meshgrid(uu, vv)
-    d = (np.abs(ug) ** 2.7 + np.abs(vg) ** 2.7) ** (1.0 / 2.7)
-    seam = np.maximum(np.abs(ug) ** 4.8, np.abs(vg) ** 4.8)
-    groove = 1.0 - 0.36 * seam
-    tq = q / float(max(1, levels - 1))
-    rad = 0.24 + 0.96 * (tq ** 0.56)
-    e0, e1 = rad + 0.28, rad - 0.26
-    x0 = np.clip((d - e0) / (e1 - e0), 0.0, 1.0)
-    dot = x0 * x0 * (3.0 - 2.0 * x0)
-    val = np.clip((tq ** 0.86) * 1.05, 0.0, 1.0) * dot * groove
-    return np.clip(np.round(val * 255.0), 0, 255).astype(np.uint8)
-
-
-def _get_gray_halftone_masks(cw, ch, levels=32):
-    cw = max(1, int(cw))
-    ch = max(1, int(ch))
-    key = (cw, ch, levels)
-    cached = _GRAY_HALFTONE_CACHE.get(key)
-    if cached is not None:
-        return cached
-    if len(_GRAY_HALFTONE_CACHE) > 64:
-        _GRAY_HALFTONE_CACHE.clear()
-    ss = 4
-    hw, hh = max(12, cw * ss), max(12, ch * ss)
-    masks = np.zeros((levels, ch, cw), dtype=np.uint8)
-    for q in range(1, levels):
-        hi = _compute_halftone_cell_level(hw, hh, q, levels)
-        masks[q] = cv2.resize(hi, (cw, ch), interpolation=cv2.INTER_AREA)
-    _GRAY_HALFTONE_CACHE[key] = masks
-    return masks
-
-
-def _get_gray_halftone_hi(levels=32):
-    global _GRAY_HALFTONE_HI
-    if _GRAY_HALFTONE_HI is not None:
-        return _GRAY_HALFTONE_HI
-    hw, hh = 64, 72
-    hi = np.zeros((levels, hh, hw), dtype=np.uint8)
-    for q in range(1, levels):
-        hi[q] = _compute_halftone_cell_level(hw, hh, q, levels)
-    _GRAY_HALFTONE_HI = hi
-    return hi
-
-
-def _apply_cool_gray_halftone_bgr(bgr_img):
-    """Apply reference cool platinum-slate palette + halftone lattice texture onto BGR frames."""
-    fh, fw = bgr_img.shape[:2]
-    gray_u8 = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
-    cw, ch = 5, 6
-    cols = max(24, min(220, int(round(fw / max(4, cw)))))
-    rows = max(16, int(round(cols * (fh / max(1.0, float(fw))) * (cw / float(ch)))))
-    small = cv2.resize(gray_u8, (cols, rows), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
-    tc = np.clip((small - 0.03) / 0.93, 0.0, 1.0) ** 0.96
-    q_idx = np.clip(np.round(tc * 31.0).astype(np.int32), 0, 31)
-    masks = _get_gray_halftone_masks(cw, ch, 32)
-    cell_w = masks[q_idx].astype(np.float32) / 255.0
-    b_ch = _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * cell_w
-    g_ch = _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * cell_w
-    r_ch = _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * cell_w
-    bgr_grid = np.clip(np.round(np.stack([b_ch, g_ch, r_ch], axis=-1)), 0, 255).astype(np.uint8)
-    out = bgr_grid.transpose(0, 2, 1, 3, 4).reshape(rows * ch, cols * cw, 3)
-    if out.shape[1] != fw or out.shape[0] != fh:
-        interp = cv2.INTER_AREA if (out.shape[1] > fw or out.shape[0] > fh) else cv2.INTER_LINEAR
-        out = cv2.resize(out, (fw, fh), interpolation=interp)
-    return out
-
-
 def _render_deep_vision_texture(
     frame,
     surface,
@@ -1124,32 +1044,20 @@ def _render_deep_vision_texture(
         tile_rgb = rgb.astype(np.float32)
     else:
         raw_gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        tc = np.clip((raw_gray - 0.03) / 0.93, 0.0, 1.0) ** 0.96
-        gray = np.clip(np.round(tc * 255.0), 0, 255).astype(np.uint8)
-        tile_rgb = np.stack([
-            _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * tc,
-            _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * tc,
-            _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * tc,
-        ], axis=-1).astype(np.float32)
+        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+        tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.float32)
 
-    use_gray_halftone = (not color_mode) and (not is_custom)
-    hi_gray_ht = _get_gray_halftone_hi(32) if use_gray_halftone else None
     if is_custom:
         k_len = int(hi_word_block[0]) if hi_word_block is not None else len(custom_tokens)
         col_pat = (tx_rng % max(1, k_len))[None, :]
         tile_idx = np.broadcast_to(col_pat, (len(ty_rng), len(tx_rng))).copy()
         tile_idx[gray <= 6] = -1
-    elif use_gray_halftone:
-        tile_idx = np.clip(np.round(tc * 31.0).astype(np.int32), 0, 31)
     else:
         max_index = len(vision_chars) - 1
         tile_idx = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
         tile_idx[tile_idx == 0] = -1
 
-    if color_mode:
-        out_rgb = np.zeros((win_h, win_w, 3), dtype=np.float32)
-    else:
-        out_rgb = np.full((win_h, win_w, 3), np.array(_GRAY_BASE_RGB, dtype=np.float32), dtype=np.float32)
+    out_rgb = np.zeros((win_h, win_w, 3), dtype=np.float32)
     tile_w = win_w / max(1e-6, vis_cols)
     tile_h = win_h / max(1e-6, vis_rows)
     reveal_alpha = _compute_emoji_reveal_alpha(zoom)
@@ -1165,27 +1073,13 @@ def _render_deep_vision_texture(
 
         for c_i, tx in enumerate(range(ix_start, ix_end + 1)):
             c_slot = int(tile_idx[r_i, c_i])
-            if c_slot < 0 or (use_gray_halftone and c_slot == 0):
+            if c_slot < 0:
                 continue
             dx = ((tx - tx0) / vis_cols) * win_w
             ix0 = max(0, int(math.floor(dx)))
             ix1 = min(win_w, int(math.ceil(dx + tile_w)))
             cw_dst = ix1 - ix0
             if cw_dst <= 0:
-                continue
-
-            if use_gray_halftone:
-                ht_u8 = hi_gray_ht[c_slot]
-                th_h, tw_h = ht_u8.shape
-                sx_sc = tile_w / max(1, tw_h)
-                sy_sc = tile_h / max(1, th_h)
-                m_aff = np.array([[sx_sc, 0.0, dx - ix0], [0.0, sy_sc, dy - iy0]], dtype=np.float32)
-                interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_CUBIC
-                w_ht = cv2.warpAffine(ht_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-                a_s = (w_ht.astype(np.float32) / 255.0)[:, :, None]
-                fg_top = np.array(_GRAY_TOP_RGB, dtype=np.float32)[None, None, :]
-                bg_slate = np.array(_GRAY_BASE_RGB, dtype=np.float32)[None, None, :]
-                out_rgb[iy0:iy1, ix0:ix1] = bg_slate * (1.0 - a_s) + fg_top * a_s
                 continue
 
             if hi_word_block is not None:
@@ -1223,14 +1117,6 @@ def _render_deep_vision_texture(
                 w_col = cv2.warpAffine(col_rgba, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
                 a_c = (w_col[:, :, 3].astype(np.float32) * (tok_rev / 255.0))[:, :, None]
                 e_rgb = w_col[:, :, :3].astype(np.float32)
-                if not color_mode:
-                    el = (0.299 * e_rgb[:, :, 0] + 0.587 * e_rgb[:, :, 1] + 0.114 * e_rgb[:, :, 2]) / 255.0
-                    el_c = np.clip((el - 0.03) / 0.93, 0.0, 1.0) ** 0.96
-                    e_rgb = np.stack([
-                        _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * el_c,
-                        _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * el_c,
-                        _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * el_c,
-                    ], axis=-1).astype(np.float32)
                 roi = (1.0 - a_c) * roi + a_c * e_rgb
 
             out_rgb[iy0:iy1, ix0:ix1] = roi
@@ -1343,18 +1229,12 @@ def render_vision_frame(
             b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
             rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
             color_grid = rgb.astype(np.uint16)
-            bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
         else:
             raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-            tc = np.clip((raw_gray - 0.03) / 0.93, 0.0, 1.0) ** 0.96
-            gray = np.clip(np.round(tc * 255.0), 0, 255).astype(np.uint8)
-            color_grid = np.clip(np.round(np.stack([
-                _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * tc,
-                _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * tc,
-                _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * tc,
-            ], axis=-1)), 0, 255).astype(np.uint16)
-            bg_vec = np.array(_GRAY_BASE_RGB, dtype=np.float32).reshape((1, 1, 1, 1, 3))
+            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+            color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
+        bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
         if is_custom:
             k_len = max(1, int(glyph_masks.shape[0]))
             col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
@@ -1380,33 +1260,14 @@ def render_vision_frame(
                 cell_rgba = padded_rgba[lookup_idx].astype(np.float32)
                 e_rgb = cell_rgba[:, :, :, :, :3]
                 if not color_mode:
-                    el = (0.299 * e_rgb[:, :, :, :, 0] + 0.587 * e_rgb[:, :, :, :, 1] + 0.114 * e_rgb[:, :, :, :, 2]) / 255.0
-                    el_c = np.clip((el - 0.03) / 0.93, 0.0, 1.0) ** 0.96
-                    e_rgb = np.stack([
-                        _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * el_c,
-                        _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * el_c,
-                        _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * el_c,
-                    ], axis=-1).astype(np.float32)
+                    el = (0.299 * e_rgb[:, :, :, :, 0] + 0.587 * e_rgb[:, :, :, :, 1] + 0.114 * e_rgb[:, :, :, :, 2])[:, :, :, :, None]
+                    e_rgb = np.broadcast_to(el, e_rgb.shape)
                 col_a = (cell_rgba[:, :, :, :, 3:4] * (reveal_a / 255.0)) * cell_is_c[:, :, None, None, None]
                 lit_f = sil_lit * (1.0 - col_a) + e_rgb * col_a
                 base_img = np.clip(np.round(lit_f), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
-            elif color_mode:
+            else:
                 lit = (cell_masks[:, :, :, :, None].astype(np.int32) * color_grid[:, :, None, None, :].astype(np.int32) + 127) // 255
                 base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
-            else:
-                eff_m = cell_masks[:, :, :, :, None].astype(np.float32) / 255.0
-                lit_f = bg_vec * (1.0 - eff_m) + color_grid[:, :, None, None, :].astype(np.float32) * eff_m
-                base_img = np.clip(np.round(lit_f), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
-        elif not color_mode:
-            ht_masks = _get_gray_halftone_masks(cell_w, cell_h, 32)
-            idx_grid = np.clip(np.round(tc * 31.0).astype(np.int32), 0, 31)
-            cell_w_arr = ht_masks[idx_grid].astype(np.float32) / 255.0
-            lit_rgb = np.stack([
-                _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * cell_w_arr,
-                _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * cell_w_arr,
-                _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * cell_w_arr,
-            ], axis=-1)
-            base_img = np.clip(np.round(lit_rgb), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
         else:
             max_index = len(vision_chars) - 1
             idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
@@ -1424,7 +1285,7 @@ def render_vision_frame(
 
     out_img = base_img
 
-    surface.fill((0, 0, 0) if color_mode else tuple(int(v) for v in _GRAY_BASE_RGB))
+    surface.fill((0, 0, 0))
     out_w = cols * cell_w
     out_h = rows * cell_h
     vision_pg = pygame.image.frombuffer(out_img.tobytes(), (out_w, out_h), "RGB")
@@ -1465,13 +1326,8 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
         color_grid = rgb.astype(np.uint16)
     else:
         raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        tc = np.clip((raw_gray - 0.03) / 0.93, 0.0, 1.0) ** 0.96
-        gray = np.clip(np.round(tc * 255.0), 0, 255).astype(np.uint8)
-        color_grid = np.clip(np.round(np.stack([
-            _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * tc,
-            _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * tc,
-            _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * tc,
-        ], axis=-1)), 0, 255).astype(np.uint16)
+        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+        color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
     c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
     c_tokens = parse_custom_glyph_tokens(c_str)
@@ -1482,36 +1338,16 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
         idx_grid[gray <= 6] = k_len
         padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
         cell_masks = padded_masks[idx_grid]
-        if not settings.grayscale:
-            lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
-            out_rgb = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
-        else:
-            eff_m = cell_masks[:, :, :, :, None].astype(np.float32) / 255.0
-            bg_v = np.array(_GRAY_BASE_RGB, dtype=np.float32).reshape((1, 1, 1, 1, 3))
-            lit_f = bg_v * (1.0 - eff_m) + color_grid[:, :, None, None, :].astype(np.float32) * eff_m
-            out_rgb = np.clip(np.round(lit_f), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
-    elif settings.grayscale:
-        ht_masks = _get_gray_halftone_masks(cell_w, cell_h, 32)
-        idx_grid = np.clip(np.round(tc * 31.0).astype(np.int32), 0, 31)
-        cell_w_arr = ht_masks[idx_grid].astype(np.float32) / 255.0
-        lit_rgb = np.stack([
-            _GRAY_BASE_RGB[0] + _GRAY_DELTA_RGB[0] * cell_w_arr,
-            _GRAY_BASE_RGB[1] + _GRAY_DELTA_RGB[1] * cell_w_arr,
-            _GRAY_BASE_RGB[2] + _GRAY_DELTA_RGB[2] * cell_w_arr,
-        ], axis=-1)
-        out_rgb = np.clip(np.round(lit_rgb), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
     else:
         max_index = len(VISION_CHARS) - 1
         idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
         cell_masks = glyph_masks[idx_grid]
-        lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
-        out_rgb = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+
+    lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
+    out_rgb = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
     bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
     if exact_size is not None and (bgr.shape[1] != ew or bgr.shape[0] != eh):
-        if settings.grayscale:
-            canvas = np.full((eh, ew, 3), np.array([int(_GRAY_BASE_RGB[2]), int(_GRAY_BASE_RGB[1]), int(_GRAY_BASE_RGB[0])], dtype=np.uint8), dtype=np.uint8)
-        else:
-            canvas = np.zeros((eh, ew, 3), dtype=np.uint8)
+        canvas = np.zeros((eh, ew, 3), dtype=np.uint8)
         ox = max(0, (ew - bgr.shape[1]) // 2)
         oy = max(0, (eh - bgr.shape[0]) // 2)
         cw_c = min(ew - ox, bgr.shape[1])
@@ -1669,13 +1505,10 @@ def apply_image_processing(frame_bgr, settings):
         blurred = cv2.GaussianBlur(work, (0, 0), sigmaX=1.2)
         work = cv2.addWeighted(work, 1.0 + settings.sharpness * 0.95, blurred, -settings.sharpness * 0.95, 0)
 
-    # 4. Grayscale (cool platinum-slate monochrome & halftone lattice texture when Vision OFF)
+    # 4. Grayscale
     if settings.grayscale:
-        if getattr(settings, "vision_mode", True):
-            gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
-            work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        else:
-            work = _apply_cool_gray_halftone_bgr(work)
+        gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+        work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
     return work
 
