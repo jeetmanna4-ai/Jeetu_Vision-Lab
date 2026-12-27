@@ -50,25 +50,27 @@ LEFT_SIDEBAR_W = 212
 RIGHT_SIDEBAR_W = 300
 CONTROL_BAR_H = 52
 
-# Professional Dark Desktop Palette (Windows 11 Studio)
-COL_BG = (15, 17, 23)           # #0F1117
-COL_PANEL = (22, 25, 34)        # #161922
-COL_CARD = (29, 33, 45)         # #1D212D
-COL_CARD_HOVER = (38, 43, 58)   # #262B3A
-COL_BORDER = (46, 52, 70)       # #2E3446
-COL_BORDER_LIGHT = (68, 77, 102)
-COL_ACCENT = (59, 130, 246)     # #3B82F6
-COL_ACCENT_HOVER = (96, 165, 250)
-COL_ACCENT_SOFT = (28, 46, 82)
-COL_GREEN = (34, 197, 94)       # #22C55E
-COL_GREEN_SOFT = (22, 54, 38)
+# Transparent Frosted Glass Dashboard Palette (Obsidian + Cyan/Indigo Studio)
+COL_BG = (6, 10, 20)            # #060A14
+COL_PANEL = (14, 24, 46)        # #0E182E (blitted with alpha)
+COL_CARD = (24, 39, 70)         # #182746 (blitted with alpha)
+COL_CARD_HOVER = (38, 61, 108)  # #263D6C
+COL_BORDER = (52, 74, 118)      # subtle glass rim
+COL_BORDER_LIGHT = (98, 136, 198)
+COL_GLASS_RIM = (148, 187, 255)
+COL_ACCENT = (14, 165, 233)     # #0EA5E9 (Luminous Sky-Cyan)
+COL_ACCENT_HOVER = (56, 189, 248)
+COL_ACCENT_SOFT = (18, 48, 86)
+COL_INDIGO = (99, 102, 241)     # #6366F1
+COL_GREEN = (16, 185, 129)      # #10B981
+COL_GREEN_SOFT = (14, 52, 44)
 COL_AMBER = (245, 158, 11)      # #F59E0B
-COL_RED = (239, 68, 68)         # #EF4444
-COL_RED_SOFT = (66, 28, 32)
+COL_RED = (244, 63, 94)         # #F43F5E
+COL_RED_SOFT = (66, 22, 38)
 COL_TEXT = (241, 245, 249)      # #F1F5F9
-COL_TEXT_MUTED = (148, 163, 184)
+COL_TEXT_MUTED = (159, 176, 199)
 COL_TEXT_DIM = (100, 116, 139)
-COL_TRACK = (45, 52, 70)
+COL_TRACK = (46, 66, 106)
 
 
 # ===========================================================================
@@ -657,13 +659,13 @@ def _make_mini_reset_button(size, modified=False, hovered=False):
     bw = scale * 1.15
 
     if modified:
-        fill = (188, 42, 52, 255) if hovered else (68, 28, 35, 255)
-        border = (254, 150, 150, 255) if hovered else (239, 78, 78, 255)
-        fg = (255, 255, 255, 255) if hovered else (254, 208, 208, 255)
+        fill = (210, 38, 72, 228) if hovered else (110, 22, 46, 185)
+        border = (253, 164, 175, 255) if hovered else (244, 63, 94, 235)
+        fg = (255, 255, 255, 255) if hovered else (254, 205, 211, 255)
     else:
-        fill = (44, 52, 72, 255) if hovered else (30, 35, 48, 255)
-        border = (96, 165, 250, 255) if hovered else (62, 72, 96, 255)
-        fg = (241, 245, 249, 255) if hovered else (172, 184, 206, 255)
+        fill = (46, 72, 122, 195) if hovered else (24, 39, 70, 156)
+        border = (56, 189, 248, 255) if hovered else (148, 187, 255, 76)
+        fg = (241, 245, 249, 255) if hovered else (188, 208, 234, 255)
 
     d.ellipse([pad, pad, S - pad, S - pad], fill=fill, outline=border, width=max(2, int(round(bw))))
     _draw_reset_vector(d, c + S * 0.02, c, S * 0.24, max(3, int(round(S * 0.078))), fg)
@@ -797,9 +799,34 @@ def _make_slider_knob(radius, active=False):
         d.ellipse([c - gr, c - gr, c + gr, c + gr], fill=(*COL_ACCENT, 80))
 
     d.ellipse([c - r, c - r, c + r, c + r], fill=(*COL_TEXT, 255))
-    d.ellipse([c - r, c - r, c + r, c + r], outline=(*COL_ACCENT, 255), width=2 * scale)
+    d.ellipse([c - r, c - r, c + r, c + r], outline=(*COL_ACCENT_HOVER, 255), width=2 * scale)
     img = img.resize((size, size), Image.LANCZOS)
     return _pil_to_surface(img), size // 2
+
+
+def make_ambient_backdrop(w, h):
+    """Build a cached deep obsidian studio backdrop with radial cyan/indigo/emerald glows & precision grid."""
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    xn = x / max(1, w)
+    yn = y / max(1, h)
+    canvas = np.zeros((h, w, 3), dtype=np.float32)
+    canvas[:, :, 0] = 6.0
+    canvas[:, :, 1] = 10.0
+    canvas[:, :, 2] = 20.0
+
+    # Ambient luminous dashboard radial glows
+    g1 = np.exp(-(((xn - 0.12) * 1.45) ** 2 + ((yn - 0.14) * 1.75) ** 2) * 3.4)
+    g2 = np.exp(-(((xn - 0.88) * 1.45) ** 2 + ((yn - 0.18) * 1.75) ** 2) * 3.4)
+    g3 = np.exp(-(((xn - 0.52) * 1.35) ** 2 + ((yn - 0.92) * 1.85) ** 2) * 3.8)
+    for ch_idx, (c1, c2, c3) in enumerate(((14.0, 99.0, 16.0), (165.0, 102.0, 185.0), (233.0, 241.0, 129.0))):
+        canvas[:, :, ch_idx] += g1 * (c1 * 0.25) + g2 * (c2 * 0.23) + g3 * (c3 * 0.15)
+
+    # Subtle 34px translucent telemetry micro-grid
+    grid_mask = ((np.arange(h)[:, None] % 34) == 0) | ((np.arange(w)[None, :] % 34) == 0)
+    canvas[grid_mask] += np.array([7.0, 10.0, 16.0], dtype=np.float32)
+
+    rgb = np.clip(canvas, 0, 255).astype(np.uint8)
+    return pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB").convert()
 
 
 class UIKit:
@@ -817,6 +844,8 @@ class UIKit:
         }
         self._text_cache = {}
         self._box_cache = {}
+        self._glass_cache = {}
+        self._backdrop_cache = {}
         self.knob_idle = _make_slider_knob(7, active=False)
         self.knob_active = _make_slider_knob(8, active=True)
         self.mini_reset_buttons = {
@@ -860,7 +889,38 @@ class UIKit:
             self.icons[(name, color)] = surf
         return surf
 
+    def backdrop(self, w, h):
+        surf = self._backdrop_cache.get((w, h))
+        if surf is None:
+            self._backdrop_cache.clear()
+            surf = make_ambient_backdrop(w, h)
+            self._backdrop_cache[(w, h)] = surf
+        return surf
+
+    def glass_rect(self, surf, rect, radius, fill_rgba, border_rgba=None, border_w=1, top_glint=True):
+        if rect.w <= 0 or rect.h <= 0:
+            return
+        key = ("g", rect.w, rect.h, radius, tuple(fill_rgba), tuple(border_rgba) if border_rgba else None, border_w, top_glint)
+        gs = self._glass_cache.get(key)
+        if gs is None:
+            if len(self._glass_cache) > 640:
+                self._glass_cache.clear()
+            gs = pygame.Surface((rect.w, rect.h), pygame.SRCALPHA)
+            pygame.draw.rect(gs, fill_rgba, (0, 0, rect.w, rect.h), border_radius=radius)
+            if top_glint and rect.w > 12 and rect.h > 8 and radius * 2 < rect.h:
+                inset = max(4, min(radius, rect.w // 4))
+                pygame.draw.line(gs, (255, 255, 255, 26), (inset, 1), (rect.w - 1 - inset, 1), 1)
+            if border_rgba is not None and border_w > 0:
+                pygame.draw.rect(gs, border_rgba, (0, 0, rect.w, rect.h), border_w, border_radius=radius)
+            self._glass_cache[key] = gs
+        surf.blit(gs, rect.topleft)
+
     def rounded_rect(self, surf, rect, radius, fill, border=None, border_w=1):
+        if len(fill) == 4 or (border is not None and len(border) == 4):
+            f4 = fill if len(fill) == 4 else (*fill, 255)
+            b4 = None if border is None else (border if len(border) == 4 else (*border, 255))
+            self.glass_rect(surf, rect, radius, f4, b4, border_w, top_glint=False)
+            return
         pygame.draw.rect(surf, fill, rect, border_radius=radius)
         if border is not None and border_w > 0:
             pygame.draw.rect(surf, border, rect, border_w, border_radius=radius)
@@ -882,28 +942,29 @@ class UIKit:
 
 def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hovered=False, enabled=True):
     if not enabled:
-        bg, border, fg = (26, 30, 40), COL_BORDER, COL_TEXT_DIM
+        bg, border, fg = (15, 23, 42, 92), (148, 187, 255, 26), COL_TEXT_DIM
     elif variant == "primary":
-        bg = COL_ACCENT_HOVER if hovered else COL_ACCENT
-        border = COL_ACCENT_HOVER
-        fg = COL_TEXT
+        bg = (56, 189, 248, 220) if hovered else (24, 138, 238, 208)
+        border = (186, 230, 253, 195) if hovered else (125, 211, 252, 165)
+        fg = (255, 255, 255)
     elif variant == "danger":
-        bg = (165, 38, 48) if hovered else (66, 28, 34)
-        border = (252, 130, 130) if hovered else COL_RED
-        fg = (255, 255, 255) if hovered else (254, 206, 206)
+        bg = (225, 29, 72, 132) if hovered else (159, 18, 57, 74)
+        border = (253, 164, 175, 195) if hovered else (244, 63, 94, 135)
+        fg = (255, 255, 255) if hovered else (254, 205, 211)
     elif variant == "active":
-        bg = COL_ACCENT_SOFT
-        border = COL_ACCENT
-        fg = COL_TEXT
+        bg = (14, 165, 233, 62)
+        border = (56, 189, 248, 175)
+        fg = (224, 242, 254)
     else:
-        bg = COL_CARD_HOVER if hovered else COL_CARD
-        border = COL_BORDER_LIGHT if hovered else COL_BORDER
+        bg = (38, 61, 108, 138) if hovered else (24, 39, 70, 104)
+        border = (56, 189, 248, 122) if hovered else (148, 187, 255, 44)
         fg = COL_TEXT
 
-    ui.rounded_rect(screen, rect, 7, bg, border, 1)
+    ui.glass_rect(screen, rect, 8, bg, border, 1, top_glint=enabled)
     txt = ui.text(label, "semi", fg)
     if icon_name:
-        ic = ui.icon(icon_name, fg)
+        ic_col = COL_ACCENT_HOVER if variant == "active" else fg
+        ic = ui.icon(icon_name, ic_col)
         total_w = ic.get_width() + 7 + txt.get_width()
         sx = rect.centerx - total_w // 2
         screen.blit(ic, (sx, rect.centery - ic.get_height() // 2))
@@ -913,9 +974,13 @@ def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hove
 
 
 def draw_toggle_row(screen, ui, rect, label, checked, hovered=False):
-    bg = COL_CARD_HOVER if hovered else COL_CARD
-    border = COL_ACCENT if checked else (COL_BORDER_LIGHT if hovered else COL_BORDER)
-    ui.rounded_rect(screen, rect, 7, bg, border, 1)
+    if checked:
+        bg = (14, 165, 233, 46)
+        border = (56, 189, 248, 150)
+    else:
+        bg = (38, 61, 108, 132) if hovered else (24, 39, 70, 98)
+        border = (148, 187, 255, 76) if hovered else (148, 187, 255, 40)
+    ui.glass_rect(screen, rect, 8, bg, border, 1)
 
     lbl = ui.text(label, "body", COL_TEXT if checked else COL_TEXT_MUTED)
     screen.blit(lbl, (rect.x + 11, rect.centery - lbl.get_height() // 2))
@@ -972,9 +1037,8 @@ def draw_slider(
     return track, pygame.Rect(track.x - 8, track.y - 12, track.w + 16, 30), mini_rect
 
 
-def draw_histogram(screen, rect, hist_tuple):
-    pygame.draw.rect(screen, (14, 16, 22), rect, border_radius=7)
-    pygame.draw.rect(screen, COL_BORDER, rect, 1, border_radius=7)
+def draw_histogram(screen, ui, rect, hist_tuple):
+    ui.glass_rect(screen, rect, 9, (6, 12, 24, 124), (148, 187, 255, 42), 1)
     if not hist_tuple:
         return
     r_h, g_h, b_h, l_h = hist_tuple
@@ -983,7 +1047,7 @@ def draw_histogram(screen, rect, hist_tuple):
     gw = rect.w - pad * 2
     gh = rect.h - pad * 2
     bins = len(l_h)
-    for arr, col in ((r_h, (239, 68, 68)), (g_h, (34, 197, 94)), (b_h, (59, 130, 246)), (l_h, (226, 232, 240))):
+    for arr, col in ((r_h, (244, 63, 94)), (g_h, (16, 185, 129)), (b_h, (56, 189, 248)), (l_h, (226, 232, 240))):
         pts = []
         for i in range(bins):
             x = rect.x + pad + int(round(i / max(1, bins - 1) * gw))
@@ -1718,36 +1782,42 @@ def run_viewer(color_mode=True):
                 reprocess_current()
 
         # ---------------------------------------------------------------
-        # Render Screen
+        # Render Transparent Frosted Glass Dashboard Screen
         # ---------------------------------------------------------------
-        screen.fill(COL_BG)
+        screen.blit(ui.backdrop(win_w, win_h), (0, 0))
         clickable_rects.clear()
         slider_hit_rects.clear()
 
         if screen_mode == "upload":
-            # Top Header
-            pygame.draw.rect(screen, COL_PANEL, (0, 0, win_w, TOPBAR_H))
-            pygame.draw.line(screen, COL_BORDER, (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            # Translucent Glass Top Header
+            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (14, 24, 46, 152), None, 0, top_glint=False)
+            pygame.draw.line(screen, (68, 96, 146), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            pygame.draw.circle(screen, COL_ACCENT_HOVER, (22, TOPBAR_H // 2), 4)
             t1 = ui.text("Jeetu Vision Lab", "h2", COL_TEXT)
             t2 = ui.text("Image & Video Analysis Platform", "small", COL_TEXT_MUTED)
-            screen.blit(t1, (20, TOPBAR_H // 2 - t1.get_height() // 2))
-            screen.blit(t2, (34 + t1.get_width(), TOPBAR_H // 2 - t2.get_height() // 2))
+            screen.blit(t1, (34, TOPBAR_H // 2 - t1.get_height() // 2))
+            screen.blit(t2, (48 + t1.get_width(), TOPBAR_H // 2 - t2.get_height() // 2))
 
             card_w = min(860, win_w - 80)
             card_h = min(560, win_h - 120)
             card = pygame.Rect((win_w - card_w) // 2, TOPBAR_H + (win_h - TOPBAR_H - card_h) // 2, card_w, card_h)
-            ui.rounded_rect(screen, card, 12, COL_PANEL, COL_BORDER, 1)
+            ui.glass_rect(screen, card, 14, (14, 24, 46, 144), (148, 187, 255, 44), 1)
 
             if raw_frame is None:
                 drop_rect = card.inflate(-48, -48)
                 is_hov = drop_rect.collidepoint(mouse_pos)
-                ui.rounded_rect(screen, drop_rect, 10, COL_CARD if not is_hov else COL_CARD_HOVER,
-                                COL_ACCENT if is_hov else COL_BORDER_LIGHT, 1)
+                ui.glass_rect(
+                    screen,
+                    drop_rect,
+                    12,
+                    (28, 48, 86, 128) if is_hov else (18, 30, 56, 102),
+                    (56, 189, 248, 165) if is_hov else (148, 187, 255, 58),
+                    1,
+                )
                 clickable_rects["up_drop"] = drop_rect
 
                 cx, cy = drop_rect.centerx, drop_rect.centery - 34
-                pygame.draw.circle(screen, COL_ACCENT_SOFT, (cx, cy), 42)
-                pygame.draw.circle(screen, COL_ACCENT, (cx, cy), 42, 1)
+                ui.glass_rect(screen, pygame.Rect(cx - 42, cy - 42, 84, 84), 42, (14, 165, 233, 56), (56, 189, 248, 155), 1)
                 screen.blit(ui.upload_hero, (cx - ui.upload_hero.get_width() // 2, cy - ui.upload_hero.get_height() // 2))
 
                 ht = ui.text("Upload Image or Video for Analysis", "h1", COL_TEXT)
@@ -1761,9 +1831,9 @@ def run_viewer(color_mode=True):
                 draw_button(screen, ui, btn_r, "Choose File", "upload", "primary", btn_r.collidepoint(mouse_pos))
                 clickable_rects["up_browse"] = btn_r
             else:
-                # Large preview area with detected type, Remove, Replace, and Open Workspace
+                # Large transparent preview stage with detected type, Remove, Replace, and Open Workspace
                 prev_box = pygame.Rect(card.x + 24, card.y + 20, card.w - 48, card.h - 116)
-                ui.rounded_rect(screen, prev_box, 8, (10, 12, 16), COL_BORDER, 1)
+                ui.glass_rect(screen, prev_box, 10, (6, 11, 22, 140), (148, 187, 255, 42), 1)
                 frect = compute_fit_rect(raw_frame.shape[1], raw_frame.shape[0], prev_box.inflate(-16, -16))
                 up_key = (id(raw_frame), frect.size)
                 if upload_preview_cache.get("key") != up_key:
@@ -1788,17 +1858,18 @@ def run_viewer(color_mode=True):
                 clickable_rects["up_open"] = r_open
 
         else:
-            # --- 3-Pane Main Workspace ---
-            # 1. Top Header Bar
-            pygame.draw.rect(screen, COL_PANEL, (0, 0, win_w, TOPBAR_H))
-            pygame.draw.line(screen, COL_BORDER, (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            # --- 3-Pane Transparent Glass Dashboard Workspace ---
+            # 1. Floating Translucent Top Header Bar
+            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (14, 24, 46, 152), None, 0, top_glint=False)
+            pygame.draw.line(screen, (68, 96, 146), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            pygame.draw.circle(screen, COL_ACCENT_HOVER, (18, TOPBAR_H // 2), 4)
             brand = ui.text("Jeetu Vision Lab", "h2", COL_TEXT)
-            screen.blit(brand, (16, TOPBAR_H // 2 - brand.get_height() // 2))
+            screen.blit(brand, (29, TOPBAR_H // 2 - brand.get_height() // 2))
 
             kind_tag = "IMAGE" if is_image else "VIDEO"
-            badge_r = pygame.Rect(brand.get_width() + 28, 13, 52, 22)
-            ui.rounded_rect(screen, badge_r, 5, COL_ACCENT_SOFT, COL_ACCENT, 1)
-            bt = ui.text(kind_tag, "badge", COL_ACCENT_HOVER)
+            badge_r = pygame.Rect(brand.get_width() + 40, 13, 52, 22)
+            ui.glass_rect(screen, badge_r, 6, (14, 165, 233, 48), (56, 189, 248, 145), 1)
+            bt = ui.text(kind_tag, "badge", (186, 230, 253))
             screen.blit(bt, (badge_r.centerx - bt.get_width() // 2, badge_r.centery - bt.get_height() // 2))
 
             # Top-right High-Quality Save button
@@ -1821,15 +1892,14 @@ def run_viewer(color_mode=True):
                     prog = bg_progress
                     lbl = bg_task_label
                 pbar = pygame.Rect(r_save.x - 156, 18, 140, 12)
-                ui.rounded_rect(screen, pbar, 6, COL_TRACK, COL_BORDER)
+                ui.glass_rect(screen, pbar, 6, (30, 44, 74, 160), (148, 187, 255, 65), 1)
                 pygame.draw.rect(screen, COL_GREEN, (pbar.x, pbar.y, max(6, int(pbar.w * prog)), pbar.h), border_radius=6)
                 pt = ui.text(f"{lbl} {int(prog * 100)}%", "small", COL_TEXT_MUTED)
                 screen.blit(pt, (pbar.x - pt.get_width() - 10, 16))
 
-            # 2. Left Sidebar
-            left_rect = pygame.Rect(0, TOPBAR_H, LEFT_SIDEBAR_W, win_h - TOPBAR_H)
-            pygame.draw.rect(screen, COL_PANEL, left_rect)
-            pygame.draw.line(screen, COL_BORDER, (left_rect.right - 1, TOPBAR_H), (left_rect.right - 1, win_h), 1)
+            # 2. Floating Frosted Glass Left Sidebar
+            left_card = pygame.Rect(8, TOPBAR_H + 8, LEFT_SIDEBAR_W - 14, win_h - TOPBAR_H - 16)
+            ui.glass_rect(screen, left_card, 12, (14, 24, 46, 144), (148, 187, 255, 44), 1)
 
             nav_items = [
                 ("nav_upload", "Upload / Replace", "upload", False),
@@ -1838,31 +1908,30 @@ def run_viewer(color_mode=True):
                 ("nav_changes", "Changes", "changes", active_tab == "changes"),
                 ("nav_settings", "Settings", "settings", active_tab == "settings"),
             ]
-            ny = TOPBAR_H + 16
+            ny = TOPBAR_H + 20
             for key, label, icon_name, is_active in nav_items:
-                nr = pygame.Rect(12, ny, LEFT_SIDEBAR_W - 24, 38)
+                nr = pygame.Rect(16, ny, LEFT_SIDEBAR_W - 30, 38)
                 hov = nr.collidepoint(mouse_pos)
                 draw_button(screen, ui, nr, label, icon_name, "active" if is_active else "default", hov)
                 clickable_rects[key] = nr
                 ny += 46
 
             # Remove file button + Prominent RESET button at bottom of Left Sidebar
-            r_rem_ws = pygame.Rect(12, win_h - 102, LEFT_SIDEBAR_W - 24, 36)
-            r_rst_ws = pygame.Rect(12, win_h - 56, LEFT_SIDEBAR_W - 24, 40)
+            r_rem_ws = pygame.Rect(16, win_h - 104, LEFT_SIDEBAR_W - 30, 36)
+            r_rst_ws = pygame.Rect(16, win_h - 58, LEFT_SIDEBAR_W - 30, 40)
             can_reset = settings.has_active_changes() or abs(current_zoom - DEFAULT_ZOOM) > 0.005
             draw_button(screen, ui, r_rem_ws, "Remove File", "trash", "default", r_rem_ws.collidepoint(mouse_pos))
             draw_button(screen, ui, r_rst_ws, "RESET", "reset", "danger", r_rst_ws.collidepoint(mouse_pos), enabled=can_reset)
             clickable_rects["nav_remove"] = r_rem_ws
             clickable_rects["nav_reset"] = r_rst_ws
 
-            # 3. Right Sidebar
-            right_rect = pygame.Rect(win_w - RIGHT_SIDEBAR_W, TOPBAR_H, RIGHT_SIDEBAR_W, win_h - TOPBAR_H)
-            pygame.draw.rect(screen, COL_PANEL, right_rect)
-            pygame.draw.line(screen, COL_BORDER, (right_rect.left, TOPBAR_H), (right_rect.left, win_h), 1)
+            # 3. Floating Frosted Glass Right Inspector Card
+            right_card = pygame.Rect(win_w - RIGHT_SIDEBAR_W + 6, TOPBAR_H + 8, RIGHT_SIDEBAR_W - 14, win_h - TOPBAR_H - 16)
+            ui.glass_rect(screen, right_card, 12, (14, 24, 46, 144), (148, 187, 255, 44), 1)
 
-            rx = right_rect.x + 16
-            rw = RIGHT_SIDEBAR_W - 32
-            ry = TOPBAR_H + 16
+            rx = right_card.x + 12
+            rw = right_card.w - 24
+            ry = TOPBAR_H + 20
 
             tab_titles = {
                 "changes": "Changes & Controls",
@@ -1950,7 +2019,7 @@ def run_viewer(color_mode=True):
 
             elif active_tab == "analysis" and analysis_data is not None:
                 h_rect = pygame.Rect(rx, ry, rw, 128)
-                draw_histogram(screen, h_rect, analysis_data["hist"])
+                draw_histogram(screen, ui, h_rect, analysis_data["hist"])
                 ry += 142
                 rows_info = [
                     ("Resolution", f"{analysis_data['width']} x {analysis_data['height']} px"),
@@ -1963,9 +2032,9 @@ def run_viewer(color_mode=True):
                 ]
                 for k_lbl, v_lbl in rows_info:
                     card_r = pygame.Rect(rx, ry, rw, 30)
-                    ui.rounded_rect(screen, card_r, 6, COL_CARD, COL_BORDER, 1)
+                    ui.glass_rect(screen, card_r, 8, (24, 39, 70, 108), (148, 187, 255, 42), 1)
                     screen.blit(ui.text(k_lbl, "small", COL_TEXT_MUTED), (rx + 10, card_r.centery - 7))
-                    vt = ui.text(v_lbl, "mono", COL_TEXT)
+                    vt = ui.text(v_lbl, "mono", (224, 242, 254))
                     screen.blit(vt, (card_r.right - vt.get_width() - 10, card_r.centery - vt.get_height() // 2))
                     ry += 36
 
@@ -2004,13 +2073,14 @@ def run_viewer(color_mode=True):
                 draw_button(screen, ui, b_rst_s, "Reset Settings", "reset", "danger", b_rst_s.collidepoint(mouse_pos), enabled=settings.has_settings_modified())
                 clickable_rects["btn_reset_settings"] = b_rst_s
 
-            # 4. Centre Workspace + Zoom/Status Bar
+            # 4. Translucent Centre Workspace Glass Card + Floating Control Bar
             ws_rect = pygame.Rect(
-                LEFT_SIDEBAR_W,
-                TOPBAR_H,
-                max(200, win_w - LEFT_SIDEBAR_W - RIGHT_SIDEBAR_W),
-                max(200, win_h - TOPBAR_H - CONTROL_BAR_H),
+                LEFT_SIDEBAR_W + 2,
+                TOPBAR_H + 8,
+                max(200, win_w - LEFT_SIDEBAR_W - RIGHT_SIDEBAR_W - 4),
+                max(200, win_h - TOPBAR_H - CONTROL_BAR_H - 16),
             )
+            ui.glass_rect(screen, ws_rect, 12, (8, 14, 28, 102), (148, 187, 255, 42), 1)
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
                 fast_draw = bool(active_slider or panning or zoom_animating or not is_image)
@@ -2021,15 +2091,14 @@ def run_viewer(color_mode=True):
                 )
                 vision_dirty = False
 
-            # Bottom Workspace Control Bar (Zoom + Status only)
-            cbar = pygame.Rect(LEFT_SIDEBAR_W, win_h - CONTROL_BAR_H, ws_rect.w, CONTROL_BAR_H)
-            pygame.draw.rect(screen, COL_PANEL, cbar)
-            pygame.draw.line(screen, COL_BORDER, (cbar.left, cbar.top), (cbar.right, cbar.top), 1)
+            # Floating Frosted Glass Bottom Workspace Control Dock
+            cbar = pygame.Rect(LEFT_SIDEBAR_W + 2, win_h - CONTROL_BAR_H, ws_rect.w, CONTROL_BAR_H - 8)
+            ui.glass_rect(screen, cbar, 12, (14, 24, 46, 152), (148, 187, 255, 44), 1)
 
-            bx = cbar.x + 14
+            bx = cbar.x + 12
             by = cbar.centery - 15
             r_zout = pygame.Rect(bx, by, 32, 30)
-            z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", COL_TEXT)
+            z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", (186, 230, 253))
             r_zin = pygame.Rect(r_zout.right + 12 + z_pct.get_width(), by, 32, 30)
             r_fit = pygame.Rect(r_zin.right + 8, by, 54, 30)
             r_100 = pygame.Rect(r_fit.right + 6, by, 60, 30)
@@ -2055,10 +2124,10 @@ def run_viewer(color_mode=True):
             error_timer -= 1
             es = ui.text(error_msg, "body", COL_TEXT)
             er = pygame.Rect((win_w - es.get_width() - 32) // 2, TOPBAR_H + 14, es.get_width() + 32, 34)
-            ui.rounded_rect(screen, er, 8, COL_RED_SOFT, COL_RED, 1)
+            ui.glass_rect(screen, er, 10, (159, 18, 57, 190), (251, 113, 133, 180), 1)
             screen.blit(es, (er.x + 16, er.centery - es.get_height() // 2))
 
-        screen.blit(credit_surf, (win_w - credit_surf.get_width() - 16, win_h - credit_surf.get_height() - 10))
+        screen.blit(credit_surf, (win_w - credit_surf.get_width() - 18, win_h - credit_surf.get_height() - 14))
         pygame.display.flip()
         clock.tick(TARGET_VIDEO_FPS)
 

@@ -837,7 +837,8 @@
     const hctx = el.histCanvas.getContext("2d");
     const hw = el.histCanvas.width;
     const hh = el.histCanvas.height;
-    hctx.fillStyle = "#0e1016";
+    hctx.clearRect(0, 0, hw, hh);
+    hctx.fillStyle = "rgba(6, 11, 22, 0.36)";
     hctx.fillRect(0, 0, hw, hh);
     let maxVal = 1;
     for (let i = 0; i < 64; i++) {
@@ -951,8 +952,7 @@
         })()
       : baseFit;
     const vctx = el.viewerCanvas.getContext("2d");
-    vctx.fillStyle = "#0f1117";
-    vctx.fillRect(0, 0, cw, ch);
+    vctx.clearRect(0, 0, cw, ch);
 
     // Determine visible region in source image (viewport culling enables smooth 200x deep zoom!)
     let sx = 0, sy = 0, sw = fw, sh = fh;
@@ -1005,7 +1005,7 @@
       vctx.drawImage(outCanvas, fit.x, fit.y, fit.w, fit.h);
     }
 
-    vctx.strokeStyle = "#2e3446";
+    vctx.strokeStyle = "rgba(148, 187, 255, 0.24)";
     vctx.lineWidth = 1;
     vctx.strokeRect(fit.x + 0.5, fit.y + 0.5, fit.w - 1, fit.h - 1);
   }
