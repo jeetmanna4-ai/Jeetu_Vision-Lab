@@ -14,197 +14,6 @@
   const ZOOM_STEP = 1.22;
   const ZOOM_LOG_RATIO = Math.log(MAX_ZOOM / MIN_ZOOM);
 
-  // ---------------- Reference ZIP Effect & 117 Languages Data ----------------
-  const TRAIL_LIFE = 1.5; // exact seconds from i-love-you-portrait-main
-  const MAX_TRAIL_POINTS = 72;
-
-  const ILY_RTL_SCRIPTS = new Set(["arabic", "urdu", "hebrew"]);
-  const ILY_LAYOUT_LABELS = {
-    rows: "Grid Rows",
-    spiral: "Spiral",
-    scatter: "Scatter",
-    arcs: "Wave Arcs",
-    frame: "Border Frame",
-  };
-
-  // All 117 unique [Language, Phrase, Script] tuples from reference phrases.json
-  const ILY_PHRASES = [
-    ["English", "I Love You", "latin"],
-    ["Hindi", "मैं तुमसे प्यार करता हूँ", "devanagari"],
-    ["Bengali", "আমি তোমাকে ভালোবাসি", "bengali"],
-    ["French", "Je t'aime", "latin"],
-    ["Spanish", "Te amo", "latin"],
-    ["Portuguese", "Eu te amo", "latin"],
-    ["Italian", "Ti amo", "latin"],
-    ["German", "Ich liebe dich", "latin"],
-    ["Japanese", "愛してる", "jp"],
-    ["Korean", "사랑해", "kr"],
-    ["Chinese (Simplified)", "我爱你", "sc"],
-    ["Arabic", "أحبك", "arabic"],
-    ["Russian", "Я тебя люблю", "latin"],
-    ["Turkish", "Seni seviyorum", "latin"],
-    ["Thai", "ฉันรักคุณ", "thai"],
-    ["Greek", "Σ' αγαπώ", "greek"],
-    ["Dutch", "Ik hou van jou", "latin"],
-    ["Indonesian", "Aku cinta kamu", "latin"],
-    ["Chinese (Traditional)", "我愛你", "tc"],
-    ["Marathi", "मी तुझ्यावर प्रेम करतो", "devanagari"],
-    ["Nepali", "म तिमीलाई माया गर्छु", "devanagari"],
-    ["Tamil", "நான் உன்னை காதலிக்கிறேன்", "tamil"],
-    ["Telugu", "నేను నిన్ను ప్రేమిస్తున్నాను", "telugu"],
-    ["Gujarati", "હું તને પ્રેમ કરું છું", "gujarati"],
-    ["Kannada", "ನಾನು ನಿನ್ನನ್ನು ಪ್ರೀತಿಸುತ್ತೇನೆ", "kannada"],
-    ["Malayalam", "ഞാൻ നിന്നെ സ്നേഹിക്കുന്നു", "malayalam"],
-    ["Punjabi", "ਮੈਂ ਤੈਨੂੰ ਪਿਆਰ ਕਰਦਾ ਹਾਂ", "gurmukhi"],
-    ["Odia", "ମୁଁ ତୁମକୁ ଭଲ ପାଏ", "oriya"],
-    ["Urdu", "میں تم سے محبت کرتا ہوں", "urdu"],
-    ["Persian", "دوستت دارم", "arabic"],
-    ["Hebrew", "אני אוהב אותך", "hebrew"],
-    ["Sinhala", "මම ඔයාට ආදරෙයි", "sinhala"],
-    ["Khmer", "ខ្ញុំស្រលាញ់អ្នក", "khmer"],
-    ["Armenian", "Ես քեզ սիրում եմ", "armenian"],
-    ["Georgian", "მიყვარხარ", "georgian"],
-    ["Amharic", "እወድሃለሁ", "ethiopic"],
-    ["Ukrainian", "Я тебе кохаю", "latin"],
-    ["Kazakh", "Мен сені сүйемін", "latin"],
-    ["Mongolian", "Би чамд хайртай", "latin"],
-    ["Vietnamese", "Anh yêu em", "latin"],
-    ["Filipino", "Mahal kita", "latin"],
-    ["Malay", "Saya cintakan awak", "latin"],
-    ["Swahili", "Nakupenda", "latin"],
-    ["Zulu", "Ngiyakuthanda", "latin"],
-    ["Polish", "Kocham cię", "latin"],
-    ["Czech", "Miluji tě", "latin"],
-    ["Hungarian", "Szeretlek", "latin"],
-    ["Romanian", "Te iubesc", "latin"],
-    ["Swedish", "Jag älskar dig", "latin"],
-    ["Norwegian", "Jeg elsker deg", "latin"],
-    ["Danish", "Jeg elsker dig", "latin"],
-    ["Finnish", "Minä rakastan sinua", "latin"],
-    ["Icelandic", "Ég elska þig", "latin"],
-    ["Irish", "Tá grá agam duit", "latin"],
-    ["Welsh", "Rwy'n dy garu di", "latin"],
-    ["Catalan", "T'estimo", "latin"],
-    ["Hawaiian", "Aloha au iā ʻoe", "latin"],
-    ["Māori", "Kei te aroha au ki a koe", "latin"],
-    ["Esperanto", "Mi amas vin", "latin"],
-    ["Sanskrit", "अहं त्वयि स्निह्यामि", "devanagari"],
-    ["Assamese", "মই তোমাক ভাল পাওঁ", "bengali"],
-    ["Korean (formal)", "사랑합니다", "kr"],
-    ["Lao", "ຂ້ອຍຮັກເຈົ້າ", "lao"],
-    ["Burmese", "ချစ်တယ်", "myanmar"],
-    ["Pashto", "زه تا سره مینه لرم", "arabic"],
-    ["Yiddish", "איך האָב דיך ליב", "hebrew"],
-    ["Afrikaans", "Ek het jou lief", "latin"],
-    ["Albanian", "Të dua", "latin"],
-    ["Basque", "Maite zaitut", "latin"],
-    ["Belarusian", "Я цябе кахаю", "latin"],
-    ["Bulgarian", "Обичам те", "latin"],
-    ["Croatian", "Volim te", "latin"],
-    ["Serbian", "Волим те", "latin"],
-    ["Macedonian", "Те сакам", "latin"],
-    ["Slovak", "Ľúbim ťa", "latin"],
-    ["Slovenian", "Ljubim te", "latin"],
-    ["Estonian", "Ma armastan sind", "latin"],
-    ["Latvian", "Es tevi mīlu", "latin"],
-    ["Lithuanian", "Aš tave myliu", "latin"],
-    ["Galician", "Quérote", "latin"],
-    ["Luxembourgish", "Ech hunn dech gär", "latin"],
-    ["Maltese", "Inħobbok", "latin"],
-    ["Scottish Gaelic", "Tha gaol agam ort", "latin"],
-    ["Faroese", "Eg elski teg", "latin"],
-    ["Breton", "Da garout a ran", "latin"],
-    ["Occitan", "T'aimi", "latin"],
-    ["Corsican", "Ti tengu caru", "latin"],
-    ["West Frisian", "Ik hâld fan dy", "latin"],
-    ["Yoruba", "Mo nifẹ rẹ", "latin"],
-    ["Igbo", "A hụrụ m gị n'anya", "latin"],
-    ["Hausa", "Ina son ka", "latin"],
-    ["Somali", "Waan ku jeclahay", "latin"],
-    ["Xhosa", "Ndiyakuthanda", "latin"],
-    ["Malagasy", "Tiako ianao", "latin"],
-    ["Kinyarwanda", "Ndagukunda", "latin"],
-    ["Tswana", "Ke a go rata", "latin"],
-    ["Shona", "Ndinokuda", "latin"],
-    ["Chichewa", "Ndimakukonda", "latin"],
-    ["Lingala", "Nalingi yo", "latin"],
-    ["Wolof", "Dama la nob", "latin"],
-    ["Oromo", "Sin jaalladha", "latin"],
-    ["Azerbaijani", "Səni sevirəm", "latin"],
-    ["Uzbek", "Men seni sevaman", "latin"],
-    ["Turkmen", "Men seni söýýärin", "latin"],
-    ["Kyrgyz", "Мен сени сүйөм", "latin"],
-    ["Tatar", "Мин сине яратам", "latin"],
-    ["Tajik", "Ман туро дӯст медорам", "latin"],
-    ["Kurdish (Kurmanji)", "Ez ji te hez dikim", "latin"],
-    ["Javanese", "Aku tresna marang kowe", "latin"],
-    ["Sundanese", "Abdi bogoh ka anjeun", "latin"],
-    ["Cebuano", "Gihigugma tika", "latin"],
-    ["Samoan", "Ou te alofa ia te oe", "latin"],
-    ["Tongan", "ʻOku ou ʻofa atu", "latin"],
-    ["Fijian", "Au domoni iko", "latin"],
-    ["Haitian Creole", "Mwen renmen ou", "latin"],
-    ["Quechua", "Munakuyki", "latin"],
-    ["Guarani", "Rohayhu", "latin"],
-  ];
-
-  function ilyFontFor(script, sizePx, weight = 600) {
-    const px = Math.max(4, sizePx);
-    return `${weight} ${px.toFixed(2)}px "lw-${script}", "Cormorant Garamond", "Noto Serif", "Nirmala UI", "Leelawadee UI", "Microsoft YaHei", "Malgun Gothic", "Yu Gothic", Tahoma, serif`;
-  }
-
-  let _ilyFontsBooted = false;
-  function loadIlyScriptFonts() {
-    if (_ilyFontsBooted || typeof FontFace !== "function" || !document.fonts) return;
-    _ilyFontsBooted = true;
-    fetch("./fonts/manifest.json")
-      .then(r => (r && r.ok ? r.json() : []))
-      .then(async manifest => {
-        if (!Array.isArray(manifest) || !manifest.length) return;
-        let loadedCount = 0;
-        await Promise.all(
-          manifest.map(async entry => {
-            try {
-              const ff = new FontFace(`lw-${entry.key}`, `url('./fonts/${entry.file}')`, { weight: "600", style: "normal" });
-              await ff.load();
-              document.fonts.add(ff);
-              loadedCount++;
-            } catch (_) {}
-          })
-        );
-        if (loadedCount > 0 && state.mode === "workspace" && state.settings.ilyEnabled) {
-          ilyLayoutCache.key = "";
-          state.mediaCacheDirty = true;
-          requestRender(true);
-        }
-      })
-      .catch(() => {});
-  }
-
-  function sampleGlowColor(t) {
-    // Exact ZIP thermal ramp: deep crimson-red -> orange-red -> light yellow -> warm white
-    const u = Math.max(0, Math.min(1, t));
-    if (u < 0.48) {
-      const k = u / 0.48;
-      return [230 + 25 * k, 20 + 39 * k, 40];
-    }
-    if (u < 0.80) {
-      const k = (u - 0.48) / 0.32;
-      return [255, 59 + 167 * k, 40 + 82 * k];
-    }
-    const k = (u - 0.80) / 0.20;
-    return [255, 226 + 27 * k, 122 + 122 * k];
-  }
-
-  function hexToRgbTuple(hex) {
-    const clean = String(hex || "#ffffff").replace("#", "").trim();
-    if (clean.length === 6) {
-      const n = parseInt(clean, 16);
-      if (Number.isFinite(n)) return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    }
-    return [255, 255, 255];
-  }
-
   function zoomToSliderT(z) {
     const c = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
     return Math.log(c / MIN_ZOOM) / ZOOM_LOG_RATIO;
@@ -265,22 +74,7 @@
     brightnessBoost: 1.25,
     colorGamma: 0.82,
     saturationBoost: 1.12,
-    ilyEnabled: false,
-    ilyCount: 117,
-    ilySize: 13,
-    ilyColorMode: "photo", // "photo" | "custom"
-    ilyColor: "#ffffff",
-    ilyOpacity: 90,
-    ilySpacing: 8,
-    ilyLayout: "rows",
   };
-
-  const ILY_SLIDERS = [
-    { key: "ilyCount", label: "Languages Count", min: 1, max: 117, step: 1, fmt: v => `${Math.round(v)} / 117` },
-    { key: "ilySize", label: "Text Size", min: 6, max: 32, step: 1, fmt: v => `${Math.round(v)}px` },
-    { key: "ilyOpacity", label: "Text Opacity", min: 10, max: 100, step: 1, fmt: v => `${Math.round(v)}%` },
-    { key: "ilySpacing", label: "Text Spacing", min: 2, max: 36, step: 1, fmt: v => `${Math.round(v)}px` },
-  ];
 
   const CHANGES_SLIDERS = [
     {
@@ -306,7 +100,7 @@
     { key: "saturationBoost", label: "Vision Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
   ];
 
-  const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...SETTINGS_SLIDERS, ...ILY_SLIDERS];
+  const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...SETTINGS_SLIDERS];
 
   const state = {
     mode: "upload", // "upload" | "workspace"
@@ -347,23 +141,6 @@
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
-  const ilyLayoutCache = { key: "", items: [], rw: 560, rh: 560 };
-  const ilyMeasureCtx = document.createElement("canvas").getContext("2d");
-  const lensTmpCanvas = document.createElement("canvas");
-  const hoverState = {
-    x: -1,
-    y: -1,
-    inside: false,
-    trail: [],
-    lastTrailX: -9999,
-    lastTrailY: -9999,
-    lastTrailT: -999,
-    lastTipHtml: "",
-    tipVisible: false,
-    lastFit: null,
-  };
-  let lastVisionGrid = null;
-  let lastVisibleIlyItems = [];
 
   // DOM Refs
   const el = {
@@ -403,16 +180,6 @@
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
     chkVision: document.getElementById("chk-vision"),
-    chkIloveyou: document.getElementById("chk-iloveyou"),
-    ilyControlsBody: document.getElementById("ily-controls-body"),
-    ilySliders: document.getElementById("ily-sliders"),
-    valIlyColor: document.getElementById("val-ily-color"),
-    btnIlyColorPhoto: document.getElementById("btn-ily-color-photo"),
-    inputIlyColor: document.getElementById("input-ily-color"),
-    valIlyLayout: document.getElementById("val-ily-layout"),
-    ilyLayoutPills: document.getElementById("ily-layout-pills"),
-    btnResetIloveyou: document.getElementById("btn-reset-iloveyou"),
-    cursorTip: document.getElementById("cursor-tip"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
     customShapeBadge: document.getElementById("custom-shape-badge"),
@@ -459,24 +226,10 @@
     );
   }
 
-  function isIlyModified() {
-    return (
-      state.settings.ilyEnabled !== DEFAULTS.ilyEnabled ||
-      Math.abs(state.settings.ilyCount - DEFAULTS.ilyCount) > 0.5 ||
-      Math.abs(state.settings.ilySize - DEFAULTS.ilySize) > 0.5 ||
-      state.settings.ilyColorMode !== DEFAULTS.ilyColorMode ||
-      state.settings.ilyColor.toLowerCase() !== DEFAULTS.ilyColor.toLowerCase() ||
-      Math.abs(state.settings.ilyOpacity - DEFAULTS.ilyOpacity) > 0.5 ||
-      Math.abs(state.settings.ilySpacing - DEFAULTS.ilySpacing) > 0.5 ||
-      state.settings.ilyLayout !== DEFAULTS.ilyLayout
-    );
-  }
-
   function hasToolsModified() {
     return (
       state.settings.visionMode !== DEFAULTS.visionMode ||
-      state.settings.customPixelChars !== DEFAULTS.customPixelChars ||
-      isIlyModified()
+      state.settings.customPixelChars !== DEFAULTS.customPixelChars
     );
   }
 
@@ -494,7 +247,7 @@
   }
 
   function hasAnyActiveChange() {
-    return hasChangesModified() || hasToolsModified() || hasSettingsModified() || Math.abs(state.zoom - DEFAULT_ZOOM) > 0.005;
+    return hasChangesModified() || hasToolsModified() || hasSettingsModified() || Math.abs(state.targetZoom - DEFAULT_ZOOM) > 0.005;
   }
 
   function setSliderFill(inp, val, min, max) {
@@ -619,26 +372,6 @@
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
-    if (el.chkIloveyou) el.chkIloveyou.checked = state.settings.ilyEnabled;
-    if (el.ilyControlsBody) el.ilyControlsBody.classList.toggle("ily-muted", !state.settings.ilyEnabled);
-    if (el.btnIlyColorPhoto) el.btnIlyColorPhoto.classList.toggle("active", state.settings.ilyColorMode === "photo");
-    if (el.inputIlyColor && el.inputIlyColor.value.toLowerCase() !== state.settings.ilyColor.toLowerCase()) {
-      el.inputIlyColor.value = state.settings.ilyColor;
-    }
-    document.querySelectorAll(".ily-dot-swatch").forEach(btn => {
-      const active = state.settings.ilyColorMode === "custom" && (btn.dataset.ilyColor || "").toLowerCase() === state.settings.ilyColor.toLowerCase();
-      btn.classList.toggle("active", active);
-    });
-    if (el.valIlyColor) {
-      el.valIlyColor.textContent = state.settings.ilyColorMode === "photo" ? "Photo Match" : state.settings.ilyColor.toUpperCase();
-    }
-    if (el.valIlyLayout) {
-      el.valIlyLayout.textContent = ILY_LAYOUT_LABELS[state.settings.ilyLayout] || "Grid Rows";
-    }
-    document.querySelectorAll(".ily-pill").forEach(btn => {
-      btn.classList.toggle("active", btn.dataset.layout === state.settings.ilyLayout);
-    });
-    if (el.btnResetIloveyou) el.btnResetIloveyou.disabled = !isIlyModified();
     if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
     if (el.btnMaximize) {
       el.btnMaximize.classList.toggle("active", state.isMaximized);
@@ -687,13 +420,14 @@
       el.hiddenVideo.playbackRate = state.settings.speed;
     }
 
-    el.btnResetChanges.disabled = !(hasChangesModified() || Math.abs(state.zoom - DEFAULT_ZOOM) > 0.005);
+    el.btnResetChanges.disabled = !(hasChangesModified() || Math.abs(state.targetZoom - DEFAULT_ZOOM) > 0.005);
     if (el.btnResetAutoClarity) el.btnResetAutoClarity.disabled = !isAutoClarityModified();
     el.btnResetTools.disabled = !hasToolsModified();
     el.btnResetSettings.disabled = !hasSettingsModified();
     el.wsResetAll.disabled = !hasAnyActiveChange();
     el.mobReset.disabled = !hasAnyActiveChange();
     if (el.zoomOut) el.zoomOut.disabled = state.targetZoom <= MIN_ZOOM + 1e-4;
+    if (el.zoomIn) el.zoomIn.disabled = state.targetZoom >= MAX_ZOOM - 1e-3;
     el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
     if (el.zoomSlider && state.activeSlider !== "zoom") {
       const zv = Math.round(zoomToSliderT(state.targetZoom) * 1000);
@@ -704,8 +438,10 @@
     if (el.topSave) {
       el.topSave.classList.toggle("hidden", !state.isImage);
       if (state.isImage && !el.topSave.disabled) {
-        const sp = el.topSave.querySelector("span");
-        if (sp) sp.textContent = "Save Image";
+        const lbl = el.topSave.querySelector(".save-label");
+        const extra = el.topSave.querySelector(".save-label-extra");
+        if (lbl) lbl.textContent = "Save";
+        if (extra) extra.classList.remove("hidden");
       }
     }
     if (el.btnExportMedia) {
@@ -891,11 +627,6 @@
     state.filename = "";
     state.srcWidth = 0;
     state.srcHeight = 0;
-    hoverState.inside = false;
-    hoverState.trail = [];
-    lastVisionGrid = null;
-    lastVisibleIlyItems = [];
-    hideCursorTip();
     if (el.inputCustomShape) el.inputCustomShape.value = "";
     el.uploadScreen.classList.add("active");
     el.workspaceScreen.classList.remove("active");
@@ -909,7 +640,6 @@
   }
 
   function enterWorkspace() {
-    loadIlyScriptFonts();
     state.mode = "workspace";
     el.uploadScreen.classList.remove("active");
     el.workspaceScreen.classList.add("active");
@@ -1007,6 +737,7 @@
     }
     state.mediaCacheDirty = true;
     syncUIState();
+    requestRender();
   }
 
   function setZoomCentered(newZoom, immediate = false) {
@@ -1054,6 +785,7 @@
     state.targetPanY = npy;
     state.statusText = "100% Original Resolution";
     syncUIState();
+    requestRender(true);
   }
 
   // ---------------- Pixel Processing & Vision Engine ----------------
@@ -1699,6 +1431,8 @@
     return res;
   }
 
+  const _atlasProbeCtx = document.createElement("canvas").getContext("2d");
+
   function getGlyphAtlas(fontSize, customTokens = null, reqCw = null, reqCh = null, rawPhrase = "") {
     const hasCustom = Boolean(customTokens && customTokens.length > 0);
     const wideMode = hasCustom ? hasWideOrEmojiToken(customTokens) : false;
@@ -1710,14 +1444,13 @@
     if (!hasCustom) {
       const effSize = Math.max(1.5, Number(fontSize));
       const useHiDownsample = effSize < 5.0 || reqCw != null;
-      const probe = document.createElement("canvas").getContext("2d");
       const cw = reqCw != null
         ? Math.max(2, Math.round(reqCw))
         : (useHiDownsample
             ? Math.max(2, Math.round(effSize * 0.80))
             : (() => {
-                probe.font = `bold ${Math.round(effSize)}px Consolas, "Courier New", monospace`;
-                return Math.max(3, Math.ceil(probe.measureText("A").width));
+                _atlasProbeCtx.font = `bold ${Math.round(effSize)}px Consolas, "Courier New", monospace`;
+                return Math.max(3, Math.ceil(_atlasProbeCtx.measureText("A").width));
               })());
       const ch = reqCh != null
         ? Math.max(2, Math.round(reqCh))
@@ -2020,9 +1753,6 @@
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
     const isColor = !s.grayscale;
-    const trackCells = forceCols == null;
-    const cellCharArr = trackCells ? new Uint8Array(rows * cols) : null;
-    const cellRgbArr = trackCells ? new Uint8ClampedArray(rows * cols * 3) : null;
 
     for (let ry = 0; ry < rows; ry++) {
       for (let cx = 0; cx < cols; cx++) {
@@ -2049,14 +1779,6 @@
         } else {
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
           mIdx = dIdx === 0 ? 255 : dIdx;
-        }
-
-        if (trackCells) {
-          cellCharArr[ci] = mIdx;
-          const r3 = ci * 3;
-          cellRgbArr[r3] = cr;
-          cellRgbArr[r3 + 1] = cg;
-          cellRgbArr[r3 + 2] = cb;
         }
 
         const baseY = ry * ch;
@@ -2124,60 +1846,21 @@
     }
 
     actx.putImageData(destImg, 0, 0);
-    return {
-      canvas: visionCanvas,
-      outW,
-      outH,
-      cols,
-      rows,
-      cw,
-      ch,
-      charArr: trackCells ? cellCharArr : null,
-      rgbArr: trackCells ? cellRgbArr : null,
-      isCustom,
-      tokens: customTokens,
-      fontPx: Math.max(4, ch * 0.96),
-    };
+    return { canvas: visionCanvas, outW, outH };
   }
 
   function blitVisionCanvasToMediaCache(fit, visObj) {
     const mctx = mediaCacheCanvas.getContext("2d");
     mctx.fillStyle = "#000000";
     mctx.fillRect(0, 0, fit.w, fit.h);
-    let dx = 0, dy = 0, drawW = fit.w, drawH = fit.h;
     if (visObj.outW <= fit.w && visObj.outH <= fit.h) {
-      dx = Math.floor((fit.w - visObj.outW) / 2);
-      dy = Math.floor((fit.h - visObj.outH) / 2);
-      drawW = visObj.outW;
-      drawH = visObj.outH;
+      const dx = Math.floor((fit.w - visObj.outW) / 2);
+      const dy = Math.floor((fit.h - visObj.outH) / 2);
       mctx.imageSmoothingEnabled = false;
       mctx.drawImage(visObj.canvas, dx, dy);
     } else {
       mctx.imageSmoothingEnabled = true;
       mctx.drawImage(visObj.canvas, 0, 0, visObj.outW, visObj.outH, 0, 0, fit.w, fit.h);
-    }
-    if (visObj.charArr) {
-      lastVisionGrid = {
-        fitW: fit.w,
-        fitH: fit.h,
-        dx,
-        dy,
-        drawW,
-        drawH,
-        cols: visObj.cols,
-        rows: visObj.rows,
-        cw: visObj.cw,
-        ch: visObj.ch,
-        outW: visObj.outW,
-        outH: visObj.outH,
-        charArr: visObj.charArr,
-        rgbArr: visObj.rgbArr,
-        isCustom: visObj.isCustom,
-        tokens: visObj.tokens,
-        fontPx: visObj.fontPx,
-      };
-    } else {
-      lastVisionGrid = null;
     }
   }
 
@@ -2290,15 +1973,17 @@
   }
 
   let renderQueued = false;
+  function ensureRenderLoop() {
+    if (state.mode !== "workspace" || document.hidden || state.rafId) return;
+    state.rafId = requestAnimationFrame(renderTick);
+  }
   function requestRender(forceHighRes = false) {
     if (forceHighRes) {
       state.lastHighResForce = true;
     }
     state.mediaCacheDirty = true;
     renderQueued = true;
-    if (!state.rafId && state.mode === "workspace" && !document.hidden) {
-      startRenderLoop();
-    }
+    ensureRenderLoop();
   }
 
   function computeAdjustedTileColor(r0, g0, b0, s) {
@@ -2559,22 +2244,8 @@
   }
 
   function rebuildMediaCache(fit, cw, ch, fw, fh) {
-    let sx = 0, sy = 0, sw = fw, sh = fh;
-    if (state.zoom > 1.001) {
-      sw = Math.max(1e-4, fw / state.zoom);
-      sh = Math.max(1e-4, fh / state.zoom);
-      sx = Math.max(0, Math.min(Math.max(0, fw - sw), state.panX));
-      sy = Math.max(0, Math.min(Math.max(0, fh - sh), state.panY));
-    }
-
     if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
-      lastVisionGrid = null;
       renderDeepVisionTexture(fit, fw, fh);
-      if (state.settings.ilyEnabled) {
-        renderIlyLayerToContext(mediaCacheCanvas.getContext("2d"), { x: 0, y: 0, w: fit.w, h: fit.h }, fw, fh, sx, sy, sw, sh, mediaCacheCanvas, true);
-      } else {
-        lastVisibleIlyItems = [];
-      }
       state.mediaCacheDirty = false;
       state.cachedFit = { w: fit.w, h: fit.h };
       state.mediaCacheVersion++;
@@ -2582,17 +2253,19 @@
     }
 
     if (!state.settings.visionMode && state.zoom > 1.001 && (fw / state.zoom) < Math.max(4, fit.w / 6)) {
-      lastVisionGrid = null;
       renderDirectExtremePixels(fit, fw, fh);
-      if (state.settings.ilyEnabled) {
-        renderIlyLayerToContext(mediaCacheCanvas.getContext("2d"), { x: 0, y: 0, w: fit.w, h: fit.h }, fw, fh, sx, sy, sw, sh, mediaCacheCanvas, true);
-      } else {
-        lastVisibleIlyItems = [];
-      }
       state.mediaCacheDirty = false;
       state.cachedFit = { w: fit.w, h: fit.h };
       state.mediaCacheVersion++;
       return;
+    }
+
+    let sx = 0, sy = 0, sw = fw, sh = fh;
+    if (state.zoom > 1.001) {
+      sw = Math.max(1e-4, fw / state.zoom);
+      sh = Math.max(1e-4, fh / state.zoom);
+      sx = Math.max(0, Math.min(Math.max(0, fw - sw), state.panX));
+      sy = Math.max(0, Math.min(Math.max(0, fh - sh), state.panY));
     }
 
     const s = state.settings;
@@ -2641,659 +2314,24 @@
       const visObj = renderVisionSurface(procData, fit.w, fit.h);
       blitVisionCanvasToMediaCache(fit, visObj);
     } else {
-      lastVisionGrid = null;
       mctx.imageSmoothingEnabled = state.zoom < 4.0;
       mctx.drawImage(outCanvas, 0, 0, fit.w, fit.h);
-    }
-
-    if (state.settings.ilyEnabled) {
-      renderIlyLayerToContext(mctx, { x: 0, y: 0, w: fit.w, h: fit.h }, fw, fh, sx, sy, sw, sh, outCanvas, true);
-    } else {
-      lastVisibleIlyItems = [];
     }
 
     state.mediaCacheDirty = false;
     state.cachedFit = { w: fit.w, h: fit.h };
   }
 
-  // ---------------- "I Love You - 117 Languages" Auto-Fit Engine ----------------
-  function seededPrng(seed) {
-    let a = seed >>> 0;
-    return () => {
-      a = (a + 0x6D2B79F5) >>> 0;
-      let t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-
-  function buildIlyLayout(fw, fh, count, textSize, spacing, layoutMode) {
-    const N = Math.max(1, Math.min(ILY_PHRASES.length, Math.round(count)));
-    const asp = fw / Math.max(1, fh);
-    const baseMin = 560;
-    const rw = asp >= 1 ? Math.round(baseMin * Math.min(2.4, asp)) : baseMin;
-    const rh = asp >= 1 ? baseMin : Math.round(baseMin / Math.max(0.42, asp));
-    const key = `${rw}x${rh}:${N}:${textSize}:${spacing}:${layoutMode}`;
-    if (ilyLayoutCache.key === key) return ilyLayoutCache;
-
-    const mCtx = ilyMeasureCtx;
-    const list = ILY_PHRASES.slice(0, N);
-    const refPx = Math.max(6, Number(textSize) || 13);
-    const rawW = list.map(([, phrase, script]) => {
-      mCtx.font = ilyFontFor(script, refPx, 600);
-      return Math.max(refPx * 1.4, mCtx.measureText(phrase).width);
-    });
-
-    const padX = Math.max(14, rw * 0.032);
-    const padY = Math.max(14, rh * 0.032);
-    const availW = Math.max(80, rw - padX * 2);
-    const availH = Math.max(80, rh - padY * 2);
-    const items = [];
-
-    if (layoutMode === "rows" || layoutMode === "arcs") {
-      const lineGapRatio = 1.28 + Math.min(1.4, spacing * 0.045);
-
-      const simulate = scale => {
-        const rowsOut = [];
-        let cur = [];
-        let curW = 0;
-        const gap = Math.max(4, spacing * scale * 0.9);
-        for (let i = 0; i < N; i++) {
-          const w = rawW[i] * scale;
-          const addW = cur.length ? curW + gap + w : w;
-          if (cur.length && addW > availW) {
-            rowsOut.push({ items: cur, width: curW });
-            cur = [{ i, w }];
-            curW = w;
-          } else {
-            cur.push({ i, w });
-            curW = addW;
-          }
-        }
-        if (cur.length) rowsOut.push({ items: cur, width: curW });
-        const rowH = refPx * scale * lineGapRatio + spacing * scale * 0.15;
-        return { rowsOut, totalH: rowsOut.length * rowH, rowH, gap };
-      };
-
-      let lo = 0.20;
-      let hi = 1.30;
-      for (let it = 0; it < 12; it++) {
-        const mid = (lo + hi) * 0.5;
-        if (simulate(mid).totalH <= availH * 0.92) lo = mid;
-        else hi = mid;
-      }
-      const bestScale = lo;
-      const fontPx = Math.max(5.5, refPx * bestScale);
-      const { rowsOut, rowH, gap } = simulate(bestScale);
-      const rowCount = Math.max(1, rowsOut.length);
-      const spanH = Math.max(rowH * rowCount, availH * (N >= 40 ? 0.88 : Math.min(0.88, rowCount * 0.14)));
-      const stepY = rowCount > 1 ? Math.max(rowH, spanH / rowCount) : 0;
-      const startY = padY + (availH - stepY * (rowCount - 1)) * 0.5;
-
-      for (let rIdx = 0; rIdx < rowCount; rIdx++) {
-        const r = rowsOut[rIdx];
-        const baseY = rowCount === 1 ? rh * 0.5 : startY + rIdx * stepY;
-        let xCursor = (rw - r.width) * 0.5;
-        for (let k = 0; k < r.items.length; k++) {
-          const entry = r.items[k];
-          const [lang, text, script] = list[entry.i];
-          const cx = xCursor + entry.w * 0.5;
-          let cy = baseY;
-          if (layoutMode === "arcs") {
-            const normX = cx / rw;
-            cy += Math.sin(normX * Math.PI * 2 + rIdx * 0.65) * Math.min(18, rowH * 0.42);
-          }
-          items.push({
-            lang,
-            text,
-            script,
-            rtl: ILY_RTL_SCRIPTS.has(script),
-            nx: Math.max(0.03, Math.min(0.97, cx / rw)),
-            ny: Math.max(0.03, Math.min(0.97, cy / rh)),
-            nFont: fontPx / Math.min(rw, rh),
-            wNorm: entry.w / rw,
-            hNorm: (fontPx * 1.15) / rh,
-          });
-          xCursor += entry.w + gap;
-        }
-      }
-    } else {
-      const sumW1 = rawW.reduce((a, b) => a + b, 0);
-      const linePx = refPx * 1.25 + spacing * 0.45;
-      const targetBudget = layoutMode === "frame" ? 0.44 : 0.72;
-      const areaAt1 = sumW1 * linePx;
-      const autoScale = Math.min(1.05, Math.max(0.24, Math.sqrt((availW * availH * targetBudget) / Math.max(1, areaAt1))));
-      const fontPx = Math.max(5.5, refPx * autoScale);
-      const boxes = [];
-      const rnd = seededPrng(N * 997 + layoutMode.length * 37);
-
-      if (layoutMode === "spiral") {
-        const GA = Math.PI * (3 - Math.sqrt(5));
-        for (let i = 0; i < N; i++) {
-          const u = N === 1 ? 0 : Math.sqrt((i + 0.5) / N);
-          const th = i * GA;
-          const bw = rawW[i] * autoScale + spacing * 0.45;
-          const bh = fontPx * 1.25 + spacing * 0.28;
-          const x = rw * 0.5 + Math.cos(th) * (availW * 0.45 - bw * 0.35) * u;
-          const y = rh * 0.5 + Math.sin(th) * (availH * 0.45 - bh * 0.4) * u;
-          boxes.push({ i, x, y, bw, bh });
-        }
-      } else if (layoutMode === "scatter") {
-        const cols = Math.max(1, Math.ceil(Math.sqrt(N * (availW / availH))));
-        const rows = Math.max(1, Math.ceil(N / cols));
-        const cellW = availW / cols;
-        const cellH = availH / rows;
-        for (let i = 0; i < N; i++) {
-          const c = i % cols;
-          const r = Math.floor(i / cols);
-          const bw = rawW[i] * autoScale + spacing * 0.4;
-          const bh = fontPx * 1.25 + spacing * 0.28;
-          const jx = (rnd() - 0.5) * Math.min(cellW * 0.42, 22);
-          const jy = (rnd() - 0.5) * Math.min(cellH * 0.42, 18);
-          boxes.push({
-            i,
-            x: padX + (c + 0.5) * cellW + jx,
-            y: padY + (r + 0.5) * cellH + jy,
-            bw,
-            bh,
-          });
-        }
-      } else {
-        const ringBandX = availW * 0.24;
-        const ringBandY = availH * 0.24;
-        for (let i = 0; i < N; i++) {
-          const bw = rawW[i] * autoScale + spacing * 0.35;
-          const bh = fontPx * 1.25 + spacing * 0.25;
-          const t = i / N;
-          let x, y;
-          if (t < 0.30) {
-            const u = t / 0.30;
-            const ring = (i % 2) * (ringBandY * 0.42);
-            x = padX + bw * 0.5 + u * Math.max(10, availW - bw);
-            y = padY + bh * 0.5 + ring;
-          } else if (t < 0.60) {
-            const u = (t - 0.30) / 0.30;
-            const ring = (i % 2) * (ringBandY * 0.42);
-            x = padX + bw * 0.5 + u * Math.max(10, availW - bw);
-            y = rh - padY - bh * 0.5 - ring;
-          } else if (t < 0.80) {
-            const u = (t - 0.60) / 0.20;
-            const colShift = (i % 2) * (ringBandX * 0.38);
-            x = padX + Math.min(bw * 0.5 + colShift, ringBandX);
-            y = padY + ringBandY * 0.85 + u * (availH - ringBandY * 1.7);
-          } else {
-            const u = (t - 0.80) / 0.20;
-            const colShift = (i % 2) * (ringBandX * 0.38);
-            x = rw - padX - Math.min(bw * 0.5 + colShift, ringBandX);
-            y = padY + ringBandY * 0.85 + u * (availH - ringBandY * 1.7);
-          }
-          boxes.push({ i, x, y, bw, bh });
-        }
-      }
-
-      for (let pass = 0; pass < 6; pass++) {
-        for (let a = 0; a < boxes.length; a++) {
-          const ba = boxes[a];
-          for (let b = a + 1; b < boxes.length; b++) {
-            const bb = boxes[b];
-            const dx = bb.x - ba.x;
-            const dy = bb.y - ba.y;
-            const ox = (ba.bw + bb.bw) * 0.5 - Math.abs(dx);
-            const oy = (ba.bh + bb.bh) * 0.5 - Math.abs(dy);
-            if (ox > 0 && oy > 0) {
-              if (oy < ox) {
-                const push = oy * 0.52 * (dy >= 0 ? 1 : -1);
-                ba.y -= push;
-                bb.y += push;
-              } else {
-                const push = ox * 0.38 * (dx >= 0 ? 1 : -1);
-                ba.x -= push;
-                bb.x += push;
-              }
-            }
-          }
-          ba.x = Math.max(padX + ba.bw * 0.45, Math.min(rw - padX - ba.bw * 0.45, ba.x));
-          ba.y = Math.max(padY + ba.bh * 0.5, Math.min(rh - padY - ba.bh * 0.5, ba.y));
-        }
-      }
-
-      for (const box of boxes) {
-        const [lang, text, script] = list[box.i];
-        items.push({
-          lang,
-          text,
-          script,
-          rtl: ILY_RTL_SCRIPTS.has(script),
-          nx: Math.max(0.03, Math.min(0.97, box.x / rw)),
-          ny: Math.max(0.03, Math.min(0.97, box.y / rh)),
-          nFont: fontPx / Math.min(rw, rh),
-          wNorm: box.bw / rw,
-          hNorm: box.bh / rh,
-        });
-      }
-    }
-
-    ilyLayoutCache.key = key;
-    ilyLayoutCache.items = items;
-    ilyLayoutCache.rw = rw;
-    ilyLayoutCache.rh = rh;
-    return ilyLayoutCache;
-  }
-
-  function renderIlyLayerToContext(ctx, rect, fw, fh, sx, sy, sw, sh, sampleSrcCanvas, trackVisible) {
-    const s = state.settings;
-    const layout = buildIlyLayout(fw, fh, s.ilyCount, s.ilySize, s.ilySpacing, s.ilyLayout);
-    const items = layout.items;
-    if (!items.length) {
-      if (trackVisible) lastVisibleIlyItems = [];
-      return;
-    }
-
-    let samplePx = null;
-    let sampleW = 0, sampleH = 0;
-    if (s.ilyColorMode === "photo" && sampleSrcCanvas && sampleSrcCanvas.width > 0 && sampleSrcCanvas.height > 0) {
-      sampleW = sampleSrcCanvas.width;
-      sampleH = sampleSrcCanvas.height;
-      try {
-        samplePx = sampleSrcCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, sampleW, sampleH).data;
-      } catch (_) {}
-    }
-
-    const customRgb = hexToRgbTuple(s.ilyColor);
-    const alpha = Math.max(0.10, Math.min(1.0, (s.ilyOpacity || 90) / 100.0));
-    const minMedia = Math.min(fw, fh);
-    const pxPerMediaX = rect.w / Math.max(1e-6, sw);
-    const pxPerMediaY = rect.h / Math.max(1e-6, sh);
-    const pxScale = Math.min(pxPerMediaX, pxPerMediaY);
-    const visibleOut = trackVisible ? [] : null;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(rect.x, rect.y, rect.w, rect.h);
-    ctx.clip();
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      const mx = it.nx * fw;
-      const my = it.ny * fh;
-      const vx = rect.x + (mx - sx) * pxPerMediaX;
-      const vy = rect.y + (my - sy) * pxPerMediaY;
-      const fontPx = Math.max(4, it.nFont * minMedia * pxScale);
-      const halfW = it.wNorm * fw * pxPerMediaX * 0.55;
-      const halfH = fontPx * 0.9;
-
-      if (
-        vx + halfW < rect.x - 4 ||
-        vx - halfW > rect.x + rect.w + 4 ||
-        vy + halfH < rect.y - 4 ||
-        vy - halfH > rect.y + rect.h + 4
-      ) {
-        continue;
-      }
-
-      let r = customRgb[0], g = customRgb[1], b = customRgb[2];
-      if (samplePx) {
-        const rx = Math.max(0, Math.min(sampleW - 1, Math.round(((vx - rect.x) / Math.max(1, rect.w)) * (sampleW - 1))));
-        const ry = Math.max(0, Math.min(sampleH - 1, Math.round(((vy - rect.y) / Math.max(1, rect.h)) * (sampleH - 1))));
-        const si = (ry * sampleW + rx) * 4;
-        r = samplePx[si];
-        g = samplePx[si + 1];
-        b = samplePx[si + 2];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (lum < 120) {
-          const boost = (120 - lum) * 0.82;
-          r = Math.min(255, Math.round(r + boost));
-          g = Math.min(255, Math.round(g + boost));
-          b = Math.min(255, Math.round(b + boost));
-        }
-      } else if (s.grayscale) {
-        const l = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-        r = g = b = l;
-      }
-
-      ctx.font = ilyFontFor(it.script, fontPx, 600);
-      ctx.direction = it.rtl ? "rtl" : "ltr";
-
-      ctx.fillStyle = `rgba(0, 0, 0, ${(alpha * 0.62).toFixed(3)})`;
-      ctx.fillText(it.text, vx + Math.max(0.8, fontPx * 0.045), vy + Math.max(0.8, fontPx * 0.055));
-
-      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
-      ctx.fillText(it.text, vx, vy);
-
-      if (visibleOut) {
-        visibleOut.push({
-          lang: it.lang,
-          text: it.text,
-          script: it.script,
-          rtl: it.rtl,
-          vx,
-          vy,
-          fontPx,
-          vw: halfW * 1.85,
-        });
-      }
-    }
-
-    ctx.direction = "ltr";
-    ctx.restore();
-    if (trackVisible) lastVisibleIlyItems = visibleOut;
-  }
-
-  // ---------------- Exact ZIP Mouse Cursor Glow, 1.5s Trail & Capsule ----------------
-  function hideCursorTip() {
-    if (!el.cursorTip || !hoverState.tipVisible) return;
-    el.cursorTip.classList.remove("show");
-    hoverState.tipVisible = false;
-    hoverState.lastTipHtml = "";
-  }
-
-  function updateCursorTip(clientX, clientY, hitItem) {
-    if (!el.cursorTip) return;
-    if (!hitItem) {
-      hideCursorTip();
-      return;
-    }
-    const html = `<span class="t-lang">${hitItem.lang}</span><span class="t-sep">·</span><span class="t-phrase" dir="${hitItem.rtl ? "rtl" : "ltr"}">${hitItem.text}</span>`;
-    if (hoverState.lastTipHtml !== html) {
-      el.cursorTip.innerHTML = html;
-      hoverState.lastTipHtml = html;
-    }
-    const pad = 16;
-    const tipX = Math.max(pad + 90, Math.min(window.innerWidth - pad - 90, clientX));
-    const tipY = Math.max(54, clientY - 12);
-    el.cursorTip.style.left = `${tipX}px`;
-    el.cursorTip.style.top = `${tipY}px`;
-    if (!hoverState.tipVisible) {
-      el.cursorTip.classList.add("show");
-      hoverState.tipVisible = true;
-    }
-  }
-
-  function renderHoverOverlay(vctx, fit, cw, ch, nowSec) {
-    hoverState.lastFit = { ...fit };
-    while (hoverState.trail.length && nowSec - hoverState.trail[0].t > TRAIL_LIFE) {
-      hoverState.trail.shift();
-    }
-    const trail = hoverState.trail;
-    const hasPtr = hoverState.inside && hoverState.x >= 0 && hoverState.y >= 0;
-    if (!hasPtr && trail.length === 0) {
-      hideCursorTip();
-      return false;
-    }
-
-    const minDim = Math.max(80, Math.min(fit.w, fit.h));
-    const radius = Math.max(68, minDim * 0.185);
-    const radius2 = radius * radius;
-    const trailR = radius * 0.85;
-    const trailR2 = trailR * trailR;
-
-    vctx.save();
-    vctx.beginPath();
-    vctx.rect(fit.x, fit.y, fit.w, fit.h);
-    vctx.clip();
-
-    // 1. Exact ZIP luminous cursor trail (tapered ribbon + white-gold core)
-    if (trail.length > 1) {
-      vctx.save();
-      vctx.globalCompositeOperation = "screen";
-      vctx.lineCap = "round";
-      vctx.lineJoin = "round";
-      for (let i = 1; i < trail.length; i++) {
-        const a = trail[i - 1];
-        const b = trail[i];
-        const life = Math.max(0, 1 - (nowSec - b.t) / TRAIL_LIFE);
-        if (life <= 0.01) continue;
-        const [gr, gg, gb] = sampleGlowColor(life);
-        vctx.strokeStyle = `rgba(${Math.round(gr)}, ${Math.round(gg)}, ${Math.round(gb)}, ${(life * 0.28).toFixed(3)})`;
-        vctx.lineWidth = Math.max(2.5, life * minDim * 0.048);
-        vctx.beginPath();
-        vctx.moveTo(a.x, a.y);
-        vctx.lineTo(b.x, b.y);
-        vctx.stroke();
-
-        vctx.strokeStyle = `rgba(255, 248, 232, ${(life * life * 0.36).toFixed(3)})`;
-        vctx.lineWidth = Math.max(1.2, life * 5.0);
-        vctx.beginPath();
-        vctx.moveTo(a.x, a.y);
-        vctx.lineTo(b.x, b.y);
-        vctx.stroke();
-      }
-      vctx.restore();
-    }
-
-    // 2. Exact ZIP warm golden-silver ambient halo behind cursor
-    if (hasPtr) {
-      const gr = Math.max(40, radius * 1.45);
-      const glow = vctx.createRadialGradient(hoverState.x, hoverState.y, 0, hoverState.x, hoverState.y, gr);
-      glow.addColorStop(0.0, "rgba(255, 224, 148, 0.24)");
-      glow.addColorStop(0.42, "rgba(220, 225, 232, 0.13)");
-      glow.addColorStop(0.76, "rgba(235, 200, 140, 0.05)");
-      glow.addColorStop(1.0, "rgba(0, 0, 0, 0)");
-      vctx.save();
-      vctx.globalCompositeOperation = "screen";
-      vctx.fillStyle = glow;
-      vctx.fillRect(hoverState.x - gr, hoverState.y - gr, gr * 2, gr * 2);
-      vctx.restore();
-    }
-
-    const heatAt = (x, y) => {
-      let best = 0;
-      if (hasPtr) {
-        const dx = x - hoverState.x;
-        const dy = y - hoverState.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < radius2) {
-          best = Math.exp(-d2 / (radius2 * 0.52));
-        }
-      }
-      for (let t = trail.length - 1; t >= 0; t--) {
-        const pt = trail[t];
-        const life = Math.max(0, 1 - (nowSec - pt.t) / TRAIL_LIFE);
-        if (life <= 0.04) continue;
-        const dx = x - pt.x;
-        const dy = y - pt.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < trailR2) {
-          const h = life * Math.exp(-d2 / (trailR2 * 0.55)) * 0.92;
-          if (h > best) best = h;
-        }
-      }
-      return best;
-    };
-
-    const s = state.settings;
-    let nearestTipItem = null;
-    let nearestTipD2 = 1e18;
-
-    // 3A. Magnified glowing "I Love You" phrases along cursor + trail
-    if (s.ilyEnabled && lastVisibleIlyItems.length > 0) {
-      vctx.save();
-      vctx.textAlign = "center";
-      vctx.textBaseline = "middle";
-      const hotList = [];
-
-      for (let i = 0; i < lastVisibleIlyItems.length; i++) {
-        const it = lastVisibleIlyItems[i];
-        const ix = fit.x + it.vx;
-        const iy = fit.y + it.vy;
-        const h = heatAt(ix, iy);
-        if (h >= 0.09) hotList.push({ it, ix, iy, heat: h });
-        if (hasPtr) {
-          const dx = ix - hoverState.x;
-          const dy = iy - hoverState.y;
-          const d2 = dx * dx + dy * dy;
-          const maxReach = Math.max(radius * 0.65, it.vw * 0.65);
-          if (d2 <= maxReach * maxReach && d2 < nearestTipD2) {
-            nearestTipD2 = d2;
-            nearestTipItem = it;
-          }
-        }
-      }
-
-      hotList.sort((a, b) => a.heat - b.heat);
-      for (const h of hotList) {
-        const { it, ix, iy, heat } = h;
-        const [gr, gg, gb] = sampleGlowColor(heat);
-        const alpha = Math.min(1, 0.42 + heat * 0.62);
-        const magPx = it.fontPx * (1 + heat * 0.54);
-        vctx.font = ilyFontFor(it.script, magPx, heat > 0.45 ? 800 : 700);
-        vctx.direction = it.rtl ? "rtl" : "ltr";
-        vctx.shadowColor = "transparent";
-        vctx.shadowBlur = 0;
-        vctx.fillStyle = `rgba(4, 4, 4, ${(alpha * 0.82).toFixed(3)})`;
-        vctx.fillText(it.text, ix + Math.max(1, magPx * 0.04), iy + Math.max(1, magPx * 0.05));
-
-        vctx.shadowColor = heat > 0.72
-          ? `rgba(255, 236, 178, ${(alpha * 0.90).toFixed(3)})`
-          : `rgba(${Math.round(gr)}, ${Math.round(gg)}, ${Math.round(gb)}, ${(alpha * 0.75).toFixed(3)})`;
-        vctx.shadowBlur = 7 + heat * 16;
-        vctx.fillStyle = `rgba(${Math.round(gr)}, ${Math.round(gg)}, ${Math.round(gb)}, ${alpha.toFixed(3)})`;
-        vctx.fillText(it.text, ix, iy);
-      }
-      vctx.direction = "ltr";
-      vctx.restore();
-    } else if (s.visionMode && lastVisionGrid && state.zoom < Z_TEX_RENDER) {
-      // 3B. Magnified glowing Vision glyphs along cursor + trail
-      const g = lastVisionGrid;
-      const sxGrid = g.drawW / Math.max(1, g.outW);
-      const syGrid = g.drawH / Math.max(1, g.outH);
-      const cellPxW = g.cw * sxGrid;
-      const cellPxH = g.ch * syGrid;
-      const reach = Math.max(radius, trailR) + Math.max(cellPxW, cellPxH);
-
-      let minX = hasPtr ? hoverState.x : cw;
-      let maxX = hasPtr ? hoverState.x : 0;
-      let minY = hasPtr ? hoverState.y : ch;
-      let maxY = hasPtr ? hoverState.y : 0;
-      for (let t = 0; t < trail.length; t++) {
-        const pt = trail[t];
-        if (pt.x < minX) minX = pt.x;
-        if (pt.x > maxX) maxX = pt.x;
-        if (pt.y < minY) minY = pt.y;
-        if (pt.y > maxY) maxY = pt.y;
-      }
-
-      const gx0 = fit.x + g.dx;
-      const gy0 = fit.y + g.dy;
-      const c0 = Math.max(0, Math.floor((minX - reach - gx0) / Math.max(0.5, cellPxW)));
-      const c1 = Math.min(g.cols - 1, Math.ceil((maxX + reach - gx0) / Math.max(0.5, cellPxW)));
-      const r0 = Math.max(0, Math.floor((minY - reach - gy0) / Math.max(0.5, cellPxH)));
-      const r1 = Math.min(g.rows - 1, Math.ceil((maxY + reach - gy0) / Math.max(0.5, cellPxH)));
-
-      if (c1 >= c0 && r1 >= r0 && (c1 - c0 + 1) * (r1 - r0 + 1) <= 1800) {
-        const hotCells = [];
-        for (let ry = r0; ry <= r1; ry++) {
-          const cy = gy0 + (ry + 0.5) * cellPxH;
-          for (let cx = c0; cx <= c1; cx++) {
-            const ci = ry * g.cols + cx;
-            const mIdx = g.charArr[ci];
-            if (mIdx === 255) continue;
-            const px = gx0 + (cx + 0.5) * cellPxW;
-            const h = heatAt(px, cy);
-            if (h >= 0.09) hotCells.push({ ci, mIdx, px, cy, heat: h });
-          }
-        }
-        hotCells.sort((a, b) => a.heat - b.heat);
-        vctx.save();
-        vctx.textAlign = "center";
-        vctx.textBaseline = "middle";
-        const baseGlyphPx = Math.max(6, Math.max(cellPxH, cellPxW) * 1.05);
-        for (const hc of hotCells) {
-          const chStr = g.isCustom
-            ? (g.tokens[hc.mIdx % Math.max(1, g.tokens.length)] || "*")
-            : (VISION_CHARS[hc.mIdx] || " ");
-          if (!chStr || chStr === " ") continue;
-          const [gr, gg, gb] = sampleGlowColor(hc.heat);
-          const alpha = Math.min(0.95, 0.25 + hc.heat * 0.72);
-          const magPx = baseGlyphPx * (1 + hc.heat * 0.54);
-          vctx.font = `${hc.heat > 0.45 ? 800 : 700} ${magPx.toFixed(1)}px "Segoe UI Emoji", "Segoe UI Symbol", Consolas, sans-serif`;
-          vctx.shadowColor = "transparent";
-          vctx.shadowBlur = 0;
-          vctx.fillStyle = `rgba(4, 4, 4, ${(alpha * 0.65).toFixed(3)})`;
-          vctx.fillText(chStr, hc.px + 0.9, hc.cy + 0.9);
-          vctx.shadowColor = hc.heat > 0.72
-            ? `rgba(255, 236, 178, ${(alpha * 0.88).toFixed(3)})`
-            : `rgba(${Math.round(gr)}, ${Math.round(gg)}, ${Math.round(gb)}, ${(alpha * 0.72).toFixed(3)})`;
-          vctx.shadowBlur = 6 + hc.heat * 14;
-          vctx.fillStyle = `rgba(${Math.round(gr)}, ${Math.round(gg)}, ${Math.round(gb)}, ${alpha.toFixed(3)})`;
-          vctx.fillText(chStr, hc.px, hc.cy);
-        }
-        vctx.restore();
-      }
-    } else if (hasPtr && mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-      // 3C. Plain Image/Video or Deep Zoom: Smooth optical ZIP lens glow magnification under cursor
-      const lensR = Math.max(42, Math.min(minDim * 0.125, 110));
-      const relX = (hoverState.x - fit.x) / Math.max(1, fit.w);
-      const relY = (hoverState.y - fit.y) / Math.max(1, fit.h);
-      if (relX >= -0.05 && relX <= 1.05 && relY >= -0.05 && relY <= 1.05) {
-        const lSize = Math.max(16, Math.ceil(lensR * 2));
-        if (lensTmpCanvas.width !== lSize || lensTmpCanvas.height !== lSize) {
-          lensTmpCanvas.width = lSize;
-          lensTmpCanvas.height = lSize;
-        }
-        const lctx = lensTmpCanvas.getContext("2d");
-        const mag = 1.32;
-        const srcCx = relX * mediaCacheCanvas.width;
-        const srcCy = relY * mediaCacheCanvas.height;
-        const srcRw = (lensR * (mediaCacheCanvas.width / Math.max(1, fit.w))) / mag;
-        const srcRh = (lensR * (mediaCacheCanvas.height / Math.max(1, fit.h))) / mag;
-        lctx.clearRect(0, 0, lSize, lSize);
-        lctx.save();
-        lctx.beginPath();
-        lctx.arc(lensR, lensR, lensR - 1, 0, Math.PI * 2);
-        lctx.clip();
-        lctx.imageSmoothingEnabled = state.zoom < 4.0;
-        lctx.drawImage(
-          mediaCacheCanvas,
-          srcCx - srcRw, srcCy - srcRh, srcRw * 2, srcRh * 2,
-          0, 0, lSize, lSize
-        );
-        const maskGrad = lctx.createRadialGradient(lensR, lensR, lensR * 0.18, lensR, lensR, lensR);
-        maskGrad.addColorStop(0, "rgba(0,0,0,0)");
-        maskGrad.addColorStop(0.70, "rgba(0,0,0,0.12)");
-        maskGrad.addColorStop(1, "rgba(0,0,0,1)");
-        lctx.globalCompositeOperation = "destination-out";
-        lctx.fillStyle = maskGrad;
-        lctx.fillRect(0, 0, lSize, lSize);
-        lctx.restore();
-
-        vctx.save();
-        vctx.drawImage(lensTmpCanvas, hoverState.x - lensR, hoverState.y - lensR);
-        const [gr, gg, gb] = sampleGlowColor(0.78);
-        const rimGrad = vctx.createRadialGradient(hoverState.x, hoverState.y, lensR * 0.45, hoverState.x, hoverState.y, lensR);
-        rimGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-        rimGrad.addColorStop(0.72, `rgba(${Math.round(gr)}, ${Math.round(gg)}, ${Math.round(gb)}, 0.18)`);
-        rimGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-        vctx.globalCompositeOperation = "screen";
-        vctx.fillStyle = rimGrad;
-        vctx.beginPath();
-        vctx.arc(hoverState.x, hoverState.y, lensR, 0, Math.PI * 2);
-        vctx.fill();
-        vctx.restore();
-      }
-    }
-
-    if (nearestTipItem && hoverState.clientX != null) {
-      updateCursorTip(hoverState.clientX, hoverState.clientY, nearestTipItem);
-    } else {
-      hideCursorTip();
-    }
-
-    vctx.restore();
-    return trail.length > 0;
-  }
-
   function renderFrame() {
-    if (state.mode !== "workspace" || document.hidden) return;
+    if (state.mode !== "workspace" || document.hidden) return false;
     const tStart = performance.now();
     const cw = el.viewerCanvas.width;
     const ch = el.viewerCanvas.height;
-    if (cw < 10 || ch < 10) return;
+    if (cw < 10 || ch < 10) return Boolean(renderQueued || state.lastHighResForce);
 
     // Update video frame onto origCanvas / rotCanvas cleanly when playing
     let videoAdvanced = false;
+    const videoPlaying = !state.isImage && !el.hiddenVideo.paused && !el.hiddenVideo.ended;
     if (!state.isImage && el.hiddenVideo.readyState >= 2) {
       const vt = el.hiddenVideo.currentTime;
       if (vt !== state.lastVideoTime) {
@@ -3312,7 +2350,7 @@
     const fwNow = rotCanvas.width || state.srcWidth || 1000;
     const zoomEps = Math.max(1e-4, state.targetZoom * 1e-4);
     const panEps = Math.min(0.01, (fwNow / Math.max(1.0, state.targetZoom)) * 1e-4);
-    const zoomAnimating =
+    let zoomAnimating =
       Math.abs(state.zoom - state.targetZoom) > zoomEps ||
       Math.abs(state.panX - state.targetPanX) > panEps ||
       Math.abs(state.panY - state.targetPanY) > panEps;
@@ -3332,6 +2370,7 @@
         state.zoom = state.targetZoom;
         state.panX = state.targetPanX;
         state.panY = state.targetPanY;
+        zoomAnimating = false;
       }
       state.mediaCacheDirty = true;
       renderQueued = true;
@@ -3343,9 +2382,8 @@
       }
     }
 
-    const hoverActive = hoverState.inside || hoverState.trail.length > 0;
-    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || hoverActive;
-    if (!needDraw) return;
+    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced;
+    if (!needDraw) return Boolean(videoPlaying || zoomAnimating);
 
     renderQueued = false;
     state.lastHighResForce = false;
@@ -3375,24 +2413,26 @@
       vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
     }
 
-    renderHoverOverlay(vctx, fit, cw, ch, tStart * 0.001);
-
     // Subtle adaptive frame-time monitor for thermal protection
     const dt = performance.now() - tStart;
     state.frameEmaMs = state.frameEmaMs * 0.9 + dt * 0.1;
+    return Boolean(videoPlaying || zoomAnimating || renderQueued || state.lastHighResForce);
+  }
+
+  function renderTick() {
+    state.rafId = null;
+    if (state.mode !== "workspace" || document.hidden) return;
+    if (renderFrame()) {
+      state.rafId = requestAnimationFrame(renderTick);
+    }
   }
 
   function startRenderLoop() {
-    if (state.rafId) cancelAnimationFrame(state.rafId);
-    const tick = () => {
-      if (state.mode !== "workspace" || document.hidden) {
-        state.rafId = null;
-        return;
-      }
-      renderFrame();
-      state.rafId = requestAnimationFrame(tick);
-    };
-    state.rafId = requestAnimationFrame(tick);
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+    ensureRenderLoop();
   }
 
   // ---------------- Pointer Pinch-Zoom & Pan + Mouse Wheel ----------------
@@ -3413,27 +2453,6 @@
   });
 
   el.viewerCanvas.addEventListener("pointermove", e => {
-    const rect = el.viewerCanvas.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const cx = (e.clientX - rect.left) * (el.viewerCanvas.width / rect.width);
-      const cy = (e.clientY - rect.top) * (el.viewerCanvas.height / rect.height);
-      const nowSec = performance.now() * 0.001;
-      hoverState.x = cx;
-      hoverState.y = cy;
-      hoverState.clientX = e.clientX;
-      hoverState.clientY = e.clientY;
-      hoverState.inside = true;
-      const dist = Math.hypot(cx - hoverState.lastTrailX, cy - hoverState.lastTrailY);
-      if (hoverState.trail.length === 0 || dist >= 4 || nowSec - hoverState.lastTrailT >= 0.05) {
-        hoverState.trail.push({ x: cx, y: cy, t: nowSec });
-        if (hoverState.trail.length > MAX_TRAIL_POINTS) hoverState.trail.shift();
-        hoverState.lastTrailX = cx;
-        hoverState.lastTrailY = cy;
-        hoverState.lastTrailT = nowSec;
-      }
-      renderQueued = true;
-    }
-
     if (!activePointers.has(e.pointerId)) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const dw = rotCanvas.width || state.srcWidth;
@@ -3482,11 +2501,6 @@
   };
   el.viewerCanvas.addEventListener("pointerup", endPointer);
   el.viewerCanvas.addEventListener("pointercancel", endPointer);
-  el.viewerCanvas.addEventListener("pointerleave", () => {
-    hoverState.inside = false;
-    hideCursorTip();
-    renderQueued = true;
-  });
 
   el.viewerCanvas.addEventListener("wheel", e => {
     e.preventDefault();
@@ -3499,7 +2513,6 @@
   // ---------------- Event Wiring ----------------
   buildSlidersUI(el.changesSliders, CHANGES_SLIDERS);
   buildSlidersUI(el.settingsSliders, SETTINGS_SLIDERS);
-  if (el.ilySliders) buildSlidersUI(el.ilySliders, ILY_SLIDERS);
 
   const triggerPick = () => {
     el.fileInput.value = "";
@@ -3568,73 +2581,6 @@
     syncUIState();
     requestRender(true);
   });
-
-  if (el.chkIloveyou) {
-    el.chkIloveyou.addEventListener("change", () => {
-      state.settings.ilyEnabled = el.chkIloveyou.checked;
-      loadIlyScriptFonts();
-      state.statusText = `I Love You – ${state.settings.ilyCount} Languages ${state.settings.ilyEnabled ? "Enabled" : "Disabled"}`;
-      syncUIState();
-      requestRender(true);
-    });
-  }
-  if (el.btnIlyColorPhoto) {
-    el.btnIlyColorPhoto.addEventListener("click", () => {
-      state.settings.ilyColorMode = "photo";
-      state.settings.ilyEnabled = true;
-      state.statusText = "I Love You Text Color: Photo Match";
-      syncUIState();
-      requestRender(true);
-    });
-  }
-  document.querySelectorAll(".ily-dot-swatch").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const col = btn.dataset.ilyColor || "#ffffff";
-      state.settings.ilyColorMode = "custom";
-      state.settings.ilyColor = col;
-      state.settings.ilyEnabled = true;
-      state.statusText = `I Love You Text Color: ${col.toUpperCase()}`;
-      syncUIState();
-      requestRender(true);
-    });
-  });
-  if (el.inputIlyColor) {
-    el.inputIlyColor.addEventListener("input", () => {
-      state.settings.ilyColorMode = "custom";
-      state.settings.ilyColor = el.inputIlyColor.value;
-      state.settings.ilyEnabled = true;
-      state.statusText = `I Love You Text Color: ${el.inputIlyColor.value.toUpperCase()}`;
-      syncUIState();
-      requestRender();
-    });
-    el.inputIlyColor.addEventListener("change", () => requestRender(true));
-  }
-  document.querySelectorAll(".ily-pill").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.layout || "rows";
-      state.settings.ilyLayout = mode;
-      state.settings.ilyEnabled = true;
-      state.statusText = `I Love You Arrangement: ${ILY_LAYOUT_LABELS[mode] || mode}`;
-      syncUIState();
-      requestRender(true);
-    });
-  });
-  if (el.btnResetIloveyou) {
-    el.btnResetIloveyou.addEventListener("click", () => {
-      state.settings.ilyEnabled = DEFAULTS.ilyEnabled;
-      state.settings.ilyCount = DEFAULTS.ilyCount;
-      state.settings.ilySize = DEFAULTS.ilySize;
-      state.settings.ilyColorMode = DEFAULTS.ilyColorMode;
-      state.settings.ilyColor = DEFAULTS.ilyColor;
-      state.settings.ilyOpacity = DEFAULTS.ilyOpacity;
-      state.settings.ilySpacing = DEFAULTS.ilySpacing;
-      state.settings.ilyLayout = DEFAULTS.ilyLayout;
-      ilyLayoutCache.key = "";
-      state.statusText = "I Love You – 117 Languages reset to default";
-      syncUIState();
-      requestRender(true);
-    });
-  }
 
   function applyCustomPixelShape() {
     const raw = el.inputCustomShape ? el.inputCustomShape.value : "";
@@ -3791,30 +2737,24 @@
     const ew = Math.max(8, Math.round(fw * sc));
     const eh = Math.max(8, Math.round(fh * sc));
 
+    if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
+      const dprNow = Math.max(1, state.dpr || 1);
+      const refW = (state.cachedFit && state.cachedFit.w > 16) ? Math.round(state.cachedFit.w / dprNow) : Math.max(320, Math.round(ew * 0.45));
+      renderDeepVisionTexture({ x: 0, y: 0, w: ew, h: eh }, fw, fh, targetCanvas, refW);
+      return;
+    }
+
+    if (!state.settings.visionMode && state.zoom > 1.001 && (fw / state.zoom) < Math.max(4, ew / 6)) {
+      renderDirectExtremePixels({ x: 0, y: 0, w: ew, h: eh }, fw, fh, targetCanvas);
+      return;
+    }
+
     let sx = 0, sy = 0, sw = fw, sh = fh;
     if (state.zoom > 1.001) {
       sw = Math.max(1e-4, fw / state.zoom);
       sh = Math.max(1e-4, fh / state.zoom);
       sx = Math.max(0, Math.min(Math.max(0, fw - sw), state.panX));
       sy = Math.max(0, Math.min(Math.max(0, fh - sh), state.panY));
-    }
-
-    if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
-      const dprNow = Math.max(1, state.dpr || 1);
-      const refW = (state.cachedFit && state.cachedFit.w > 16) ? Math.round(state.cachedFit.w / dprNow) : Math.max(320, Math.round(ew * 0.45));
-      renderDeepVisionTexture({ x: 0, y: 0, w: ew, h: eh }, fw, fh, targetCanvas, refW);
-      if (state.settings.ilyEnabled) {
-        renderIlyLayerToContext(targetCanvas.getContext("2d"), { x: 0, y: 0, w: ew, h: eh }, fw, fh, sx, sy, sw, sh, targetCanvas, false);
-      }
-      return;
-    }
-
-    if (!state.settings.visionMode && state.zoom > 1.001 && (fw / state.zoom) < Math.max(4, ew / 6)) {
-      renderDirectExtremePixels({ x: 0, y: 0, w: ew, h: eh }, fw, fh, targetCanvas);
-      if (state.settings.ilyEnabled) {
-        renderIlyLayerToContext(targetCanvas.getContext("2d"), { x: 0, y: 0, w: ew, h: eh }, fw, fh, sx, sy, sw, sh, targetCanvas, false);
-      }
-      return;
     }
 
     workCanvas.width = ew;
@@ -3845,16 +2785,6 @@
       targetCanvas.height = eh;
       targetCanvas.getContext("2d").putImageData(procData, 0, 0);
     }
-    if (state.settings.ilyEnabled) {
-      outCanvas.width = ew;
-      outCanvas.height = eh;
-      outCanvas.getContext("2d").putImageData(procData, 0, 0);
-      renderIlyLayerToContext(
-        targetCanvas.getContext("2d"),
-        { x: 0, y: 0, w: ew, h: eh },
-        fw, fh, sx, sy, sw, sh, outCanvas, false
-      );
-    }
   }
 
   function triggerBlobDownload(blob, filename) {
@@ -3872,8 +2802,10 @@
     isExportingMedia = busy;
     if (el.topSave) {
       el.topSave.disabled = busy;
-      const sp = el.topSave.querySelector("span");
-      if (sp) sp.textContent = labelText || "Save Image";
+      const lbl = el.topSave.querySelector(".save-label");
+      const extra = el.topSave.querySelector(".save-label-extra");
+      if (lbl) lbl.textContent = labelText || "Save";
+      if (extra) extra.classList.toggle("hidden", busy);
     }
     if (el.btnExportMedia) el.btnExportMedia.disabled = busy;
   }
@@ -3906,15 +2838,6 @@
     const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     state.settings.visionMode = DEFAULTS.visionMode;
     state.settings.customPixelChars = DEFAULTS.customPixelChars;
-    state.settings.ilyEnabled = DEFAULTS.ilyEnabled;
-    state.settings.ilyCount = DEFAULTS.ilyCount;
-    state.settings.ilySize = DEFAULTS.ilySize;
-    state.settings.ilyColorMode = DEFAULTS.ilyColorMode;
-    state.settings.ilyColor = DEFAULTS.ilyColor;
-    state.settings.ilyOpacity = DEFAULTS.ilyOpacity;
-    state.settings.ilySpacing = DEFAULTS.ilySpacing;
-    state.settings.ilyLayout = DEFAULTS.ilyLayout;
-    ilyLayoutCache.key = "";
     if (prevHadEmoji) {
       state.settings.visionFontSize = DEFAULTS.visionFontSize;
       if (Math.abs(state.settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01) {
@@ -4037,6 +2960,7 @@
     el.hiddenVideo.addEventListener(evName, () => {
       if (evName === "play" || evName === "playing") {
         el.hiddenVideo.playbackRate = state.settings.speed;
+        ensureRenderLoop();
       }
       if ((evName === "loadeddata" || evName === "seeked") && !state.isImage && el.hiddenVideo.readyState >= 2 && state.srcWidth > 0) {
         origCanvas.width = state.srcWidth;

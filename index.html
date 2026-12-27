@@ -80,9 +80,6 @@
     <symbol id="icon-restore" viewBox="0 0 24 24">
       <path d="M9 4.5V9H4.5M15 4.5V9h4.5M9 19.5V15H4.5M15 19.5V15h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
-    <symbol id="icon-heart" viewBox="0 0 24 24">
-      <path d="M12 20.5s-7.4-4.7-9.2-9.2C1.5 8 3.6 4.5 7 4.5c2 0 3.6 1.1 5 2.7 1.4-1.6 3-2.7 5-2.7 3.4 0 5.5 3.5 4.2 6.8-1.8 4.5-9.2 9.2-9.2 9.2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    </symbol>
   </svg>
 
   <!-- ==================== SCREEN 1: UPLOAD VIEW ==================== -->
@@ -153,7 +150,7 @@
       <div class="topbar-actions">
         <button id="btn-top-save" class="btn btn-sm btn-primary" type="button" title="Save High Quality Image">
           <svg class="ic"><use href="#icon-save"/></svg>
-          <span>Save Image</span>
+          <span class="save-label-wrap"><span class="save-label">Save</span><span class="save-label-extra hide-xxs"> Image</span></span>
         </button>
         <button id="btn-mob-upload" class="btn btn-sm btn-default show-mobile" type="button" title="Upload / Replace">
           <svg class="ic"><use href="#icon-upload"/></svg>
@@ -294,57 +291,6 @@
               </div>
             </div>
 
-            <!-- I Love You - 117 Languages Section -->
-            <div class="tool-section-card" id="iloveyou-section">
-              <div class="tool-section-head">
-                <span class="tool-title-group">
-                  <svg class="ic ic-rose"><use href="#icon-heart"/></svg>
-                  <span class="tool-section-title">I Love You – 117 Languages</span>
-                </span>
-                <label class="switch" title="Enable or disable I Love You – 117 Languages overlay">
-                  <input id="chk-iloveyou" type="checkbox">
-                  <span class="switch-pill"></span>
-                </label>
-              </div>
-              <div id="ily-controls-body" class="ily-controls-body">
-                <div class="sliders-stack" id="ily-sliders"></div>
-
-                <div class="ily-sub-block">
-                  <div class="slider-head">
-                    <span class="slider-label">Text Color</span>
-                    <span id="val-ily-color" class="slider-val">Photo Match</span>
-                  </div>
-                  <div class="ily-color-row">
-                    <button id="btn-ily-color-photo" class="ily-swatch-btn active" type="button" title="Sample colors from the image">Photo</button>
-                    <button class="ily-dot-swatch" type="button" data-ily-color="#ffffff" style="background:#ffffff" title="White"></button>
-                    <button class="ily-dot-swatch" type="button" data-ily-color="#ffd88a" style="background:#ffd88a" title="Warm Gold"></button>
-                    <button class="ily-dot-swatch" type="button" data-ily-color="#ff7aa2" style="background:#ff7aa2" title="Rose Pink"></button>
-                    <button class="ily-dot-swatch" type="button" data-ily-color="#fb7185" style="background:#fb7185" title="Crimson"></button>
-                    <button class="ily-dot-swatch" type="button" data-ily-color="#38bdf8" style="background:#38bdf8" title="Sky Cyan"></button>
-                    <input id="input-ily-color" class="ily-color-picker" type="color" value="#ffffff" title="Pick custom text color" aria-label="Custom I Love You text color">
-                  </div>
-                </div>
-
-                <div class="ily-sub-block">
-                  <div class="slider-head">
-                    <span class="slider-label">Arrangement</span>
-                    <span id="val-ily-layout" class="slider-val">Grid Rows</span>
-                  </div>
-                  <div id="ily-layout-pills" class="ily-layout-pills" role="group" aria-label="Text arrangement">
-                    <button type="button" class="ily-pill active" data-layout="rows">Rows</button>
-                    <button type="button" class="ily-pill" data-layout="spiral">Spiral</button>
-                    <button type="button" class="ily-pill" data-layout="scatter">Scatter</button>
-                    <button type="button" class="ily-pill" data-layout="arcs">Wave</button>
-                    <button type="button" class="ily-pill" data-layout="frame">Frame</button>
-                  </div>
-                </div>
-
-                <button id="btn-reset-iloveyou" class="btn btn-danger btn-sm btn-full" type="button">
-                  <svg class="ic"><use href="#icon-reset"/></svg><span>Reset 117 Languages</span>
-                </button>
-              </div>
-            </div>
-
             <div class="btn-row-auto">
               <button id="btn-auto-clarity" class="btn btn-default" type="button">
                 <svg class="ic"><use href="#icon-changes"/></svg><span>Auto Clarity Preset</span>
@@ -408,9 +354,6 @@
 
   <!-- Toast Error/Success Banner -->
   <div id="toast-banner" class="toast-banner hidden"></div>
-
-  <!-- Cursor Language & Glow Capsule Inspector (ZIP Reference Style) -->
-  <div id="cursor-tip" aria-hidden="true"></div>
 
   <!-- Hidden Video Source Element -->
   <video id="hidden-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="position:fixed;left:-9999px;width:1px;height:1px;opacity:0"></video>

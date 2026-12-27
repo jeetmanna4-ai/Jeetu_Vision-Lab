@@ -168,7 +168,7 @@ html, body {
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  transition: background-color 0.14s, border-color 0.14s, color 0.14s, box-shadow 0.14s, transform 0.08s;
+  transition: background-color 0.14s, border-color 0.14s, color 0.06s, box-shadow 0.14s, transform 0.08s;
   white-space: nowrap;
 }
 .btn:hover:not(:disabled) {
@@ -190,6 +190,11 @@ html, body {
   border-color: rgba(56, 189, 248, 0.55);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 4px 16px rgba(14, 165, 233, 0.22);
   color: #fff;
+}
+.btn-primary:disabled {
+  background: linear-gradient(135deg, rgba(2, 132, 199, 0.52), rgba(14, 165, 233, 0.52));
+  border-color: rgba(56, 189, 248, 0.32);
+  color: rgba(255, 255, 255, 0.78);
 }
 .btn-primary:hover:not(:disabled) {
   background: linear-gradient(135deg, #0ea5e9, #38bdf8);
@@ -382,9 +387,11 @@ html, body {
   flex: 1;
   display: grid;
   grid-template-columns: var(--left-w) 1fr var(--right-w);
+  grid-template-rows: minmax(0, 1fr);
   gap: 10px;
   padding: 10px;
   min-height: 0;
+  overflow: hidden;
   position: relative;
 }
 
@@ -400,6 +407,7 @@ html, body {
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
+  min-height: 0;
   overflow-y: auto;
   transform: translateZ(0);
   isolation: isolate;
@@ -808,12 +816,6 @@ html, body {
   color: var(--accent-hover);
   flex-shrink: 0;
 }
-.ic-rose {
-  width: 15px;
-  height: 15px;
-  color: #fb7185;
-  flex-shrink: 0;
-}
 .tool-section-title {
   font-size: 13px;
   font-weight: 700;
@@ -864,140 +866,6 @@ html, body {
 .toggle-row-compact {
   height: 34px;
   padding: 0 10px;
-}
-
-/* ---------------- I Love You – 117 Languages Controls & Cursor Tip ---------------- */
-.ily-controls-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.ily-controls-body.ily-muted .slider-item,
-.ily-controls-body.ily-muted .ily-sub-block {
-  opacity: 0.52;
-}
-.ily-sub-block {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ily-color-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.ily-swatch-btn {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border-light);
-  background: #0c0c12;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: border-color 0.14s, background 0.14s, color 0.14s;
-}
-.ily-swatch-btn.active {
-  background: rgba(251, 113, 133, 0.22);
-  border-color: rgba(251, 113, 133, 0.65);
-  color: #ffe4e6;
-}
-.ily-dot-swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.22);
-  cursor: pointer;
-  padding: 0;
-  transition: transform 0.12s, border-color 0.12s;
-}
-.ily-dot-swatch:hover { transform: scale(1.1); }
-.ily-dot-swatch.active {
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
-}
-.ily-color-picker {
-  width: 28px;
-  height: 24px;
-  border: 1px solid var(--border-light);
-  border-radius: 6px;
-  background: #050507;
-  padding: 1px;
-  cursor: pointer;
-}
-.ily-layout-pills {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 5px;
-}
-.ily-pill {
-  height: 28px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: rgba(14, 14, 20, 0.85);
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.14s, border-color 0.14s, color 0.14s;
-}
-.ily-pill:hover {
-  border-color: var(--border-light);
-  color: var(--text);
-}
-.ily-pill.active {
-  background: rgba(14, 165, 233, 0.22);
-  border-color: rgba(56, 189, 248, 0.65);
-  color: #bae6fd;
-}
-
-#cursor-tip {
-  position: fixed;
-  z-index: 60;
-  pointer-events: none;
-  padding: 6px 12px;
-  background: rgba(8, 8, 10, 0.68);
-  backdrop-filter: blur(12px) saturate(1.4);
-  -webkit-backdrop-filter: blur(12px) saturate(1.4);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  font-size: 12px;
-  color: #f4f4f6;
-  letter-spacing: 0.01em;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  white-space: nowrap;
-  opacity: 0;
-  transform: translate(-50%, -120%) translateY(4px);
-  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.65);
-}
-#cursor-tip.show {
-  opacity: 1;
-  transform: translate(-50%, -120%) translateY(0);
-}
-#cursor-tip .t-lang {
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #c8ccd4;
-  font-weight: 700;
-}
-#cursor-tip .t-sep {
-  color: rgba(255, 255, 255, 0.28);
-}
-#cursor-tip .t-phrase {
-  font-size: 13px;
-  font-weight: 600;
-  color: #ffffff;
-}
-@media (hover: none), (pointer: coarse) {
-  #cursor-tip { display: none; }
 }
 
 /* ---------------- Histogram & Metrics (Black Telemetry Cards) ---------------- */
@@ -1228,13 +1096,14 @@ html, body {
 }
 
 @media (max-width: 480px) {
-  .topbar { padding: 0 10px; gap: 6px; }
-  .brand-group { gap: 6px; }
-  .brand-title { font-size: 13px; }
-  .kind-badge { font-size: 10px; padding: 2px 5px; }
-  .filename-text { font-size: 11px; max-width: 52px; }
+  .topbar { padding: 0 8px; gap: 8px; }
+  .brand-group { gap: 5px; overflow: hidden; }
+  .brand-title { font-size: 12.5px; letter-spacing: -0.02em; }
+  .kind-badge { font-size: 9.5px; padding: 2px 5px; }
+  .filename-text { font-size: 10.5px; max-width: 58px; }
   .topbar-actions { gap: 5px; }
   .topbar-actions .btn-sm { padding: 0 8px; min-height: 30px; height: 30px; font-size: 11px; }
+  #btn-mob-upload { width: 30px; padding: 0; }
   .slider-range { min-width: 0; width: 100%; }
   .right-panel, .workspace-shell, .upload-card, .dropzone { min-width: 0; max-width: 100%; }
   .hide-xs { display: none; }
