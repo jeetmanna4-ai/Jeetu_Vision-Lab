@@ -963,10 +963,8 @@
   }
 
   function computeEmojiRevealAlpha(zoom) {
-    if (zoom <= 75.0) return 0.0;
-    if (zoom >= 1200.0) return 1.0;
-    const t = Math.max(0.0, Math.min(1.0, Math.log(zoom / 75.0) / Math.log(1200.0 / 75.0)));
-    return t * t * (3.0 - 2.0 * t);
+    const z = Math.max(0.0, zoom);
+    return Math.min(1.0, 0.025 + 0.975 * (1.0 - Math.exp(-Math.pow(z / 52.0, 0.78))));
   }
 
   const hiResAtlasCache = new Map();
@@ -1093,6 +1091,7 @@
       const ch = Math.max(4, Math.ceil(fontSize * 1.15));
 
       const masks = [];
+      const sprites = [];
       const gc = document.createElement("canvas");
       gc.width = cw;
       gc.height = ch;
@@ -1111,14 +1110,15 @@
         const alpha = new Uint8Array(cw * ch);
         for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
         masks.push(alpha);
+        sprites.push(null);
       }
 
-      const entry = { cw, ch, masks };
+      const entry = { cw, ch, masks, sprites };
       glyphAtlasCache.set(cacheKey, entry);
       return entry;
     }
 
-    // Custom characters, numbers, symbols, or emojis: crisp tight-bounded proportional silhouette masks
+    // Custom characters, numbers, symbols, or emojis: crisp tight-bounded proportional silhouette masks + aligned emoji texture
     const ch = Math.max(6, Math.ceil(fontSize * 1.18));
     const wideMode = hasWideOrEmojiToken(customTokens);
     const cw = wideMode ? ch : Math.max(5, Math.ceil(fontSize * 0.80));
@@ -1134,12 +1134,42 @@
     const gctx = gc.getContext("2d", { willReadFrequently: true });
 
     const masks = [];
-    const seenMasks = new Map();
+    const sprites = [];
+    const seenSprites = new Map();
     for (const tok of customTokens) {
-      if (seenMasks.has(tok)) {
-        masks.push(seenMasks.get(tok));
+      if (seenSprites.has(tok)) {
+        const sp = seenSprites.get(tok);
+        masks.push(sp.alpha);
+        sprites.push(sp);
         continue;
       }
+      if (isEmojiToken(tok)) {
+        const hiSp = getHighResGlyphSprite(tok, wideMode, false);
+        gctx.clearRect(0, 0, cw, ch);
+        gctx.imageSmoothingEnabled = true;
+        gctx.imageSmoothingQuality = "high";
+        gctx.drawImage(hiSp.hiMaskCanvas, 0, 0, hiSp.texW, hiSp.texH, 0, 0, cw, ch);
+        const md = gctx.getImageData(0, 0, cw, ch).data;
+        gctx.clearRect(0, 0, cw, ch);
+        gctx.drawImage(hiSp.hiColorCanvas, 0, 0, hiSp.texW, hiSp.texH, 0, 0, cw, ch);
+        const cd = gctx.getImageData(0, 0, cw, ch).data;
+        const alpha = new Uint8Array(cw * ch);
+        const colorRgba = new Uint8Array(cw * ch * 4);
+        for (let p = 0; p < cw * ch; p++) {
+          const p4 = p * 4;
+          alpha[p] = md[p4 + 3];
+          colorRgba[p4] = cd[p4];
+          colorRgba[p4 + 1] = cd[p4 + 1];
+          colorRgba[p4 + 2] = cd[p4 + 2];
+          colorRgba[p4 + 3] = cd[p4 + 3];
+        }
+        const sp = { isEmoji: hiSp.isEmoji, alpha, colorRgba };
+        seenSprites.set(tok, sp);
+        masks.push(alpha);
+        sprites.push(sp);
+        continue;
+      }
+
       tctx.clearRect(0, 0, tmpSize, tmpSize);
       tctx.font = `bold ${hiFont}px "Segoe UI Emoji", "Segoe UI Symbol", "Apple Color Emoji", "Noto Color Emoji", Consolas, "Courier New", sans-serif`;
       tctx.textAlign = "center";
@@ -1198,11 +1228,13 @@
           }
         }
       }
-      seenMasks.set(tok, alpha);
+      const sp = { isEmoji: false, alpha, colorRgba: null };
+      seenSprites.set(tok, sp);
       masks.push(alpha);
+      sprites.push(sp);
     }
 
-    const entry = { cw, ch, masks };
+    const entry = { cw, ch, masks, sprites };
     if (glyphAtlasCache.size > 80) glyphAtlasCache.clear();
     glyphAtlasCache.set(cacheKey, entry);
     return entry;
@@ -1269,22 +1301,11 @@
         const flash = computeLetterFlash(u, v, tSec, s);
         if (flash <= 0.015) continue;
 
-        const r3 = ci * 3;
-        const cr = baseRGB[r3];
-        const cg = baseRGB[r3 + 1];
-        const cb = baseRGB[r3 + 2];
-
-        const mix = Math.min(1.0, flash * opacFactor);
+        const mixBase = Math.min(1.0, flash * opacFactor);
         const gain = 1.0 + flash * brightFactor;
-        let fr, fg, fb;
-        if (isColor) {
-          fr = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 232 * mix));
-          fg = Math.min(255, Math.round(cg * gain * (1.0 - mix) + 247 * mix));
-          fb = Math.min(255, Math.round(cb * gain * (1.0 - mix) + 255 * mix));
-        } else {
-          const lumF = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 255 * mix));
-          fr = fg = fb = lumF;
-        }
+        const tR = isColor ? 232 : 255;
+        const tG = isColor ? 247 : 255;
+        const tB = 255;
 
         const mask = masks[cId];
         const baseX = cx * cw;
@@ -1295,9 +1316,11 @@
             const m = mask[mRow + mx];
             if (m > 0) {
               const di = dstRow + mx * 4;
-              outPixels[di] = (fr * m) >> 8;
-              outPixels[di + 1] = (fg * m) >> 8;
-              outPixels[di + 2] = (fb * m) >> 8;
+              const mix = mixBase * (m / 255.0);
+              const keep = 1.0 - mix;
+              outPixels[di] = Math.min(255, Math.round(basePixels[di] * gain * keep + tR * mix));
+              outPixels[di + 1] = Math.min(255, Math.round(basePixels[di + 1] * gain * keep + tG * mix));
+              outPixels[di + 2] = Math.min(255, Math.round(basePixels[di + 2] * gain * keep + tB * mix));
             }
           }
         }
@@ -1313,7 +1336,10 @@
       : Math.min(72, Math.max(4, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const isCustom = customTokens.length > 0;
-    const { cw, ch, masks } = getGlyphAtlas(fontSize, customTokens);
+    const { cw, ch, masks, sprites } = getGlyphAtlas(fontSize, customTokens);
+    const revealZoom = forceCols != null ? 1.0 : state.zoom;
+    const revealAlpha = computeEmojiRevealAlpha(revealZoom);
+    const silWeight = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
     const cols = forceCols != null
       ? Math.max(16, Math.min(240, Math.round(forceCols)))
       : Math.max(8, Math.floor(targetW / cw));
@@ -1399,26 +1425,47 @@
         }
 
         const mask = masks[mIdx];
+        const sp = isCustom && sprites ? sprites[mIdx] : null;
+        const useProgressiveEmoji = Boolean(sp && sp.isEmoji && sp.colorRgba && revealAlpha > 0.001);
+        const colArr = useProgressiveEmoji ? sp.colorRgba : null;
         for (let my = 0; my < ch; my++) {
           const dstRow = ((baseY + my) * outW + baseX) * 4;
           const mRow = my * cw;
           for (let mx = 0; mx < cw; mx++) {
-            const m = mask[mRow + mx];
+            const p = mRow + mx;
+            const m = mask[p];
             const di = dstRow + mx * 4;
-            if (m === 255) {
-              dst[di] = cr;
-              dst[di + 1] = cg;
-              dst[di + 2] = cb;
-            } else if (m > 0) {
-              const invM = 255 - m;
-              dst[di] = Math.round((cr * m + 6 * invM) / 255);
-              dst[di + 1] = Math.round((cg * m + 8 * invM) / 255);
-              dst[di + 2] = Math.round((cb * m + 12 * invM) / 255);
+            let r1, g1, b1;
+            const mEff = useProgressiveEmoji ? m * silWeight : m;
+            if (mEff >= 254.9) {
+              r1 = cr; g1 = cg; b1 = cb;
+            } else if (mEff > 0.1) {
+              const w = mEff / 255.0;
+              const invW = 1.0 - w;
+              r1 = cr * w + 6 * invW;
+              g1 = cg * w + 8 * invW;
+              b1 = cb * w + 12 * invW;
             } else {
-              dst[di] = 6;
-              dst[di + 1] = 8;
-              dst[di + 2] = 12;
+              r1 = 6; g1 = 8; b1 = 12;
             }
+            if (useProgressiveEmoji) {
+              const p4 = p * 4;
+              const ea = colArr[p4 + 3];
+              if (ea > 0) {
+                let er = colArr[p4], eg = colArr[p4 + 1], eb = colArr[p4 + 2];
+                if (!isColor) {
+                  er = eg = eb = Math.round(0.299 * er + 0.587 * eg + 0.114 * eb);
+                }
+                const colA = (ea * revealAlpha) / 255.0;
+                const keep = 1.0 - colA;
+                r1 = r1 * keep + er * colA;
+                g1 = g1 * keep + eg * colA;
+                b1 = b1 * keep + eb * colA;
+              }
+            }
+            dst[di] = Math.min(255, Math.max(0, Math.round(r1)));
+            dst[di + 1] = Math.min(255, Math.max(0, Math.round(g1)));
+            dst[di + 2] = Math.min(255, Math.max(0, Math.round(b1)));
             dst[di + 3] = 255;
           }
         }

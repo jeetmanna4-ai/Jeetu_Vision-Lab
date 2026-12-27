@@ -360,6 +360,7 @@ def boost_color_frame(
 _FONT_ASSET_CACHE = {}
 _FONT_TOFU_CACHE = {}
 _HI_RES_EMOJI_CACHE = {}
+_CELL_EMOJI_CACHE = {}
 
 
 def _is_emoji_token(tok):
@@ -376,13 +377,9 @@ def _is_emoji_token(tok):
 
 
 def _compute_emoji_reveal_alpha(zoom):
-    """Smooth log-scale reveal curve: 0% <=75x, ~3% at 100x, ~29% at 200x, ~76% at 500x, ~99% at 1000x, 100% >=1200x."""
-    if zoom <= 75.0:
-        return 0.0
-    if zoom >= 1200.0:
-        return 1.0
-    t = max(0.0, min(1.0, math.log(zoom / 75.0) / math.log(1200.0 / 75.0)))
-    return t * t * (3.0 - 2.0 * t)
+    """Continuous 0x->100x+ progressive emoji reveal: ~2.5% at 0x, ~7% at 1x, ~26% at 10x, ~45% at 25x, ~63% at 50x, ~74% at 75x, ~82% at 100x, 100% by ~1000x."""
+    z = max(0.0, float(zoom))
+    return min(1.0, 0.025 + 0.975 * (1.0 - math.exp(-((z / 52.0) ** 0.78))))
 
 
 def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
@@ -604,23 +601,42 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
         return font_cache[cache_key]
 
     cell_h = max(6, int(round(font_size * 1.18)))
-    has_wide = any(any(ord(c) >= 0x2000 for c in tok) for tok in tokens)
+    has_wide = any(_is_emoji_token(tok) or any(ord(c) >= 0x2000 for c in tok) for tok in tokens)
     cell_w = cell_h if has_wide else max(5, int(round(font_size * 0.80)))
     if not tokens:
         return get_font_for_zoom(zoom, font_cache, VISION_CHARS, base_font_size)
 
-    masks = np.zeros((len(tokens), cell_h, cell_w), dtype=np.uint16)
+    k_len = len(tokens)
+    masks = np.zeros((k_len, cell_h, cell_w), dtype=np.uint16)
+    col_sprites = np.zeros((k_len, cell_h, cell_w, 4), dtype=np.uint8)
+    is_c_flags = np.zeros(k_len, dtype=bool)
     seen = {}
     for idx, tok in enumerate(tokens):
         if tok in seen:
-            masks[idx] = seen[tok]
+            m, is_c, c_sp = seen[tok]
         else:
-            m = _rasterize_custom_glyph_mask(tok, cell_w, cell_h)
-            seen[tok] = m
-            masks[idx] = m
+            if _is_emoji_token(tok):
+                is_c, hi_sil, hi_col = _get_hi_res_emoji_sprite(tok, has_wide, True)
+                interp_d = cv2.INTER_AREA if cell_w < hi_sil.shape[1] else cv2.INTER_CUBIC
+                m = cv2.resize(hi_sil, (cell_w, cell_h), interpolation=interp_d).astype(np.uint16)
+                c_sp = cv2.resize(hi_col, (cell_w, cell_h), interpolation=interp_d).astype(np.uint8)
+            else:
+                m = _rasterize_custom_glyph_mask(tok, cell_w, cell_h)
+                is_c = False
+                c_sp = np.zeros((cell_h, cell_w, 4), dtype=np.uint8)
+            seen[tok] = (m, is_c, c_sp)
+        masks[idx] = m
+        is_c_flags[idx] = is_c
+        col_sprites[idx] = c_sp
 
     if len(font_cache) > 96:
         font_cache.clear()
+        _CELL_EMOJI_CACHE.clear()
+    _CELL_EMOJI_CACHE[id(masks)] = {
+        "has_any": bool(np.any(is_c_flags)),
+        "is_color": is_c_flags,
+        "rgba": col_sprites,
+    }
     font_cache[cache_key] = (None, cell_w, cell_h, masks)
     return font_cache[cache_key]
 
@@ -903,6 +919,7 @@ def render_vision_frame(
             gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
             color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
+        bg_vec = np.array([6, 8, 12], dtype=np.float32)[None, None, None, None, :]
         if is_custom:
             k_len = len(custom_tokens)
             col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
@@ -911,13 +928,37 @@ def render_vision_frame(
             padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
             lookup_idx = np.where(idx_grid < 0, k_len, idx_grid)
             cell_masks = padded_masks[lookup_idx]
+
+            cell_meta = _CELL_EMOJI_CACHE.get(id(glyph_masks))
+            reveal_a = _compute_emoji_reveal_alpha(zoom)
+            if cell_meta is not None and cell_meta["has_any"] and reveal_a > 0.001:
+                sil_w = 1.0 if reveal_a <= 0.75 else max(0.0, 1.0 - (reveal_a - 0.75) / 0.25)
+                padded_is_c = np.concatenate([cell_meta["is_color"], np.array([False])])
+                cell_is_c = padded_is_c[lookup_idx]
+                eff_mask = np.where(
+                    cell_is_c[:, :, None, None, None],
+                    cell_masks[:, :, :, :, None].astype(np.float32) * (sil_w / 255.0),
+                    cell_masks[:, :, :, :, None].astype(np.float32) / 255.0,
+                )
+                sil_lit = bg_vec * (1.0 - eff_mask) + color_grid[:, :, None, None, :].astype(np.float32) * eff_mask
+                padded_rgba = np.concatenate([cell_meta["rgba"], np.zeros((1, cell_h, cell_w, 4), dtype=np.uint8)], axis=0)
+                cell_rgba = padded_rgba[lookup_idx].astype(np.float32)
+                e_rgb = cell_rgba[:, :, :, :, :3]
+                if not color_mode:
+                    el = (0.299 * e_rgb[:, :, :, :, 0] + 0.587 * e_rgb[:, :, :, :, 1] + 0.114 * e_rgb[:, :, :, :, 2])[:, :, :, :, None]
+                    e_rgb = np.broadcast_to(el, e_rgb.shape)
+                col_a = (cell_rgba[:, :, :, :, 3:4] * (reveal_a / 255.0)) * cell_is_c[:, :, None, None, None]
+                lit_f = sil_lit * (1.0 - col_a) + e_rgb * col_a
+                base_img = np.clip(np.round(lit_f), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+            else:
+                lit = (cell_masks[:, :, :, :, None].astype(np.int32) * color_grid[:, :, None, None, :].astype(np.int32) + 127) // 255
+                base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
         else:
             max_index = len(vision_chars) - 1
             idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
             cell_masks = glyph_masks[idx_grid]
-
-        lit = (cell_masks[:, :, :, :, None].astype(np.int32) * color_grid[:, :, None, None, :].astype(np.int32) + 127) // 255
-        base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+            lit = (cell_masks[:, :, :, :, None].astype(np.int32) * color_grid[:, :, None, None, :].astype(np.int32) + 127) // 255
+            base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
         if view_cache is not None:
             view_cache["vision_base"] = {
                 "key": bkey,
@@ -935,17 +976,13 @@ def render_vision_frame(
         valid_cell = (idx_grid >= 0) if is_custom else (idx_grid > 0)
         ar, ac = np.nonzero((flash_map > 0.015) & valid_cell)
         if ar.size > 0:
-            fl = flash_map[ar, ac][:, None]
-            base_c = color_grid[ar, ac].astype(np.float32)
-            mix = np.minimum(1.0, fl * (0.68 * float(f_op)))
+            fl = flash_map[ar, ac][:, None, None, None]
+            act_masks = (glyph_masks[idx_grid[ar, ac]].astype(np.float32) / 255.0)[:, :, :, None]
+            mix = np.minimum(1.0, fl * (0.68 * float(f_op))) * act_masks
             gain = 1.0 + fl * (0.75 * float(f_bri))
-            if color_mode:
-                target = np.array([232.0, 247.0, 255.0], dtype=np.float32)[None, :]
-                fc = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255).astype(np.uint16)
-            else:
-                fc = np.clip(base_c * gain * (1.0 - mix) + 255.0 * mix, 0, 255).astype(np.uint16)
-            act_masks = glyph_masks[idx_grid[ar, ac]]
-            lit_cells = ((act_masks[:, :, :, None].astype(np.int32) * fc[:, None, None, :].astype(np.int32) + 127) // 255).astype(np.uint8)
+            base_tiles = base_img.reshape(rows, cell_h, cols, cell_w, 3)[ar, :, ac, :, :].astype(np.float32)
+            target = np.array([232.0, 247.0, 255.0], dtype=np.float32) if color_mode else np.array([255.0, 255.0, 255.0], dtype=np.float32)
+            lit_cells = np.clip(base_tiles * gain * (1.0 - mix) + target * mix, 0, 255).astype(np.uint8)
             out_tiles = out_img.reshape(rows, cell_h, cols, cell_w, 3)
             out_tiles[ar, :, ac, :, :] = lit_cells
     else:
