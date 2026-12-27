@@ -5,9 +5,11 @@
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
   const EMOJI_FONT_SIZE = 5;
+  const EMOJI_AUTO_BRIGHTNESS = -20;
   const DEFAULT_ZOOM = 1.00;
   const MIN_ZOOM = 1.00;
   const MAX_ZOOM = 5000.0;
+  const Z_TEX_RENDER = 12.0;
   const Z_TEX_START = 64.0;
   const ZOOM_STEP = 1.22;
   const ZOOM_LOG_RATIO = Math.log(MAX_ZOOM / MIN_ZOOM);
@@ -79,7 +81,7 @@
     flashSpread: 1.00,
     flashOpacity: 0.85,
     visionCols: 120,
-    visionFontSize: 6,
+    visionFontSize: 4,
     brightnessBoost: 1.25,
     colorGamma: 0.82,
     saturationBoost: 1.12,
@@ -1120,6 +1122,28 @@
     }
 
     const sp = { texW, texH, isEmoji: isColorTex, hiColorCanvas, hiMaskCanvas };
+    if (texH > 128) {
+      const midH = 128;
+      const midW = Math.max(32, Math.round(midH * (texW / texH)));
+      const midColorCanvas = document.createElement("canvas");
+      midColorCanvas.width = midW;
+      midColorCanvas.height = midH;
+      const mcctx = midColorCanvas.getContext("2d");
+      mcctx.imageSmoothingEnabled = true;
+      mcctx.imageSmoothingQuality = "high";
+      mcctx.drawImage(hiColorCanvas, 0, 0, texW, texH, 0, 0, midW, midH);
+      const midMaskCanvas = document.createElement("canvas");
+      midMaskCanvas.width = midW;
+      midMaskCanvas.height = midH;
+      const mmctx = midMaskCanvas.getContext("2d");
+      mmctx.imageSmoothingEnabled = true;
+      mmctx.imageSmoothingQuality = "high";
+      mmctx.drawImage(hiMaskCanvas, 0, 0, texW, texH, 0, 0, midW, midH);
+      sp.midW = midW;
+      sp.midH = midH;
+      sp.midColorCanvas = midColorCanvas;
+      sp.midMaskCanvas = midMaskCanvas;
+    }
     if (hiResAtlasCache.size > 48) hiResAtlasCache.clear();
     hiResAtlasCache.set(cacheKey, sp);
     return sp;
@@ -1233,16 +1257,22 @@
     }
 
     const zScale = Math.pow(z, 0.42);
-    const cols = Math.max(6, Math.round(cols1x / zScale));
+    let cols = Math.max(6, Math.round(cols1x / zScale));
     const cw = Math.max(2, Math.min(96, Math.round(targetW / Math.max(1, cols))));
+    if (forceCols == null && cols * cw > targetW) {
+      cols = Math.max(4, Math.floor(targetW / cw));
+    }
     const ch = wideMode
       ? cw
       : Math.max(wordMode ? 4 : 2, Math.round(cw * 1.45));
-    const rows = Math.max(4, Math.round(cols * (Math.max(1, targetH) / Math.max(1, targetW)) * (cw / Math.max(1, ch))));
+    let rows = Math.max(4, Math.round(cols * (Math.max(1, targetH) / Math.max(1, targetW)) * (cw / Math.max(1, ch))));
+    if (forceCols == null && rows * ch > targetH) {
+      rows = Math.max(4, Math.floor(targetH / ch));
+    }
     return { cols1x, cols, rows, cw, ch, tokens, isCustom, wideMode, wordMode };
   }
 
-  function computeDeepWorldGrid(refW, fw, fh, fontPt, visionCols, customRaw) {
+  function computeDeepWorldGrid(refW, fw, fh, fontPt, visionCols, customRaw, zoom = Z_TEX_START) {
     const tokens = parseCustomGlyphTokens(customRaw);
     const isCustom = tokens.length > 0;
     const wideMode = isCustom ? hasWideOrEmojiToken(tokens) : false;
@@ -1252,12 +1282,19 @@
     const max1xCols = Math.min(320, Math.max(24, Math.floor(refW / 2)));
     const cols1x = Math.max(12, Math.min(max1xCols, Math.round(vCols * (6.0 / Math.max(1.0, effBase)))));
     const zTexScale = Math.pow(Z_TEX_START, 0.42);
-    const colsAtTex = Math.max(6, Math.round(cols1x / zTexScale));
+    const colsAtTex = Math.max(6, cols1x / zTexScale);
+    const z = Math.max(1.0, Number(zoom || Z_TEX_START));
+    const visCols = z < Z_TEX_START
+      ? Math.max(4.0, cols1x / Math.pow(z, 0.42))
+      : Math.max(0.05, (Z_TEX_START * colsAtTex) / z);
+    const worldCols = z < Z_TEX_START
+      ? Math.max(64.0, z * visCols)
+      : Math.max(64.0, Z_TEX_START * colsAtTex);
     const refCw = Math.max(4, Math.round(refW / Math.max(1, colsAtTex)));
     const refCh = wideMode ? refCw : Math.max(wordMode ? 6 : 4, Math.round(refCw * 1.45));
-    const worldCols = Math.max(64, Math.round(Z_TEX_START * colsAtTex));
-    const worldRows = Math.max(64, Math.round(worldCols * (fh / Math.max(1, fw)) * (refCw / Math.max(1, refCh))));
-    return { refCw, refCh, worldCols, worldRows, tokens, isCustom, wideMode, wordMode };
+    const worldRows = Math.max(64.0, worldCols * (fh / Math.max(1, fw)) * (refCw / Math.max(1, refCh)));
+    const visRows = worldRows / Math.max(1.0, z);
+    return { refCw, refCh, worldCols, worldRows, visCols, visRows, tokens, isCustom, wideMode, wordMode };
   }
 
   const wordStripCache = new Map();
@@ -1432,7 +1469,18 @@
       hctx.drawImage(hiCanvas, minX, minY, bw, bh, dx, dy, drawW, drawH);
     }
 
-    const res = { slices, sliceW, texH, blockW, hiWordCanvas };
+    const midH = 128;
+    const midSliceW = Math.max(16, Math.round(midH * (sliceW / texH)));
+    const midBlockW = Math.max(midSliceW, slices * midSliceW);
+    const midWordCanvas = document.createElement("canvas");
+    midWordCanvas.width = midBlockW;
+    midWordCanvas.height = midH;
+    const mwc = midWordCanvas.getContext("2d");
+    mwc.imageSmoothingEnabled = true;
+    mwc.imageSmoothingQuality = "high";
+    mwc.drawImage(hiWordCanvas, 0, 0, blockW, texH, 0, 0, midBlockW, midH);
+
+    const res = { slices, sliceW, texH, blockW, hiWordCanvas, midSliceW, midH, midBlockW, midWordCanvas };
     if (wordStripCache.size > 32) wordStripCache.clear();
     wordStripCache.set(cacheKey, res);
     return res;
@@ -1477,27 +1525,52 @@
 
       const refFills = getDefaultRefFills();
       if (useHiDownsample) {
+        const hiScale = Math.max(3, Math.min(24, Math.max(Math.ceil(56 / Math.max(1, cw)), Math.ceil(72 / Math.max(1, ch)))));
+        const hiW = Math.max(24, cw * hiScale);
+        const hiH = Math.max(32, ch * hiScale);
+        const hiFontPx = Math.round(hiH * 0.86);
         const hiSrc = document.createElement("canvas");
-        hiSrc.width = 10;
-        hiSrc.height = 14;
+        hiSrc.width = hiW;
+        hiSrc.height = hiH;
         const hctx = hiSrc.getContext("2d", { willReadFrequently: true });
-        hctx.font = 'bold 12px Consolas, "Courier New", monospace';
-        hctx.textBaseline = "top";
-        gctx.imageSmoothingEnabled = true;
-        gctx.imageSmoothingQuality = "high";
+        hctx.font = `bold ${hiFontPx}px Consolas, "Courier New", monospace`;
+        hctx.textAlign = "center";
+        hctx.textBaseline = "middle";
+        const refAdv = Math.max(1, hctx.measureText("A").width);
+        const xStretch = Math.min(1.5, Math.max(1.0, (hiW * 0.82) / refAdv));
+        const strokeW = Math.max(1.0, hiH * 0.045);
+        const invBlock = 1.0 / (hiScale * hiScale);
         for (let i = 0; i < VISION_CHARS.length; i++) {
           hctx.fillStyle = "#000";
-          hctx.fillRect(0, 0, 10, 14);
+          hctx.fillRect(0, 0, hiW, hiH);
           if (VISION_CHARS[i] !== " ") {
+            hctx.save();
+            hctx.translate(hiW * 0.5, hiH * 0.5);
+            hctx.scale(xStretch, 1.0);
+            hctx.lineJoin = "round";
+            hctx.lineWidth = strokeW;
+            hctx.strokeStyle = "#fff";
+            hctx.strokeText(VISION_CHARS[i], 0, 0);
             hctx.fillStyle = "#fff";
-            hctx.fillText(VISION_CHARS[i], 0, 1);
+            hctx.fillText(VISION_CHARS[i], 0, 0);
+            hctx.restore();
           }
-          gctx.fillStyle = "#000";
-          gctx.fillRect(0, 0, cw, ch);
-          gctx.drawImage(hiSrc, 0, 0, 10, 14, 0, 0, cw, ch);
-          const d = gctx.getImageData(0, 0, cw, ch).data;
+          const hd = hctx.getImageData(0, 0, hiW, hiH).data;
           const alpha = new Uint8Array(cw * ch);
-          for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+          for (let cy = 0; cy < ch; cy++) {
+            const sy0 = cy * hiScale;
+            for (let cx = 0; cx < cw; cx++) {
+              const sx0 = cx * hiScale;
+              let acc = 0;
+              for (let by = 0; by < hiScale; by++) {
+                const rowOff = ((sy0 + by) * hiW + sx0) * 4;
+                for (let bx = 0; bx < hiScale; bx++) {
+                  acc += hd[rowOff + bx * 4];
+                }
+              }
+              alpha[cy * cw + cx] = Math.min(255, Math.round(acc * invBlock));
+            }
+          }
           if (VISION_CHARS[i] !== " ") calibrateGlyphMaskAlpha(alpha, refFills[i]);
           masks.push(alpha);
           sprites.push(null);
@@ -2081,8 +2154,10 @@
   function resizeCanvasToViewport() {
     const r = el.viewportWrap.getBoundingClientRect();
     if (r.width > 10 && r.height > 10) {
-      el.viewerCanvas.width = Math.floor(r.width);
-      el.viewerCanvas.height = Math.floor(r.height);
+      const dpr = PERF.tier === "low" ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2.0, window.devicePixelRatio || 1);
+      state.dpr = dpr;
+      el.viewerCanvas.width = Math.floor(r.width * dpr);
+      el.viewerCanvas.height = Math.floor(r.height * dpr);
     }
   }
 
@@ -2132,8 +2207,8 @@
   function renderDeepVisionTexture(fit, fw, fh, nowMs, dstCanvas = mediaCacheCanvas, refFitW = null) {
     const s = state.settings;
     const gridRefW = Math.max(1, refFitW || fit.w);
-    const deepGrid = computeDeepWorldGrid(gridRefW, fw, fh, s.visionFontSize, s.visionCols, s.customPixelChars);
-    const { refCw, refCh, worldCols, worldRows, tokens: customTokens, isCustom, wideMode, wordMode } = deepGrid;
+    const deepGrid = computeDeepWorldGrid(gridRefW, fw, fh, s.visionFontSize, s.visionCols, s.customPixelChars, state.zoom);
+    const { refCw, refCh, worldCols, worldRows, visCols, visRows, tokens: customTokens, isCustom, wideMode, wordMode } = deepGrid;
     const hiWordSp = wordMode
       ? (() => {
           const effBase = visionFontToEffectivePt(s.visionFontSize);
@@ -2146,17 +2221,17 @@
           return getHighResWordStrip(s.customPixelChars, atlas1x.slices, cw1x, ch1x);
         })()
       : null;
-    const visCols = worldCols / Math.max(1.0, state.zoom);
-    const visRows = worldRows / Math.max(1.0, state.zoom);
     const tx0 = (Math.max(0, state.panX) / Math.max(1, fw)) * worldCols;
     const ty0 = (Math.max(0, state.panY) / Math.max(1, fh)) * worldRows;
     const tx1 = tx0 + visCols;
     const ty1 = ty0 + visRows;
 
+    const ixMax = Math.max(0, Math.ceil(worldCols) - 1);
+    const iyMax = Math.max(0, Math.ceil(worldRows) - 1);
     const ixStart = Math.max(0, Math.floor(tx0));
-    const ixEnd = Math.min(worldCols - 1, Math.floor(tx1 - 1e-9));
+    const ixEnd = Math.min(ixMax, Math.floor(tx1 - 1e-9));
     const iyStart = Math.max(0, Math.floor(ty0));
-    const iyEnd = Math.min(worldRows - 1, Math.floor(ty1 - 1e-9));
+    const iyEnd = Math.min(iyMax, Math.floor(ty1 - 1e-9));
 
     const minSrcX = Math.max(0, Math.min(fw - 1, Math.floor(((ixStart + 0.5) / worldCols) * fw)));
     const maxSrcX = Math.max(minSrcX, Math.min(fw - 1, Math.floor(((ixEnd + 0.5) / worldCols) * fw)));
@@ -2241,10 +2316,15 @@
         if (vw <= 0.01) continue;
 
         if (hiWordSp) {
-          const sxTex = wordSlot * hiWordSp.sliceW + Math.max(0, ((vx0 - dx) / tileW) * hiWordSp.sliceW);
-          const syTex = Math.max(0, ((vy0 - dy) / tileH) * hiWordSp.texH);
-          const swTex = Math.min(hiWordSp.blockW - sxTex, Math.max(0.01, (vw / tileW) * hiWordSp.sliceW));
-          const shTex = Math.min(hiWordSp.texH - syTex, Math.max(0.01, (vh / tileH) * hiWordSp.texH));
+          const useMid = tileH < 64 && hiWordSp.midWordCanvas;
+          const srcCanvasW = useMid ? hiWordSp.midWordCanvas : hiWordSp.hiWordCanvas;
+          const srcSlW = useMid ? hiWordSp.midSliceW : hiWordSp.sliceW;
+          const srcTexH = useMid ? hiWordSp.midH : hiWordSp.texH;
+          const srcBlkW = useMid ? hiWordSp.midBlockW : hiWordSp.blockW;
+          const sxTex = wordSlot * srcSlW + Math.max(0, ((vx0 - dx) / tileW) * srcSlW);
+          const syTex = Math.max(0, ((vy0 - dy) / tileH) * srcTexH);
+          const swTex = Math.min(srcBlkW - sxTex, Math.max(0.01, (vw / tileW) * srcSlW));
+          const shTex = Math.min(srcTexH - syTex, Math.max(0.01, (vh / tileH) * srcTexH));
           const cwT = Math.min(768, Math.max(1, Math.ceil(vw)));
           const chT = Math.min(768, Math.max(1, Math.ceil(vh)));
           if (tileTintCanvas.width !== cwT || tileTintCanvas.height !== chT) {
@@ -2254,7 +2334,7 @@
           ttctx.globalCompositeOperation = "copy";
           ttctx.imageSmoothingEnabled = true;
           ttctx.imageSmoothingQuality = "high";
-          ttctx.drawImage(hiWordSp.hiWordCanvas, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
+          ttctx.drawImage(srcCanvasW, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
           ttctx.globalCompositeOperation = "source-in";
           ttctx.fillStyle = `rgb(${cr},${cg},${cb})`;
           ttctx.fillRect(0, 0, cwT, chT);
@@ -2266,10 +2346,15 @@
         }
 
         const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale);
-        const sxTex = Math.max(0, ((vx0 - dx) / tileW) * sp.texW);
-        const syTex = Math.max(0, ((vy0 - dy) / tileH) * sp.texH);
-        const swTex = Math.min(sp.texW - sxTex, Math.max(0.01, (vw / tileW) * sp.texW));
-        const shTex = Math.min(sp.texH - syTex, Math.max(0.01, (vh / tileH) * sp.texH));
+        const useMid = tileH < 64 && sp.midMaskCanvas;
+        const srcTexW = useMid ? sp.midW : sp.texW;
+        const srcTexH = useMid ? sp.midH : sp.texH;
+        const srcMaskC = useMid ? sp.midMaskCanvas : sp.hiMaskCanvas;
+        const srcColorC = useMid ? sp.midColorCanvas : sp.hiColorCanvas;
+        const sxTex = Math.max(0, ((vx0 - dx) / tileW) * srcTexW);
+        const syTex = Math.max(0, ((vy0 - dy) / tileH) * srcTexH);
+        const swTex = Math.min(srcTexW - sxTex, Math.max(0.01, (vw / tileW) * srcTexW));
+        const shTex = Math.min(srcTexH - syTex, Math.max(0.01, (vh / tileH) * srcTexH));
 
         const tokReveal = sp.isEmoji ? revealAlpha : 0.0;
         const tokSilWeight = sp.isEmoji ? silFadeAlpha : 1.0;
@@ -2284,7 +2369,7 @@
           ttctx.globalCompositeOperation = "copy";
           ttctx.imageSmoothingEnabled = true;
           ttctx.imageSmoothingQuality = "high";
-          ttctx.drawImage(sp.hiMaskCanvas, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
+          ttctx.drawImage(srcMaskC, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
           ttctx.globalCompositeOperation = "source-in";
           ttctx.fillStyle = `rgb(${cr},${cg},${cb})`;
           ttctx.fillRect(0, 0, cwT, chT);
@@ -2296,12 +2381,12 @@
 
         if (tokReveal > 0.002) {
           mctx.globalAlpha = tokReveal;
-          mctx.drawImage(sp.hiColorCanvas, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
+          mctx.drawImage(srcColorC, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
           if (liveFlash && flashVal > 0.015) {
             mctx.save();
             mctx.globalCompositeOperation = "screen";
             mctx.globalAlpha = Math.min(0.85, flashVal * opacFactor * tokReveal);
-            mctx.drawImage(sp.hiColorCanvas, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
+            mctx.drawImage(srcColorC, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
             mctx.restore();
           }
         }
@@ -2371,7 +2456,7 @@
   }
 
   function rebuildMediaCache(fit, cw, ch, fw, fh, nowMs = performance.now()) {
-    if (state.settings.visionMode && state.zoom >= Z_TEX_START) {
+    if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
       visionFlashCache.key = "";
       renderDeepVisionTexture(fit, fw, fh, nowMs);
       state.mediaCacheDirty = false;
@@ -2738,6 +2823,9 @@
   });
   el.chkVision.addEventListener("change", () => {
     state.settings.visionMode = el.chkVision.checked;
+    if (state.settings.visionMode && !hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars))) {
+      state.settings.visionFontSize = DEFAULTS.visionFontSize;
+    }
     state.statusText = `Vision Pixel Engine ${state.settings.visionMode ? "Enabled" : "Disabled"}`;
     syncUIState();
     requestRender(true);
@@ -2762,16 +2850,27 @@
       if (el.inputCustomShape) el.inputCustomShape.value = "";
       if (prevHadEmoji) {
         state.settings.visionFontSize = DEFAULTS.visionFontSize;
+        if (Math.abs(state.settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01) {
+          state.settings.brightness = DEFAULTS.brightness;
+          state.analysisDirty = true;
+        }
       }
       state.statusText = "Custom Pixel Shape restored to Default";
     } else {
-      state.settings.customPixelChars = hasAnyEmojiToken(tokens) ? tokens.join("") : phrase;
+      const hasEm = hasAnyEmojiToken(tokens);
+      state.settings.customPixelChars = hasEm ? tokens.join("") : phrase;
       state.settings.visionMode = true;
-      if (hasAnyEmojiToken(tokens)) {
+      if (hasEm) {
         state.settings.visionFontSize = EMOJI_FONT_SIZE;
-        state.statusText = `Custom Pixel Shape applied (${EMOJI_FONT_SIZE}pt Emoji): ${state.settings.customPixelChars}`;
+        state.settings.brightness = EMOJI_AUTO_BRIGHTNESS;
+        state.analysisDirty = true;
+        state.statusText = `Custom Pixel Shape applied (${EMOJI_FONT_SIZE}pt Emoji, Brightness ${EMOJI_AUTO_BRIGHTNESS}): ${state.settings.customPixelChars}`;
       } else {
         state.settings.visionFontSize = DEFAULTS.visionFontSize;
+        if (prevHadEmoji && Math.abs(state.settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01) {
+          state.settings.brightness = DEFAULTS.brightness;
+          state.analysisDirty = true;
+        }
         state.statusText = `Custom Pixel Shape applied (${DEFAULTS.visionFontSize}pt): ${state.settings.customPixelChars}`;
       }
     }
@@ -2791,6 +2890,10 @@
     if (el.inputCustomShape) el.inputCustomShape.value = "";
     if (prevHadEmoji) {
       state.settings.visionFontSize = DEFAULTS.visionFontSize;
+      if (Math.abs(state.settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01) {
+        state.settings.brightness = DEFAULTS.brightness;
+        state.analysisDirty = true;
+      }
     }
     visionFlashCache.key = "";
     state.mediaCacheDirty = true;
@@ -2894,8 +2997,9 @@
     const ew = Math.max(8, Math.round(fw * sc));
     const eh = Math.max(8, Math.round(fh * sc));
 
-    if (state.settings.visionMode && state.zoom >= Z_TEX_START) {
-      const refW = (state.cachedFit && state.cachedFit.w > 16) ? state.cachedFit.w : Math.max(320, Math.round(ew * 0.45));
+    if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
+      const dprNow = Math.max(1, state.dpr || 1);
+      const refW = (state.cachedFit && state.cachedFit.w > 16) ? Math.round(state.cachedFit.w / dprNow) : Math.max(320, Math.round(ew * 0.45));
       renderDeepVisionTexture({ x: 0, y: 0, w: ew, h: eh }, fw, fh, performance.now(), targetCanvas, refW);
       return;
     }
@@ -2922,7 +3026,8 @@
     const procData = processPixels(wctx.getImageData(0, 0, ew, eh));
 
     if (state.settings.visionMode) {
-      const refW = (state.cachedFit && state.cachedFit.w > 16) ? state.cachedFit.w : Math.max(320, Math.round(ew * 0.45));
+      const dprNow = Math.max(1, state.dpr || 1);
+      const refW = (state.cachedFit && state.cachedFit.w > 16) ? Math.round(state.cachedFit.w / dprNow) : Math.max(320, Math.round(ew * 0.45));
       const specLive = computeVisionGridSpec(refW, Math.max(100, Math.round(refW * (eh / Math.max(1, ew)))), state.settings.visionFontSize, state.settings.visionCols, state.zoom, state.settings.customPixelChars);
       const { canvas: vis, outW, outH } = renderVisionSurface(
         procData, ew, eh, null, specLive.cols, Boolean(state.settings.flashEnabled), performance.now()
@@ -2992,7 +3097,13 @@
     state.settings.visionMode = DEFAULTS.visionMode;
     state.settings.flashEnabled = DEFAULTS.flashEnabled;
     state.settings.customPixelChars = DEFAULTS.customPixelChars;
-    if (prevHadEmoji) state.settings.visionFontSize = DEFAULTS.visionFontSize;
+    if (prevHadEmoji) {
+      state.settings.visionFontSize = DEFAULTS.visionFontSize;
+      if (Math.abs(state.settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01) {
+        state.settings.brightness = DEFAULTS.brightness;
+        state.analysisDirty = true;
+      }
+    }
     if (el.inputCustomShape) el.inputCustomShape.value = "";
     for (const s of FLASH_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
     visionFlashCache.key = "";

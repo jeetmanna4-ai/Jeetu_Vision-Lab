@@ -25,8 +25,9 @@ except Exception:
 TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
-FONT_SIZE = 6
+FONT_SIZE = 4
 EMOJI_FONT_SIZE = 5
+EMOJI_AUTO_BRIGHTNESS = -20.0
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -52,6 +53,7 @@ DEFAULT_FLASH_OPACITY = 0.85
 DEFAULT_ZOOM = 1.00
 MIN_ZOOM = 1.00
 MAX_ZOOM = 5000.0
+Z_TEX_RENDER = 12.0
 Z_TEX_START = 64.0
 ZOOM_STEP = 1.22
 ZOOM_LOG_RATIO = math.log(MAX_ZOOM / MIN_ZOOM)
@@ -642,13 +644,17 @@ def _compute_vision_grid_spec(win_w, win_h, font_pt, vision_cols, zoom, custom_r
     z_scale = max(1.0, float(zoom)) ** 0.42
     cols = max(6, int(round(cols_1x / z_scale)))
     cw = max(2, min(96, int(round(win_w / max(1, cols)))))
+    if cols * cw > win_w:
+        cols = max(4, int(win_w) // cw)
     ch = cw if has_wide else max(4 if word_mode else 2, int(round(cw * 1.45)))
     rows = max(4, int(round(cols * (max(1, win_h) / max(1, win_w)) * (cw / max(1, ch)))))
+    if rows * ch > win_h:
+        rows = max(4, int(win_h) // ch)
     return cols_1x, cols, rows, cw, ch, toks, is_custom, has_wide, word_mode
 
 
-def _compute_deep_world_grid(ref_w, fw, fh, font_pt, vision_cols, custom_raw=""):
-    """Compute >=64x deep zoom world grid aligned seamlessly with VISION Grid Columns & Font Size."""
+def _compute_deep_world_grid(ref_w, fw, fh, font_pt, vision_cols, custom_raw="", zoom=Z_TEX_START):
+    """Compute continuous crisp world grid aligned seamlessly across 12x..64x..5000x."""
     toks = parse_custom_glyph_tokens(custom_raw)
     is_custom = len(toks) > 0
     has_wide = any((_is_emoji_token(t) or any(ord(c) >= 0x2000 for c in t)) for t in toks) if is_custom else False
@@ -657,12 +663,15 @@ def _compute_deep_world_grid(ref_w, fw, fh, font_pt, vision_cols, custom_raw="")
     v_cols = max(40, min(200, int(round(vision_cols or DEFAULT_COLS))))
     max_1x = min(320, max(24, int(ref_w) // 2))
     cols_1x = max(12, min(max_1x, int(round(v_cols * (6.0 / max(1.0, eff_base))))))
-    cols_at_tex = max(6, int(round(cols_1x / (Z_TEX_START ** 0.42))))
-    ref_cw = max(4, int(round(ref_w / max(1, cols_at_tex))))
+    z = max(1.0, float(zoom or Z_TEX_START))
+    cols_at_tex = max(6.0, cols_1x / (Z_TEX_START ** 0.42))
+    vis_cols = max(4.0, cols_1x / (z ** 0.42)) if z < Z_TEX_START else max(0.05, (Z_TEX_START * cols_at_tex) / z)
+    world_cols = max(64.0, z * vis_cols) if z < Z_TEX_START else max(64.0, Z_TEX_START * cols_at_tex)
+    ref_cw = max(4, int(round(ref_w / max(1.0, cols_at_tex))))
     ref_ch = ref_cw if has_wide else max(6 if word_mode else 4, int(round(ref_cw * 1.45)))
-    world_cols = max(64, int(round(Z_TEX_START * cols_at_tex)))
-    world_rows = max(64, int(round(world_cols * (fh / max(1, fw)) * (ref_cw / max(1, ref_ch)))))
-    return ref_cw, ref_ch, world_cols, world_rows, toks, is_custom, has_wide, word_mode
+    world_rows = max(64.0, world_cols * (fh / max(1, fw)) * (ref_cw / max(1, ref_ch)))
+    vis_rows = world_rows / max(1.0, z)
+    return ref_cw, ref_ch, world_cols, world_rows, vis_cols, vis_rows, toks, is_custom, has_wide, word_mode
 
 
 def parse_custom_glyph_tokens(raw):
@@ -884,7 +893,8 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, 
             if cell_wh is None:
                 cell_h = max(2, int(round(scaled_eff * 1.18)))
                 cell_w = max(2, int(round(cell_h * 0.65)))
-            hi_font = pygame.font.SysFont("Courier New", 16, bold=True)
+            hi_px = max(64, int(round(cell_h * 3)))
+            hi_font = pygame.font.SysFont("Courier New", hi_px, bold=True)
             masks = np.zeros((len(vision_chars), cell_h, cell_w), dtype=np.uint16)
             for idx, ch in enumerate(vision_chars):
                 if ch == " ":
@@ -1046,8 +1056,8 @@ def _render_deep_vision_texture(
     fh, fw = frame.shape[:2]
     grid_ref_w = max(1, int(ref_win_w)) if ref_win_w else win_w
     raw_phrase = custom_raw if custom_raw else ("".join(custom_tokens) if custom_tokens else "")
-    ref_cw, ref_ch, world_cols, world_rows, _, is_custom, wide_mode, word_mode = _compute_deep_world_grid(
-        grid_ref_w, fw, fh, base_font_size, vision_cols, raw_phrase
+    ref_cw, ref_ch, world_cols, world_rows, vis_cols, vis_rows, _, is_custom, wide_mode, word_mode = _compute_deep_world_grid(
+        grid_ref_w, fw, fh, base_font_size, vision_cols, raw_phrase, zoom=zoom
     )
     hi_word_block = None
     if word_mode:
@@ -1059,17 +1069,17 @@ def _render_deep_vision_texture(
         m_1x = _build_word_strip_slices(raw_phrase, cw1x, ch1x)
         hi_word_block = _get_hi_res_word_block(raw_phrase, int(m_1x.shape[0]), cw1x, ch1x)
 
-    vis_cols = world_cols / max(1.0, zoom)
-    vis_rows = world_rows / max(1.0, zoom)
     tx0 = (max(0.0, pan_x) / max(1, fw)) * world_cols
     ty0 = (max(0.0, pan_y) / max(1, fh)) * world_rows
     tx1 = tx0 + vis_cols
     ty1 = ty0 + vis_rows
 
+    ix_max = max(0, int(math.ceil(world_cols)) - 1)
+    iy_max = max(0, int(math.ceil(world_rows)) - 1)
     ix_start = max(0, int(math.floor(tx0)))
-    ix_end = min(world_cols - 1, int(math.floor(tx1 - 1e-9)))
+    ix_end = min(ix_max, int(math.floor(tx1 - 1e-9)))
     iy_start = max(0, int(math.floor(ty0)))
-    iy_end = min(world_rows - 1, int(math.floor(ty1 - 1e-9)))
+    iy_end = min(iy_max, int(math.floor(ty1 - 1e-9)))
 
     tx_rng = np.arange(ix_start, ix_end + 1, dtype=np.int32)
     ty_rng = np.arange(iy_start, iy_end + 1, dtype=np.int32)
@@ -1215,7 +1225,7 @@ def render_vision_frame(
     win_w, win_h = surface.get_size()
     custom_tokens = parse_custom_glyph_tokens(custom_chars)
     is_custom = len(custom_tokens) > 0
-    if zoom >= Z_TEX_START:
+    if zoom >= Z_TEX_RENDER:
         return _render_deep_vision_texture(
             frame,
             surface,
@@ -1376,10 +1386,10 @@ def render_vision_frame(
     out_w = cols * cell_w
     out_h = rows * cell_h
     vision_pg = pygame.image.frombuffer(out_img.tobytes(), (out_w, out_h), "RGB")
-    if base_cols <= 0 and (out_w, out_h) != (win_w, win_h):
+    if base_cols <= 0 and (out_w > win_w or out_h > win_h):
         fit_sc = min(win_w / max(1, out_w), win_h / max(1, out_h))
-        dst_w = win_w if abs(out_w * fit_sc - win_w) <= max(6, cell_w) else max(1, int(round(out_w * fit_sc)))
-        dst_h = win_h if abs(out_h * fit_sc - win_h) <= max(6, cell_h) else max(1, int(round(out_h * fit_sc)))
+        dst_w = max(1, int(round(out_w * fit_sc)))
+        dst_h = max(1, int(round(out_h * fit_sc)))
         if (dst_w, dst_h) != (out_w, out_h):
             vision_pg = pygame.transform.smoothscale(vision_pg, (dst_w, dst_h))
         ox = max(0, (win_w - dst_w) // 2)
@@ -2825,7 +2835,7 @@ def run_viewer(color_mode=True):
                     export_bgr = render_hq_vision_bgr(proc_full, settings, glyph_data, exact_size=(ew, eh))
                 else:
                     export_bgr = proc_full
-            elif settings.vision_mode and current_zoom >= Z_TEX_START:
+            elif settings.vision_mode and current_zoom >= Z_TEX_RENDER:
                 ref_w = last_fit_rect.w if last_fit_rect.w > 16 else max(320, int(round(ew * 0.45)))
                 exp_surf = pygame.Surface((ew, eh))
                 custom_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
@@ -3067,24 +3077,40 @@ def run_viewer(color_mode=True):
         prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
         toks = parse_custom_glyph_tokens(raw_text)
         phrase = _normalize_custom_phrase(raw_text)
+        need_reproc = False
         if toks and phrase:
-            settings.custom_pixel_chars = "".join(toks) if any(_is_emoji_token(t) for t in toks) else phrase
+            has_em = any(_is_emoji_token(t) for t in toks)
+            settings.custom_pixel_chars = "".join(toks) if has_em else phrase
             settings.vision_mode = True
-            if any(_is_emoji_token(t) for t in toks):
+            if has_em:
                 settings.vision_font_size = EMOJI_FONT_SIZE
-                status_msg = f"CUSTOM PIXEL SHAPE ({EMOJI_FONT_SIZE}PT EMOJI): {settings.custom_pixel_chars}"
+                settings.brightness = EMOJI_AUTO_BRIGHTNESS
+                slider_visual.pop("brightness", None)
+                need_reproc = True
+                status_msg = f"CUSTOM PIXEL SHAPE ({EMOJI_FONT_SIZE}PT EMOJI, BRI -20): {settings.custom_pixel_chars}"
             else:
                 settings.vision_font_size = FONT_SIZE
+                if prev_had_emoji and abs(settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01:
+                    settings.brightness = DEFAULT_BRIGHTNESS
+                    slider_visual.pop("brightness", None)
+                    need_reproc = True
                 status_msg = f"CUSTOM PIXEL SHAPE ({FONT_SIZE}PT): {settings.custom_pixel_chars}"
         else:
             settings.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
             shape_input_text = ""
             if prev_had_emoji:
                 settings.vision_font_size = FONT_SIZE
+                if abs(settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01:
+                    settings.brightness = DEFAULT_BRIGHTNESS
+                    slider_visual.pop("brightness", None)
+                    need_reproc = True
             status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
         slider_visual.pop("vision_font", None)
-        view_cache.clear()
-        vision_dirty = True
+        if need_reproc:
+            reprocess_current(use_proxy=False)
+        else:
+            view_cache.clear()
+            vision_dirty = True
 
     # Optional CLI argument auto-opens workspace
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
@@ -3188,11 +3214,19 @@ def run_viewer(color_mode=True):
                         prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
                         settings.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
                         shape_input_text = ""
+                        need_reproc_rst = False
                         if prev_had_emoji:
                             settings.vision_font_size = FONT_SIZE
                             slider_visual.pop("vision_font", None)
-                        view_cache.clear()
-                        vision_dirty = True
+                            if abs(settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01:
+                                settings.brightness = DEFAULT_BRIGHTNESS
+                                slider_visual.pop("brightness", None)
+                                need_reproc_rst = True
+                        if need_reproc_rst:
+                            reprocess_current(use_proxy=False)
+                        else:
+                            view_cache.clear()
+                            vision_dirty = True
                         status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
                     elif clickable_rects.get("tog_flash") and clickable_rects["tog_flash"].collidepoint(event.pos):
                         settings.flash_enabled = not settings.flash_enabled
@@ -3240,13 +3274,20 @@ def run_viewer(color_mode=True):
                     elif clickable_rects.get("btn_reset_tools") and clickable_rects["btn_reset_tools"].collidepoint(event.pos):
                         prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
                         settings.reset_tools()
+                        need_reproc_t = False
                         if prev_had_emoji:
                             settings.vision_font_size = FONT_SIZE
+                            if abs(settings.brightness - EMOJI_AUTO_BRIGHTNESS) < 0.01:
+                                settings.brightness = DEFAULT_BRIGHTNESS
+                                need_reproc_t = True
                         shape_input_text = ""
                         shape_input_focused = False
                         slider_visual.clear()
-                        view_cache.clear()
-                        vision_dirty = True
+                        if need_reproc_t:
+                            reprocess_current(use_proxy=False)
+                        else:
+                            view_cache.clear()
+                            vision_dirty = True
                         status_msg = "RESET PROCESSING TOOLS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_settings") and clickable_rects["btn_reset_settings"].collidepoint(event.pos):
                         settings.reset_engine_settings()
@@ -3258,6 +3299,10 @@ def run_viewer(color_mode=True):
                         reprocess_current()
                     elif clickable_rects.get("tog_vision") and clickable_rects["tog_vision"].collidepoint(event.pos):
                         settings.vision_mode = not settings.vision_mode
+                        if settings.vision_mode and not any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars)):
+                            settings.vision_font_size = FONT_SIZE
+                            slider_visual.pop("vision_font", None)
+                        view_cache.clear()
                         vision_dirty = True
                     elif clickable_rects.get("btn_rotate") and clickable_rects["btn_rotate"].collidepoint(event.pos):
                         settings.rotation_steps = (settings.rotation_steps + 1) % 4
