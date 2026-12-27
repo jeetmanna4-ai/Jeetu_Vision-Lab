@@ -60,7 +60,6 @@
   let PERF = getPerfProfile();
 
   const DEFAULTS = {
-    grayscale: false,
     speed: 1.0,
     brightness: 30.0,
     contrast: 1.0,
@@ -196,7 +195,6 @@
     controlPanel: document.getElementById("control-panel"),
     sheetClose: document.getElementById("btn-sheet-close"),
     panelTitle: document.getElementById("panel-title"),
-    chkGray: document.getElementById("chk-grayscale"),
     chkVision: document.getElementById("chk-vision"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
@@ -238,7 +236,6 @@
 
   function hasChangesModified() {
     return (
-      state.settings.grayscale !== DEFAULTS.grayscale ||
       state.settings.rotationSteps % 4 !== 0 ||
       CHANGES_SLIDERS.some(s => sliderIsModified(s.key))
     );
@@ -445,7 +442,6 @@
   }
 
   function syncUIState() {
-    el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
     if (uiLast.isMaximized !== state.isMaximized) {
       uiLast.isMaximized = state.isMaximized;
@@ -914,7 +910,6 @@
     const { data, width, height } = srcImageData;
     const s = state.settings;
     if (
-      !s.grayscale &&
       Math.abs(s.brightness) < 0.5 &&
       Math.abs(s.contrast - 1.0) < 0.01 &&
       s.sharpness < 0.01 &&
@@ -934,7 +929,6 @@
     const con = s.contrast;
     const clarBoost = s.clarity * 0.22;
     const hasClarity = clarBoost > 0.002;
-    const isGray = s.grayscale;
 
     // Precomputed linear Brightness/Contrast LUT avoids 3 float muls + adds per pixel
     const bcLut = new Float64Array(256);
@@ -942,17 +936,11 @@
       bcLut[v] = (v - 128) * con + 128 + bri;
     }
 
-    // 1. Grayscale + Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
+    // 1. Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
     for (let i = 0; i < len; i += 4) {
-      let nr, ng, nb;
-      if (isGray) {
-        const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        nr = ng = nb = (l - 128) * con + 128 + bri;
-      } else {
-        nr = bcLut[data[i]];
-        ng = bcLut[data[i + 1]];
-        nb = bcLut[data[i + 2]];
-      }
+      let nr = bcLut[data[i]];
+      let ng = bcLut[data[i + 1]];
+      let nb = bcLut[data[i + 2]];
 
       if (hasClarity) {
         const lum = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255.0;
@@ -1094,8 +1082,8 @@
   let hiWorkMaskCanvas = null;
   let tileTintCanvas = null;
 
-  function getHighResGlyphSprite(tok, wideMode, grayscale = false) {
-    const cacheKey = `${wideMode ? 1 : 0}:${grayscale ? 1 : 0}:${tok}`;
+  function getHighResGlyphSprite(tok, wideMode) {
+    const cacheKey = `${wideMode ? 1 : 0}:${tok}`;
     if (hiResAtlasCache.has(cacheKey)) return hiResAtlasCache.get(cacheKey);
 
     const texH = 768;
@@ -1175,10 +1163,6 @@
       for (let p = 0; p < texW * texH; p++) {
         const p4 = p * 4;
         const a = sd[p4 + 3];
-        if (grayscale && a > 0) {
-          const l = Math.round(0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2]);
-          sd[p4] = sd[p4 + 1] = sd[p4 + 2] = l;
-        }
         md[p4] = 255;
         md[p4 + 1] = 255;
         md[p4 + 2] = 255;
@@ -1191,7 +1175,6 @@
           md[p4 + 3] = a;
         }
       }
-      if (grayscale) cctx.putImageData(srcImg, 0, 0);
       mctx.putImageData(mImg, 0, 0);
     }
 
@@ -1709,7 +1692,7 @@
         continue;
       }
       if (isEmojiToken(tok)) {
-        const hiSp = getHighResGlyphSprite(tok, wideMode, false);
+        const hiSp = getHighResGlyphSprite(tok, wideMode);
         gctx.clearRect(0, 0, cw, ch);
         gctx.imageSmoothingEnabled = true;
         gctx.imageSmoothingQuality = "high";
@@ -1832,13 +1815,6 @@
   }
 
   const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
-  const _grayGammaLut = (() => {
-    const lut = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) {
-      lut[i] = Math.min(245, Math.max(0, Math.round(Math.pow(i / 255.0, 1.15) * 245)));
-    }
-    return lut;
-  })();
   let _multLutKey = "";
   let _multLut = new Float64Array(256);
   let _visionImgData = null;
@@ -1906,9 +1882,8 @@
 
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
-    const isColor = !s.grayscale;
     const satBoost = s.saturationBoost;
-    const multLut = isColor ? getMultLut(s.brightnessBoost, s.colorGamma) : null;
+    const multLut = getMultLut(s.brightnessBoost, s.colorGamma);
 
     for (let ry = 0; ry < rows; ry++) {
       const baseY = ry * ch;
@@ -1919,23 +1894,17 @@
         const b0 = gridData[si + 2];
 
         let cr, cg, cb, gray;
-        if (isColor) {
-          const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
-          if (maxB === 0) {
-            cr = cg = cb = gray = 0;
-          } else {
-            const mult = multLut[maxB];
-            const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
-            const l = maxB / 255.0;
-            cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
-            cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
-            cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
-            gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
-          }
+        const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
+        if (maxB === 0) {
+          cr = cg = cb = gray = 0;
         } else {
-          const lumI = Math.min(255, Math.max(0, Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0)));
-          gray = _grayGammaLut[lumI];
-          cr = cg = cb = gray;
+          const mult = multLut[maxB];
+          const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
+          const l = maxB / 255.0;
+          cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
+          cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
+          cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
+          gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
         }
 
         let mIdx;
@@ -2016,10 +1985,7 @@
               const p4 = p * 4;
               const ea = colArr[p4 + 3];
               if (ea > 0) {
-                let er = colArr[p4], eg = colArr[p4 + 1], eb = colArr[p4 + 2];
-                if (!isColor) {
-                  er = eg = eb = Math.round(0.299 * er + 0.587 * eg + 0.114 * eb);
-                }
+                const er = colArr[p4], eg = colArr[p4 + 1], eb = colArr[p4 + 2];
                 const colA = (ea * revealAlpha) / 255.0;
                 const keep = 1.0 - colA;
                 r1 = r1 * keep + er * colA;
@@ -2179,10 +2145,6 @@
 
   function computeAdjustedTileColor(r0, g0, b0, s) {
     let r = r0, g = g0, b = b0;
-    if (s.grayscale) {
-      const l = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = g = b = l;
-    }
     if (Math.abs(s.contrast - 1.0) >= 0.01 || Math.abs(s.brightness) >= 0.5 || s.clarity >= 0.01) {
       const con = s.contrast;
       const bri = s.brightness;
@@ -2202,13 +2164,8 @@
     g = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
     b = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
 
-    if (!s.grayscale) {
-      const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
-      return [cr, cg, cb, Math.max(cr, cg, cb)];
-    }
-    const rf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-    const gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
-    return [gray, gray, gray, gray];
+    const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
+    return [cr, cg, cb, Math.max(cr, cg, cb)];
   }
 
   function renderDeepVisionTexture(fit, fw, fh, dstCanvas = mediaCacheCanvas, refFitW = null) {
@@ -2332,7 +2289,7 @@
           continue;
         }
 
-        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale);
+        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false);
         const useMid = tileH < 64 && sp.midMaskCanvas;
         const srcTexW = useMid ? sp.midW : sp.texW;
         const srcTexH = useMid ? sp.midH : sp.texH;
@@ -2469,7 +2426,7 @@
     const procH = Math.max(8, Math.round(fit.h * sc));
 
     const pKey = (state.isImage && !draggingFast)
-      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
+      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
       : "";
     let procData;
     if (pKey && procCache.key === pKey && procCache.data) {
@@ -2773,12 +2730,6 @@
     el.controlPanel.classList.remove("sheet-open");
   });
 
-  el.chkGray.addEventListener("change", () => {
-    state.settings.grayscale = el.chkGray.checked;
-    state.analysisDirty = true;
-    syncUIState();
-    requestRender(true);
-  });
   el.chkVision.addEventListener("change", () => {
     state.settings.visionMode = el.chkVision.checked;
     if (state.settings.visionMode && !hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars))) {
@@ -2893,7 +2844,6 @@
   });
 
   el.btnResetChanges.addEventListener("click", () => {
-    state.settings.grayscale = DEFAULTS.grayscale;
     state.settings.rotationSteps = 0;
     for (const s of CHANGES_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
     refreshRotatedCanvas();

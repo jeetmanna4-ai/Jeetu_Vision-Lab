@@ -376,9 +376,9 @@ def _compute_emoji_reveal_alpha(zoom):
     return min(1.0, 0.025 + 0.975 * (1.0 - math.exp(-((z / 52.0) ** 0.78))))
 
 
-def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
+def _get_hi_res_emoji_sprite(tok, wide_mode):
     """Build and cache 512px high-resolution emoji color RGBA + silhouette alpha mask."""
-    key = (bool(wide_mode), bool(color_mode), tok)
+    key = (bool(wide_mode), tok)
     cached = _HI_RES_EMOJI_CACHE.get(key)
     if cached is not None:
         return cached
@@ -433,9 +433,6 @@ def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
                 mod = 0.32 + 0.68 * np.minimum(1.0, lum_o / max(1.0, max_lum))
                 sil_f = np.clip(al * mod, 0, 255)
         sil_u8 = sil_f.astype(np.uint8)
-        if not color_mode:
-            g = np.clip(0.299 * rgba_arr[:, :, 0] + 0.587 * rgba_arr[:, :, 1] + 0.114 * rgba_arr[:, :, 2], 0, 255).astype(np.uint8)
-            rgba_arr = np.dstack([g, g, g, rgba_arr[:, :, 3]])
         max_diff = int(np.max(np.abs(rgba_arr[:, :, 0].astype(np.int16) - rgba_arr[:, :, 1].astype(np.int16))))
         is_c = bool(tok_is_emoji or max_diff > 12)
         res = (is_c, sil_u8, rgba_arr)
@@ -959,7 +956,7 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, 
             m, is_c, c_sp = seen[tok]
         else:
             if _is_emoji_token(tok):
-                is_c, hi_sil, hi_col = _get_hi_res_emoji_sprite(tok, has_wide, True)
+                is_c, hi_sil, hi_col = _get_hi_res_emoji_sprite(tok, has_wide)
                 ref_emoji_fill = float(np.mean(hi_sil)) / 255.0
                 interp_d = cv2.INTER_AREA if cell_w < hi_sil.shape[1] else cv2.INTER_CUBIC
                 m = cv2.resize(hi_sil, (cell_w, cell_h), interpolation=interp_d).astype(np.uint16)
@@ -1038,14 +1035,9 @@ def _render_deep_vision_texture(
     src_y = np.clip(np.floor(((ty_rng + 0.5) / world_rows) * fh).astype(np.int32), 0, fh - 1)
     tile_bgr = frame[np.ix_(src_y, src_x)]
 
-    if color_mode:
-        b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
-        rgb, gray = boost_color_frame(tile_bgr, b_boost, c_gamma, s_boost)
-        tile_rgb = rgb.astype(np.float32)
-    else:
-        raw_gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-        tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.float32)
+    b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
+    rgb, gray = boost_color_frame(tile_bgr, b_boost, c_gamma, s_boost)
+    tile_rgb = rgb.astype(np.float32)
 
     if is_custom:
         k_len = int(hi_word_block[0]) if hi_word_block is not None else len(custom_tokens)
@@ -1096,7 +1088,7 @@ def _render_deep_vision_texture(
                 continue
 
             tok_str = custom_tokens[c_slot] if is_custom else vision_chars[c_slot]
-            is_c_tex, sil_u8, col_rgba = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False, color_mode)
+            is_c_tex, sil_u8, col_rgba = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False)
             th, tw = sil_u8.shape
             sx_sc = tile_w / max(1, tw)
             sy_sc = tile_h / max(1, th)
@@ -1185,7 +1177,6 @@ def render_vision_frame(
 
     bkey = (
         id(frame),
-        bool(color_mode),
         round(zoom, 6),
         round(pan_x, 6),
         round(pan_y, 6),
@@ -1225,14 +1216,9 @@ def render_vision_frame(
         )
         small = cv2.resize(view, (cols, rows), interpolation=interp)
 
-        if color_mode:
-            b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
-            rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
-            color_grid = rgb.astype(np.uint16)
-        else:
-            raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-            color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+        b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
+        rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
+        color_grid = rgb.astype(np.uint16)
 
         bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
         if is_custom:
@@ -1259,9 +1245,6 @@ def render_vision_frame(
                 padded_rgba = np.concatenate([cell_meta["rgba"], np.zeros((1, cell_h, cell_w, 4), dtype=np.uint8)], axis=0)
                 cell_rgba = padded_rgba[lookup_idx].astype(np.float32)
                 e_rgb = cell_rgba[:, :, :, :, :3]
-                if not color_mode:
-                    el = (0.299 * e_rgb[:, :, :, :, 0] + 0.587 * e_rgb[:, :, :, :, 1] + 0.114 * e_rgb[:, :, :, :, 2])[:, :, :, :, None]
-                    e_rgb = np.broadcast_to(el, e_rgb.shape)
                 col_a = (cell_rgba[:, :, :, :, 3:4] * (reveal_a / 255.0)) * cell_is_c[:, :, None, None, None]
                 lit_f = sil_lit * (1.0 - col_a) + e_rgb * col_a
                 base_img = np.clip(np.round(lit_f), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
@@ -1319,15 +1302,10 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
     interp = cv2.INTER_LANCZOS4 if (fw < cols or fh < rows) else cv2.INTER_AREA
     small = cv2.resize(proc_bgr, (cols, rows), interpolation=interp)
 
-    if not settings.grayscale:
-        rgb, gray = boost_color_frame(
-            small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
-        )
-        color_grid = rgb.astype(np.uint16)
-    else:
-        raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-        color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+    rgb, gray = boost_color_frame(
+        small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
+    )
+    color_grid = rgb.astype(np.uint16)
 
     c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
     c_tokens = parse_custom_glyph_tokens(c_str)
@@ -1410,7 +1388,6 @@ class ProcessingSettings:
         self.reset_processing()
 
     def reset_changes(self):
-        self.grayscale = False
         self.brightness = DEFAULT_BRIGHTNESS
         self.contrast = DEFAULT_CONTRAST
         self.sharpness = DEFAULT_SHARPNESS
@@ -1436,7 +1413,6 @@ class ProcessingSettings:
 
     def has_changes_modified(self):
         return any([
-            self.grayscale,
             abs(self.brightness - DEFAULT_BRIGHTNESS) > 0.5,
             abs(self.contrast - DEFAULT_CONTRAST) > 0.01,
             abs(self.sharpness - DEFAULT_SHARPNESS) > 0.01,
@@ -1476,7 +1452,6 @@ def apply_image_processing(frame_bgr, settings):
         and abs(settings.brightness) <= 0.5
         and settings.clarity <= 0.01
         and settings.sharpness <= 0.01
-        and not settings.grayscale
     )
     if no_filter:
         return base
@@ -1504,11 +1479,6 @@ def apply_image_processing(frame_bgr, settings):
     if settings.sharpness > 0.01:
         blurred = cv2.GaussianBlur(work, (0, 0), sigmaX=1.2)
         work = cv2.addWeighted(work, 1.0 + settings.sharpness * 0.95, blurred, -settings.sharpness * 0.95, 0)
-
-    # 4. Grayscale
-    if settings.grayscale:
-        gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
-        work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
     return work
 
@@ -2156,7 +2126,7 @@ def render_workspace_media(
             vision_dirty = True
         v_key = (
             id(proc_bgr), fit_rect.size, round(zoom, 6), round(pan_x, 6), round(pan_y, 6),
-            settings.grayscale, settings.vision_font_size, settings.brightness_boost,
+            settings.vision_font_size, settings.brightness_boost,
             settings.color_gamma, settings.saturation_boost, settings.custom_pixel_chars, settings.vision_cols,
         )
         if vision_dirty or view_cache is None or view_cache.get("vision_key") != v_key:
@@ -2167,7 +2137,7 @@ def render_workspace_media(
                 0,
                 0,
                 VISION_CHARS,
-                color_mode=not settings.grayscale,
+                color_mode=True,
                 zoom=zoom,
                 pan_x=pan_x,
                 pan_y=pan_y,
@@ -2234,7 +2204,7 @@ def render_workspace_media(
 # Main Application Controller (Upload Screen + 3-Pane Analysis Workspace)
 # ===========================================================================
 
-def run_viewer(color_mode=True):
+def run_viewer():
     """Run the Interactive Image & Video Analysis Platform."""
     pygame.init()
     info = pygame.display.Info()
@@ -2245,8 +2215,6 @@ def run_viewer(color_mode=True):
 
     ui = UIKit()
     settings = ProcessingSettings()
-    if not color_mode:
-        settings.grayscale = True
 
     # Media & processing state
     screen_mode = "upload"          # "upload" or "workspace"
@@ -2454,8 +2422,6 @@ def run_viewer(color_mode=True):
             prefetcher = VideoPrefetcher(cap, first_frame=raw_frame)
             status_msg = f"160 FPS Enhanced Playback (1x • {prefetcher.src_fps:.0f} -> {TARGET_VIDEO_FPS} FPS)"
         settings.reset_processing()
-        if not color_mode:
-            settings.grayscale = True
         upload_preview_cache.clear()
         slider_visual.clear()
         reset_zoom()
@@ -2713,7 +2679,7 @@ def run_viewer(color_mode=True):
                 custom_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
                 _render_deep_vision_texture(
                     proc_full, exp_surf, vision_font_cache, VISION_CHARS,
-                    not settings.grayscale, current_zoom, current_pan_x, current_pan_y,
+                    True, current_zoom, current_pan_x, current_pan_y,
                     settings.vision_font_size,
                     (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
                     custom_toks, ref_win_w=ref_w, vision_cols=settings.vision_cols, custom_raw=settings.custom_pixel_chars,
@@ -3150,10 +3116,6 @@ def run_viewer(color_mode=True):
                         slider_visual.clear()
                         vision_dirty = True
                         status_msg = "RESET ENGINE SETTINGS TO DEFAULT"
-                    elif clickable_rects.get("tog_gray") and clickable_rects["tog_gray"].collidepoint(event.pos):
-                        settings.grayscale = not settings.grayscale
-                        reprocess_current()
-                        status_msg = "Grayscale: ON" if settings.grayscale else "Grayscale: OFF"
                     elif clickable_rects.get("tog_vision") and clickable_rects["tog_vision"].collidepoint(event.pos):
                         settings.vision_mode = not settings.vision_mode
                         if settings.vision_mode and not any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars)):
@@ -3551,16 +3513,6 @@ def run_viewer(color_mode=True):
             ry += 30
 
             if active_tab == "changes":
-                toggles = [
-                    ("tog_gray", "Grayscale", settings.grayscale),
-                ]
-                for tkey, tlbl, tval in toggles:
-                    tr = pygame.Rect(rx, ry, rw, 34)
-                    draw_toggle_row(screen, ui, tr, tlbl, tval, tr.collidepoint(mouse_pos))
-                    clickable_rects[tkey] = tr
-                    ry += 42
-
-                ry += 6
                 for old_k in (
                     "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost",
                 ):
@@ -3886,4 +3838,4 @@ def run_viewer(color_mode=True):
 
 
 if __name__ == "__main__":
-    run_viewer(color_mode=True)
+    run_viewer()
