@@ -689,29 +689,22 @@ def _round_line(d, p1, p2, col, width):
 
 
 def _draw_reset_vector(d, c_x, c_y, r, sw, col):
-    """Draw a precision counter-clockwise circular reset arrow with a crisp pointed arrowhead."""
-    # Smooth 246-degree arc from bottom-left (+132 deg) counter-clockwise, ending cleanly at base (-114 deg)
+    """Draw a sharp 4x-supersampled counter-clockwise reset symbol (clean arc + geometric chevron)."""
     pts = []
-    steps = 96
+    steps = 110
     for i in range(steps + 1):
-        ang = math.radians(132.0 - (246.0 * i / steps))
+        ang = math.radians(180.0 - (265.0 * i / steps))
         pts.append((c_x + r * math.cos(ang), c_y + r * math.sin(ang)))
     rad = sw / 2.0
     for px, py in pts:
         d.ellipse([px - rad, py - rad, px + rad, py + rad], fill=col)
 
-    # Sharp, balanced triangular arrowhead extending forward from base (-114 deg) toward (-148 deg)
-    base_ang = math.radians(-114.0)
-    bx = c_x + r * math.cos(base_ang)
-    by = c_y + r * math.sin(base_ang)
-    tip_ang = math.radians(-128.0)
-    ux, uy = math.sin(tip_ang), -math.cos(tip_ang)   # counter-clockwise unit tangent (down-left)
-    rx, ry = math.cos(base_ang), math.sin(base_ang)  # radial normal
-
-    tip = (bx + ux * r * 0.64, by + uy * r * 0.64)
-    wing_out = (bx + rx * r * 0.44 - ux * r * 0.04, by + ry * r * 0.44 - uy * r * 0.04)
-    wing_in = (bx - rx * r * 0.38 - ux * r * 0.04, by - ry * r * 0.38 - uy * r * 0.04)
-    d.polygon([tip, wing_out, wing_in], fill=col)
+    end_ang = math.radians(-145.0)
+    ex = c_x + r * math.cos(end_ang)
+    ey = c_y + r * math.sin(end_ang)
+    arm = r * 0.50
+    _round_line(d, (ex, ey - arm), (ex, ey), col, sw)
+    _round_line(d, (ex, ey), (ex + arm, ey), col, sw)
 
 
 def _make_mini_reset_button(size, modified=False, hovered=False):
@@ -802,30 +795,27 @@ def _make_icon(kind, size, color):
         d.ellipse([c - r_in, c - r_in, c + r_in, c + r_in], outline=col, width=sw)
 
     elif kind == "reset":
-        _draw_reset_vector(d, c + S * 0.02, c, S * 0.30, max(3, int(round(S * 0.082))), col)
+        _draw_reset_vector(d, c + S * 0.01, c + S * 0.02, S * 0.29, max(3, int(round(S * 0.088))), col)
 
     elif kind == "rotate":
         pts = []
-        r = S * 0.30
-        c_x = c - S * 0.02
-        steps = 96
+        r = S * 0.29
+        c_x = c - S * 0.01
+        c_y = c + S * 0.02
+        steps = 110
         for i in range(steps + 1):
-            ang = math.radians(48.0 + (246.0 * i / steps))
-            pts.append((c_x + r * math.cos(ang), c + r * math.sin(ang)))
-        sw_r = max(3, int(round(S * 0.082)))
+            ang = math.radians(0.0 + (265.0 * i / steps))
+            pts.append((c_x + r * math.cos(ang), c_y + r * math.sin(ang)))
+        sw_r = max(3, int(round(S * 0.088)))
         rad = sw_r / 2.0
         for px, py in pts:
             d.ellipse([px - rad, py - rad, px + rad, py + rad], fill=col)
-        base_ang = math.radians(294.0)
-        bx = c_x + r * math.cos(base_ang)
-        by = c + r * math.sin(base_ang)
-        tip_ang = math.radians(308.0)
-        ux, uy = -math.sin(tip_ang), math.cos(tip_ang)   # clockwise unit tangent (down-right)
-        rx, ry = math.cos(base_ang), math.sin(base_ang)
-        tip = (bx + ux * r * 0.64, by + uy * r * 0.64)
-        wing_out = (bx + rx * r * 0.44 - ux * r * 0.04, by + ry * r * 0.44 - uy * r * 0.04)
-        wing_in = (bx - rx * r * 0.38 - ux * r * 0.04, by - ry * r * 0.38 - uy * r * 0.04)
-        d.polygon([tip, wing_out, wing_in], fill=col)
+        end_ang = math.radians(-35.0)
+        ex = c_x + r * math.cos(end_ang)
+        ey = c_y + r * math.sin(end_ang)
+        arm = r * 0.50
+        _round_line(d, (ex, ey - arm), (ex, ey), col, sw_r)
+        _round_line(d, (ex, ey), (ex - arm, ey), col, sw_r)
 
     elif kind == "save":
         d.rounded_rectangle([S * 0.18, S * 0.18, S * 0.82, S * 0.82], radius=S * 0.09, outline=col, width=sw)
@@ -1156,8 +1146,7 @@ def compute_fit_rect(fw, fh, box_rect):
     return pygame.Rect(box_rect.x + (box_rect.w - dw) // 2, box_rect.y + (box_rect.h - dh) // 2, dw, dh)
 
 
-_BORDER_GRID_CACHE = {}
-_BORDER_SURFACE_CACHE = {"key": None, "surf": None, "pad": 0}
+_GLITCH_GRID_CACHE = {}
 
 
 def _hash_border_cell(gx, gy, seed):
@@ -1166,24 +1155,19 @@ def _hash_border_cell(gx, gy, seed):
     return ((h ^ (h >> 16)) & 0xFFFFFFFF) / 4294967296.0
 
 
-def _get_border_grid(w, h):
-    min_side = max(16, min(w, h))
-    cell = max(4, min(6, int(round(min_side * 0.017))))
-    key = (w, h, cell)
-    cached = _BORDER_GRID_CACHE.get(key)
+def _get_internal_glitch_grid(fw, fh):
+    aspect = fw / max(1, fh)
+    base = 76
+    grid_w = max(24, min(180, int(round(base * aspect)) if aspect >= 1.0 else base))
+    grid_h = max(24, min(180, base if aspect >= 1.0 else int(round(base / aspect))))
+    key = (grid_w, grid_h)
+    cached = _GLITCH_GRID_CACHE.get(key)
     if cached is not None:
         return cached
-    if len(_BORDER_GRID_CACHE) > 24:
-        _BORDER_GRID_CACHE.clear()
+    if len(_GLITCH_GRID_CACHE) > 24:
+        _GLITCH_GRID_CACHE.clear()
 
-    out_cells = 4
-    cols_w = max(6, int(math.ceil(w / cell)))
-    rows_h = max(6, int(math.ceil(h / cell)))
-    total_cols = cols_w + out_cells * 2
-    total_rows = rows_h + out_cells * 2
-    ix0, iy0 = out_cells, out_cells
-    ix1, iy1 = out_cells + cols_w - 1, out_cells + rows_h - 1
-    seed = ((w * 73856093) ^ (h * 19349663) ^ 0x9E3779B9) & 0xFFFFFFFF
+    seed = ((grid_w * 73856093) ^ (grid_h * 19349663) ^ 0x9E3779B9) & 0xFFFFFFFF
 
     def wave_at(norm_pos, phase_shift):
         a = math.sin(norm_pos * math.pi * 6.0 + phase_shift)
@@ -1191,258 +1175,120 @@ def _get_border_grid(w, h):
         c = math.cos(norm_pos * math.pi * 24.0 - phase_shift * 0.9)
         return a * 0.55 + b * 0.30 + c * 0.15
 
-    tone_tiers = (0.76, 0.92, 1.08, 1.22)
     cells = []
-
-    for gy in range(total_rows):
-        for gx in range(total_cols):
-            if ix0 <= gx <= ix1 and iy0 <= gy <= iy1:
-                d_in = min(gx - ix0, ix1 - gx, gy - iy0, iy1 - gy)
-                if d_in >= 1:
-                    continue
-                sd = 0.0
-            else:
-                ex = (ix0 - gx) if gx < ix0 else ((gx - ix1) if gx > ix1 else 0)
-                ey = (iy0 - gy) if gy < iy0 else ((gy - iy1) if gy > iy1 else 0)
-                sd = max(ex, ey) + (0.38 if (ex > 0 and ey > 0) else 0.0)
-            if sd > 4.6:
+    for gy in range(grid_h):
+        for gx in range(grid_w):
+            dx_edge = min(gx, grid_w - 1 - gx)
+            dy_edge = min(gy, grid_h - 1 - gy)
+            d_in = min(dx_edge, dy_edge)
+            if d_in >= 4:
                 continue
 
-            u_raw = (gx - ix0 + 0.5) / cols_w
-            v_raw = (gy - iy0 + 0.5) / rows_h
+            u_raw = (gx + 0.5) / grid_w
+            v_raw = (gy + 0.5) / grid_h
             on_horiz = abs(u_raw - 0.5) <= abs(v_raw - 0.5)
             side_wave = (
-                wave_at(max(0.0, min(1.0, u_raw)), 0.4 if v_raw < 0.5 else 2.9)
+                wave_at(u_raw, 0.4 if v_raw < 0.5 else 2.9)
                 if on_horiz
-                else wave_at(max(0.0, min(1.0, v_raw)), 1.5 if u_raw < 0.5 else 4.1)
+                else wave_at(v_raw, 1.5 if u_raw < 0.5 else 4.1)
             )
 
             h1 = _hash_border_cell(gx, gy, seed)
             h2 = _hash_border_cell(gx + 17, gy - 31, seed ^ 0x51F29A)
             h3 = _hash_border_cell(gx * 2 - 5, gy * 3 + 7, seed ^ 0x2C1B3C)
 
-            outer_reach = max(1.65, min(3.85, 2.45 + side_wave * 0.78 + (h2 - 0.5) * 0.72))
-            inner_cut = 0.05 + (h3 - 0.5) * 0.55 - side_wave * 0.22
+            corner_bump = 0.65 if (dx_edge < 2 and dy_edge < 2) else 0.0
+            eat_depth = max(0.85, min(3.45, 2.05 + side_wave * 0.85 + (h2 - 0.5) * 0.85 + corner_bump))
 
-            is_outlier = False
-            if sd < inner_cut:
-                continue
-            if sd > outer_reach:
-                if sd <= outer_reach + 1.0 and h1 < 0.145:
-                    is_outlier = True
+            eaten = False
+            toggle = False
+            if d_in < eat_depth:
+                if d_in >= 0.75 and d_in > eat_depth - 0.75 and h2 > 0.72:
+                    eaten = False
+                    toggle = h1 < 0.45
                 else:
-                    continue
-            elif sd > 1.35 and sd > outer_reach - 0.65 and h2 > 0.74:
+                    eaten = True
+                    toggle = d_in > eat_depth - 0.9 and h1 < 0.35
+            elif d_in <= eat_depth + 1.0 and h1 < 0.145:
+                eaten = True
+                toggle = True
+
+            if not eaten and not toggle:
                 continue
 
-            depth = 0.018 + h2 * 0.115
-            su = max(0.01, min(0.99, u_raw))
-            sv = max(0.01, min(0.99, v_raw))
-            if gy <= iy0 + 1:
-                sv = min(0.99, sv + depth)
-            elif gy >= iy1 - 1:
-                sv = max(0.01, sv - depth)
-            if gx <= ix0 + 1:
-                su = min(0.99, su + depth)
-            elif gx >= ix1 - 1:
-                su = max(0.01, su - depth)
-            su = max(0.01, min(0.99, su + (h3 - 0.5) * 0.055))
-            sv = max(0.01, min(0.99, sv + (h1 - 0.5) * 0.055))
+            cells.append((
+                gx / grid_w,
+                gy / grid_h,
+                (gx + 1) / grid_w,
+                (gy + 1) / grid_h,
+                eaten,
+                toggle,
+                int(h3 * 24) % 24,
+                0.0 if on_horiz else ((1.0 if gx < grid_w / 2.0 else -1.0) / grid_w),
+                ((1.0 if gy < grid_h / 2.0 else -1.0) / grid_h) if on_horiz else 0.0,
+            ))
 
-            sx = max(0, min(63, int(su * 64)))
-            sy = max(0, min(63, int(sv * 64)))
-            tone = tone_tiers[int(h1 * len(tone_tiers)) % len(tone_tiers)]
-            edge_band = sd >= outer_reach - 0.85 or is_outlier
-            glitch_slot = int(h3 * 24) % 24
-            shift_dir = -1 if h2 < 0.5 else 1
-            cells.append(((gx - out_cells) * cell, (gy - out_cells) * cell, sx, sy, tone, edge_band, is_outlier, glitch_slot, shift_dir, on_horiz))
-
-    _BORDER_GRID_CACHE[key] = (cell, cells)
-    return _BORDER_GRID_CACHE[key]
+    _GLITCH_GRID_CACHE[key] = (grid_w, grid_h, cells)
+    return _GLITCH_GRID_CACHE[key]
 
 
-def _sample_border_palette(src_bgr, settings):
-    small = cv2.resize(src_bgr, (64, 64), interpolation=cv2.INTER_AREA)
-    if settings is not None and settings.vision_mode:
-        if not settings.grayscale:
-            rgb, _ = boost_color_frame(
-                small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
-            )
-        else:
-            raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-            rgb = np.repeat(gray[:, :, None], 3, axis=2)
-    else:
-        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+def apply_internal_glitch_cutout(surf_alpha, sx, sy, sw, sh, fit_w, fit_h, fw, fh, anim_step):
+    """Erase irregular blocky glitch cutouts directly from the media surface in source image coordinates."""
+    grid_w, grid_h, cells = _get_internal_glitch_grid(fw, fh)
+    pad_u = 2.0 / grid_w
+    pad_v = 2.0 / grid_h
+    vsx0 = sx / fw - pad_u
+    vsx1 = (sx + sw) / fw + pad_u
+    vsy0 = sy / fh - pad_v
+    vsy1 = (sy + sh) / fh + pad_v
 
-    lum = rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114
-    weights = np.where(lum > 28.0, lum / 255.0, 0.08)
-    w_sum = float(np.sum(weights))
-    if w_sum > 0.001:
-        fb = (
-            max(36.0, float(np.sum(rgb[:, :, 0] * weights) / w_sum)),
-            max(36.0, float(np.sum(rgb[:, :, 1] * weights) / w_sum)),
-            max(36.0, float(np.sum(rgb[:, :, 2] * weights) / w_sum)),
-        )
-    else:
-        fb = (64.0, 64.0, 64.0)
-    return rgb, fb
-
-
-def draw_glitch_particle_border(screen, fit_rect, anim_time, src_bgr=None, settings=None, is_image=True, alpha_scale=1.0):
-    """Draw a reference-accurate irregular pixelated mosaic border sampled directly from the active media."""
-    if fit_rect.w < 16 or fit_rect.h < 16 or src_bgr is None:
+    if vsx0 > 4.2 / grid_w and vsx1 < 1.0 - 4.2 / grid_w and vsy0 > 4.2 / grid_h and vsy1 < 1.0 - 4.2 / grid_h:
         return
-    cell, cells = _get_border_grid(fit_rect.w, fit_rect.h)
-    pad = cell * 5
-    bw, bh = fit_rect.w + pad * 2, fit_rect.h + pad * 2
-    anim_step = 0 if is_image else max(1, int(anim_time * 9.0) + 1)
-    boost_key = (
-        None if settings is None else (
-            settings.vision_mode, settings.grayscale,
-            round(settings.brightness_boost, 2), round(settings.color_gamma, 2), round(settings.saturation_boost, 2),
-        )
-    )
-    cache_key = (fit_rect.w, fit_rect.h, cell, id(src_bgr), src_bgr.shape[:2], boost_key, anim_step)
 
-    if _BORDER_SURFACE_CACHE["key"] == cache_key and _BORDER_SURFACE_CACHE["surf"] is not None:
-        ov = _BORDER_SURFACE_CACHE["surf"]
-    else:
-        rgb_grid, fb = _sample_border_palette(src_bgr, settings)
-        ov = pygame.Surface((bw, bh), pygame.SRCALPHA)
-        g_a = (anim_step * 7 + 3) % 24
-        g_b = (anim_step * 13 + 11) % 24
-        g_c = (anim_step * 19 + 5) % 24
-        animate = anim_step > 0
+    animate = anim_step > 0
+    g_a = (anim_step * 7 + 3) % 24
+    g_b = (anim_step * 13 + 11) % 24
+    g_c = (anim_step * 19 + 5) % 24
+    scale_x = fit_w / max(1e-6, sw)
+    scale_y = fit_h / max(1e-6, sh)
 
-        for dx, dy, sx, sy, tone, edge_band, is_outlier, glitch_slot, shift_dir, on_horiz in cells:
-            if animate and (glitch_slot == g_a or glitch_slot == g_b or glitch_slot == g_c):
-                if is_outlier and glitch_slot == g_b:
-                    continue
-                if edge_band:
-                    if on_horiz:
-                        dx += shift_dir * cell
-                    else:
-                        dy += shift_dir * cell
-                    sx = (sx + shift_dir * 3) & 63
-                    sy = (sy + shift_dir * 2) & 63
+    for u0, v0, u1, v1, base_eaten, toggle, slot, sh_x, sh_y in cells:
+        if u1 < vsx0 or u0 > vsx1 or v1 < vsy0 or v0 > vsy1:
+            continue
+        eaten = base_eaten
+        if animate and toggle and (slot == g_a or slot == g_b or slot == g_c):
+            if slot == g_b:
+                eaten = not eaten
+            elif eaten:
+                u0 += sh_x
+                u1 += sh_x
+                v0 += sh_y
+                v1 += sh_y
+        if not eaten:
+            continue
 
-            r, g, b = int(rgb_grid[sy, sx, 0]), int(rgb_grid[sy, sx, 1]), int(rgb_grid[sy, sx, 2])
-            lum = 0.299 * r + 0.587 * g + 0.114 * b
-            if lum < 26.0:
-                mix = 0.42 * (1.0 - lum / 26.0)
-                r = r * (1.0 - mix) + fb[0] * mix
-                g = g * (1.0 - mix) + fb[1] * mix
-                b = b * (1.0 - mix) + fb[2] * mix
-            pr = max(0, min(255, int(round(r * tone))))
-            pg = max(0, min(255, int(round(g * tone))))
-            pb = max(0, min(255, int(round(b * tone))))
-            pygame.draw.rect(ov, (pr, pg, pb, 255), (pad + dx, pad + dy, cell, cell))
-
-        _BORDER_SURFACE_CACHE["key"] = cache_key
-        _BORDER_SURFACE_CACHE["surf"] = ov
-        _BORDER_SURFACE_CACHE["pad"] = pad
-
-    if alpha_scale < 0.99:
-        ov_copy = ov.copy()
-        ov_copy.set_alpha(max(0, min(255, int(round(255 * alpha_scale)))))
-        screen.blit(ov_copy, (fit_rect.x - pad, fit_rect.y - pad))
-    else:
-        screen.blit(ov, (fit_rect.x - pad, fit_rect.y - pad))
-
-
-class ParticleIntroTransition:
-    """Vectorized NumPy particle explosion & reconstruction animation before revealing reconstructed media."""
-
-    def __init__(self, frame_bgr, vision_mode=True, duration_s=1.95):
-        h, w = frame_bgr.shape[:2]
-        aspect = w / max(1, h)
-        cols = max(28, min(72, int(round(math.sqrt(2600 * aspect)))))
-        rows = max(18, min(54, int(round(cols / max(0.25, aspect)))))
-        small = cv2.resize(frame_bgr, (cols, rows), interpolation=cv2.INTER_AREA)
-        if vision_mode:
-            rgb_grid, _ = boost_color_frame(small)
-        else:
-            rgb_grid = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-        u_g, v_g = np.meshgrid((np.arange(cols) + 0.5) / cols, (np.arange(rows) + 0.5) / rows)
-        u = u_g.reshape(-1).astype(np.float32)
-        v = v_g.reshape(-1).astype(np.float32)
-        rgb = np.maximum(rgb_grid.reshape(-1, 3), 20).astype(np.uint8)
-
-        rng = np.random.default_rng(0x51A7C3)
-        dx = u - 0.5
-        dy = v - 0.5
-        ang = np.arctan2(dy, dx) + (rng.random(u.size, dtype=np.float32) - 0.5) * 0.95
-        dist = np.hypot(dx, dy)
-        mag = 0.42 + rng.random(u.size, dtype=np.float32) * 0.92 + dist * 0.45
-        self.u = u
-        self.v = v
-        self.rgb = rgb
-        self.vx = (np.cos(ang) * mag).astype(np.float32)
-        self.vy = (np.sin(ang) * mag).astype(np.float32)
-        self.vz = ((rng.random(u.size, dtype=np.float32) - 0.35) * 1.45).astype(np.float32)
-        self.curl = ((rng.random(u.size, dtype=np.float32) - 0.5) * 0.55).astype(np.float32)
-        self.start_t = time.perf_counter()
-        self.duration_s = float(duration_s)
-        self.active = True
-
-    def draw(self, screen, ws_rect, fit_rect, full_surface):
-        p = min(1.0, max(0.0, (time.perf_counter() - self.start_t) / max(0.1, self.duration_s)))
-        if p < 0.40:
-            t1 = p / 0.40
-            amp = 1.0 - (1.0 - t1) ** 3
-        else:
-            t2 = (p - 0.40) / 0.60
-            ease = 8 * (t2 ** 4) if t2 < 0.5 else 1.0 - ((-2 * t2 + 2) ** 4) / 2.0
-            amp = 1.0 - ease
-
-        # Smooth cross-reveal of exact reconstructed media in final 20%
-        if p >= 0.80 and full_surface is not None:
-            reveal = int(min(255, max(0, (p - 0.80) / 0.20 * 255)))
-            temp = full_surface.copy()
-            temp.set_alpha(reveal)
-            screen.blit(temp, fit_rect.topleft)
-
-        spread = min(ws_rect.w, ws_rect.h) * 0.58 * amp
-        swirl = math.sin(p * math.pi) * 0.36
-        ang_off = self.curl * swirl
-        ca = np.cos(ang_off)
-        sa = np.sin(ang_off)
-        px = np.rint(fit_rect.x + self.u * fit_rect.w + (self.vx * ca - self.vy * sa) * spread).astype(np.int32)
-        py = np.rint(fit_rect.y + self.v * fit_rect.h + (self.vx * sa + self.vy * ca) * spread).astype(np.int32)
-
-        buf = np.zeros((ws_rect.h, ws_rect.w, 3), dtype=np.uint8)
-        lx = px - ws_rect.x
-        ly = py - ws_rect.y
-        mask = (lx >= 1) & (lx < ws_rect.w - 2) & (ly >= 1) & (ly < ws_rect.h - 2)
-        lx = lx[mask]
-        ly = ly[mask]
-        cols_m = self.rgb[mask]
-        fade = 1.0 if p <= 0.88 else max(0.0, 1.0 - (p - 0.88) * 6.0)
-        if fade < 0.99:
-            cols_m = np.rint(cols_m.astype(np.float32) * fade).astype(np.uint8)
-
-        # Render 3x3 sharp particle dots vectorized in one slice pass (ultra low CPU)
-        for dy_p in (0, 1, 2):
-            for dx_p in (0, 1, 2):
-                buf[ly + dy_p, lx + dx_p] = cols_m
-        psurf = pygame.image.frombuffer(buf.tobytes(), (ws_rect.w, ws_rect.h), "RGB")
-        psurf.set_colorkey((0, 0, 0))
-        screen.blit(psurf, ws_rect.topleft)
-
-        if p >= 1.0:
-            self.active = False
-        return self.active
+        rx0 = int(math.floor((u0 * fw - sx) * scale_x))
+        ry0 = int(math.floor((v0 * fh - sy) * scale_y))
+        rx1 = int(math.ceil((u1 * fw - sx) * scale_x))
+        ry1 = int(math.ceil((v1 * fh - sy) * scale_y))
+        if rx1 <= 0 or ry1 <= 0 or rx0 >= fit_w or ry0 >= fit_h:
+            continue
+        x0_c = max(0, rx0)
+        y0_c = max(0, ry0)
+        rw_c = min(fit_w, rx1) - x0_c
+        rh_c = min(fit_h, ry1) - y0_c
+        if rw_c > 0 and rh_c > 0:
+            surf_alpha.fill((0, 0, 0, 0), (x0_c, y0_c, rw_c, rh_c))
 
 
 def render_workspace_media(
     screen, ui, workspace_rect, raw_bgr, proc_bgr, settings,
     zoom, pan_x, pan_y, vision_surf, vision_font_cache, vision_dirty,
-    view_cache=None, fast_mode=False, intro_anim=None, is_image=True, anim_time=0.0
+    view_cache=None, fast_mode=False, is_image=True, anim_time=0.0
 ):
-    """Render processed image/video (or VISION Engine) smoothly in workspace with irregular pixelated media borders."""
+    """Render processed image/video (or VISION Engine) smoothly with zoom-locked internal glitch cutouts."""
     fh, fw = proc_bgr.shape[:2]
-    base_fit = compute_fit_rect(fw, fh, workspace_rect.inflate(-54, -54))
+    base_fit = compute_fit_rect(fw, fh, workspace_rect.inflate(-28, -28))
     if zoom < 0.999:
         dw = max(16, int(round(base_fit.w * zoom)))
         dh = max(16, int(round(base_fit.h * zoom)))
@@ -1457,15 +1303,14 @@ def render_workspace_media(
     at_pixel_limit = False
 
     if zoom <= 1.001:
-        view_sample_bgr = proc_bgr
+        sx, sy, sw, sh = 0.0, 0.0, float(fw), float(fh)
     else:
-        vw_s = fw / zoom
-        vh_s = fh / zoom
-        sx1 = max(0, min(fw - 1, int(round(pan_x))))
-        sy1 = max(0, min(fh - 1, int(round(pan_y))))
-        sx2 = min(fw, max(sx1 + 1, int(round(pan_x + vw_s))))
-        sy2 = min(fh, max(sy1 + 1, int(round(pan_y + vh_s))))
-        view_sample_bgr = proc_bgr[sy1:sy2, sx1:sx2]
+        sw = max(1.0, fw / zoom)
+        sh = max(1.0, fh / zoom)
+        sx = max(0.0, min(float(fw - 1), float(pan_x)))
+        sy = max(0.0, min(float(fh - 1), float(pan_y)))
+        sw = min(float(fw) - sx, sw)
+        sh = min(float(fh) - sy, sh)
 
     if settings.vision_mode:
         if vision_surf is None or vision_surf.get_size() != fit_rect.size:
@@ -1514,22 +1359,33 @@ def render_workspace_media(
                 view_cache["limit"] = at_pixel_limit
         active_surface = proc_surf
 
-    if intro_anim is not None and intro_anim.active:
-        intro_anim.draw(screen, workspace_rect, fit_rect, active_surface)
-        prog_intro = (time.perf_counter() - intro_anim.start_t) / max(0.1, intro_anim.duration_s)
-        if prog_intro > 0.72:
-            draw_glitch_particle_border(
-                screen, fit_rect, anim_time,
-                src_bgr=view_sample_bgr, settings=settings, is_image=is_image,
-                alpha_scale=min(1.0, (prog_intro - 0.72) / 0.28),
-            )
+    anim_step = 0 if is_image else max(1, int(anim_time * 9.0) + 1)
+    cut_key = (
+        id(active_surface),
+        id(proc_bgr),
+        bool(settings.vision_mode),
+        bool(vision_dirty),
+        round(zoom, 4),
+        round(pan_x, 2),
+        round(pan_y, 2),
+        fit_rect.size,
+        anim_step,
+    )
+    if view_cache is not None and view_cache.get("cut_key") == cut_key and view_cache.get("cut_surf") is not None:
+        cut_surf = view_cache["cut_surf"]
     else:
-        screen.blit(active_surface, fit_rect.topleft)
-        draw_glitch_particle_border(
-            screen, fit_rect, anim_time,
-            src_bgr=view_sample_bgr, settings=settings, is_image=is_image,
-        )
+        cut_surf = None
+        if view_cache is not None and view_cache.get("cut_surf") is not None and view_cache.get("cut_surf").get_size() == fit_rect.size:
+            cut_surf = view_cache["cut_surf"]
+        if cut_surf is None:
+            cut_surf = pygame.Surface(fit_rect.size, pygame.SRCALPHA)
+        cut_surf.blit(active_surface, (0, 0))
+        apply_internal_glitch_cutout(cut_surf, sx, sy, sw, sh, fit_rect.w, fit_rect.h, fw, fh, anim_step)
+        if view_cache is not None:
+            view_cache["cut_key"] = cut_key
+            view_cache["cut_surf"] = cut_surf
 
+    screen.blit(cut_surf, fit_rect.topleft)
     return fit_rect, at_pixel_limit, vision_surf
 
 
@@ -1557,7 +1413,6 @@ def run_viewer(color_mode=True):
     media_path = None
     is_image = True
     is_paused = False
-    intro_anim = None
     cap = None
     prefetcher = None
     fps = float(TARGET_VIDEO_FPS)
@@ -1598,6 +1453,10 @@ def run_viewer(color_mode=True):
     bg_busy = False
     bg_progress = 0.0
     bg_task_label = ""
+    export_cancel_event = threading.Event()
+    held_zoom_dir = 0
+    held_zoom_start_t = 0.0
+    held_zoom_last_t = 0.0
 
     # Slider & zoom slider interaction state (coalesced & smoothly interpolated)
     active_slider = None
@@ -1682,7 +1541,7 @@ def run_viewer(color_mode=True):
         vision_dirty = True
 
     def unload_media():
-        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused, intro_anim
+        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused
         if prefetcher is not None:
             prefetcher.stop()
             prefetcher = None
@@ -1695,10 +1554,7 @@ def run_viewer(color_mode=True):
         proc_frame = None
         analysis_data = None
         is_paused = False
-        intro_anim = None
         video_anim_time = 0.0
-        _BORDER_SURFACE_CACHE["key"] = None
-        _BORDER_SURFACE_CACHE["surf"] = None
         view_cache.clear()
         upload_preview_cache.clear()
         reset_zoom()
@@ -1706,7 +1562,7 @@ def run_viewer(color_mode=True):
         status_msg = "File removed — upload a new image or video"
 
     def load_uploaded_file(path, enter_workspace=False):
-        nonlocal media_path, is_image, is_paused, intro_anim, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
+        nonlocal media_path, is_image, is_paused, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
         if not path or not os.path.exists(path):
             set_error("Selected file does not exist.")
             return
@@ -1730,8 +1586,6 @@ def run_viewer(color_mode=True):
         is_paused = False
         current_frame_idx = 0
         video_anim_time = 0.0
-        _BORDER_SURFACE_CACHE["key"] = None
-        _BORDER_SURFACE_CACHE["surf"] = None
         total_frames = 1 if is_image else max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
         if not is_image and cap is not None:
             prefetcher = VideoPrefetcher(cap, first_frame=raw_frame)
@@ -1746,7 +1600,6 @@ def run_viewer(color_mode=True):
         kind = "IMAGE" if is_image else f"VIDEO ({total_frames} FRAMES @ 1x)"
         status_msg = f"LOADED {kind}: {os.path.basename(path).upper()}"
         if enter_workspace:
-            intro_anim = ParticleIntroTransition(proc_frame if proc_frame is not None else raw_frame, vision_mode=settings.vision_mode)
             screen_mode = "workspace"
 
     def start_video_export(out_path=None):
@@ -1779,11 +1632,14 @@ def run_viewer(color_mode=True):
             hq_glyph_data = get_font_for_zoom(1.0, vision_font_cache, VISION_CHARS, hq_font_pt)
 
         ffmpeg_exe = _find_ffmpeg_exe()
+        export_cancel_event.clear()
 
         def worker():
             nonlocal bg_busy, bg_progress, status_msg
             proc_ff = None
             vcap = None
+            writer = None
+            cancelled_by_user = False
             try:
                 vcap = cv2.VideoCapture(media_path)
                 if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO"):
@@ -1806,7 +1662,6 @@ def run_viewer(color_mode=True):
                 out_fps = max(1.0, vfps * max(0.5, snap.playback_speed))
 
                 if ffmpeg_exe:
-                    # Probe whether source clip carries an audio stream
                     probe_res = subprocess.run(
                         [ffmpeg_exe, "-hide_banner", "-i", media_path],
                         capture_output=True, text=True,
@@ -1843,6 +1698,9 @@ def run_viewer(color_mode=True):
                     last_err = ""
                     exported_ok = False
                     for prof_idx, prof_args in enumerate(enc_profiles):
+                        if export_cancel_event.is_set():
+                            cancelled_by_user = True
+                            break
                         if prof_idx > 0:
                             vcap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                             ok_r, fr0_r = vcap.read()
@@ -1856,6 +1714,9 @@ def run_viewer(color_mode=True):
                             proc_ff.stdin.write(p0.tobytes())
                             idx = 1
                             while True:
+                                if export_cancel_event.is_set():
+                                    cancelled_by_user = True
+                                    break
                                 ok, fr = vcap.read()
                                 if not ok:
                                     break
@@ -1866,21 +1727,24 @@ def run_viewer(color_mode=True):
                                 idx += 1
                                 with bg_lock:
                                     bg_progress = min(0.96, idx / vcount)
-                            proc_ff.stdin.close()
+                            if cancelled_by_user:
+                                proc_ff.kill()
+                            else:
+                                proc_ff.stdin.close()
                         except BrokenPipeError:
                             pass
-                        err_bytes = proc_ff.stderr.read() if proc_ff.stderr else b""
+                        err_bytes = proc_ff.stderr.read() if (proc_ff.stderr and not cancelled_by_user) else b""
                         rc = proc_ff.wait()
                         proc_ff = None
+                        if cancelled_by_user:
+                            break
                         if rc == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 512:
                             exported_ok = True
                             break
                         last_err = err_bytes.decode("utf-8", errors="replace").strip()
-                    if not exported_ok:
+                    if not cancelled_by_user and not exported_ok:
                         raise RuntimeError(last_err or "FFmpeg H.264/AAC MP4 encoding failed.")
                 else:
-                    # Fallback only if FFmpeg binary is absent: require H.264 codec cleanly
-                    writer = None
                     for fourcc_tag in ("avc1", "H264"):
                         w_try = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*fourcc_tag), out_fps, (out_w, out_h))
                         if w_try.isOpened():
@@ -1892,6 +1756,9 @@ def run_viewer(color_mode=True):
                     writer.write(p0)
                     idx = 1
                     while True:
+                        if export_cancel_event.is_set():
+                            cancelled_by_user = True
+                            break
                         ok, fr = vcap.read()
                         if not ok:
                             break
@@ -1903,16 +1770,37 @@ def run_viewer(color_mode=True):
                         with bg_lock:
                             bg_progress = min(0.96, idx / vcount)
                     writer.release()
+                    writer = None
 
-                with bg_lock:
-                    bg_progress = 1.0
-                    status_msg = f"SAVED HQ MP4 ({out_w}x{out_h}): {os.path.basename(out_path).upper()}"
-                set_error(f"MP4 Export Complete: {os.path.basename(out_path)}", is_err=False)
+                if cancelled_by_user or export_cancel_event.is_set():
+                    try:
+                        if os.path.exists(out_path):
+                            os.remove(out_path)
+                    except OSError:
+                        pass
+                    with bg_lock:
+                        status_msg = "VIDEO EXPORT CANCELLED"
+                    set_error("Export cancelled — partial file discarded.", is_err=False)
+                else:
+                    with bg_lock:
+                        bg_progress = 1.0
+                        status_msg = f"SAVED HQ MP4 ({out_w}x{out_h}): {os.path.basename(out_path).upper()}"
+                    set_error(f"MP4 Export Complete: {os.path.basename(out_path)}", is_err=False)
             except Exception as exc:
+                try:
+                    if os.path.exists(out_path):
+                        os.remove(out_path)
+                except OSError:
+                    pass
                 set_error(f"MP4 Export Failed: {exc}", is_err=True)
             finally:
                 if proc_ff is not None and proc_ff.poll() is None:
                     proc_ff.kill()
+                if writer is not None:
+                    try:
+                        writer.release()
+                    except Exception:
+                        pass
                 if vcap is not None:
                     vcap.release()
                 with bg_lock:
@@ -1987,8 +1875,8 @@ def run_viewer(color_mode=True):
             new_vh = fh / new_zoom
             target_pan_x, target_pan_y = clamp_pan(wx - nx * new_vw, wy - ny * new_vh, new_zoom, fw, fh)
 
-    def set_zoom_centered(new_zoom):
-        nonlocal target_zoom, target_pan_x, target_pan_y, vision_dirty
+    def set_zoom_centered(new_zoom, immediate=False):
+        nonlocal current_zoom, target_zoom, current_pan_x, current_pan_y, target_pan_x, target_pan_y, vision_dirty
         if proc_frame is None:
             return
         fh, fw = proc_frame.shape[:2]
@@ -2006,7 +1894,18 @@ def run_viewer(color_mode=True):
             new_vh = fh / clamped
             target_zoom = clamped
             target_pan_x, target_pan_y = clamp_pan(cx - new_vw * 0.5, cy - new_vh * 0.5, clamped, fw, fh)
+        if immediate:
+            current_zoom = target_zoom
+            current_pan_x = target_pan_x
+            current_pan_y = target_pan_y
         vision_dirty = True
+
+    def step_zoom_exact_pct(delta_pct):
+        if proc_frame is None:
+            return
+        cur_pct = int(round(target_zoom * 100.0))
+        next_z = max(MIN_ZOOM, min(MAX_ZOOM, (cur_pct + delta_pct) / 100.0))
+        set_zoom_centered(next_z, immediate=True)
 
     def apply_zoom_slider_x(mx):
         track = clickable_rects.get("zoom_slider_track")
@@ -2141,8 +2040,6 @@ def run_viewer(color_mode=True):
                         screen_mode = "workspace"
                         reset_zoom()
                         reprocess_current()
-                        if raw_frame is not None:
-                            intro_anim = ParticleIntroTransition(proc_frame if proc_frame is not None else raw_frame, vision_mode=settings.vision_mode)
                 else:
                     # Check per-slider mini reset buttons first, then slider tracks
                     hit_mini_reset = None
@@ -2239,14 +2136,25 @@ def run_viewer(color_mode=True):
                         save_high_quality_media()
                     elif clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
                         save_high_quality_media()
+                    elif bg_busy and clickable_rects.get("btn_cancel_export") and clickable_rects["btn_cancel_export"].collidepoint(event.pos):
+                        export_cancel_event.set()
+                        with bg_lock:
+                            bg_task_label = "Cancelling"
+                        status_msg = "Cancelling MP4 export..."
                     elif clickable_rects.get("zoom_slider_hit") and clickable_rects["zoom_slider_hit"].collidepoint(event.pos):
                         dragging_zoom_slider = True
                         last_zoom_slider_x = event.pos[0]
                         apply_zoom_slider_x(event.pos[0])
                     elif clickable_rects.get("zoom_out") and clickable_rects["zoom_out"].collidepoint(event.pos):
-                        apply_zoom_at(1.0 / ZOOM_STEP, last_fit_rect.centerx, last_fit_rect.centery)
+                        step_zoom_exact_pct(-1)
+                        held_zoom_dir = -1
+                        held_zoom_start_t = time.perf_counter()
+                        held_zoom_last_t = held_zoom_start_t
                     elif clickable_rects.get("zoom_in") and clickable_rects["zoom_in"].collidepoint(event.pos):
-                        apply_zoom_at(ZOOM_STEP, last_fit_rect.centerx, last_fit_rect.centery)
+                        step_zoom_exact_pct(1)
+                        held_zoom_dir = 1
+                        held_zoom_start_t = time.perf_counter()
+                        held_zoom_last_t = held_zoom_start_t
                     elif clickable_rects.get("btn_play_pause") and clickable_rects["btn_play_pause"].collidepoint(event.pos):
                         if not is_image:
                             is_paused = not is_paused
@@ -2273,6 +2181,7 @@ def run_viewer(color_mode=True):
                     dragging_zoom_slider = False
                     last_zoom_slider_x = None
                     vision_dirty = True
+                held_zoom_dir = 0
                 panning = False
             elif event.type == pygame.MOUSEMOTION:
                 if active_slider:
@@ -2335,6 +2244,29 @@ def run_viewer(color_mode=True):
         if dragging_zoom_slider and not pygame.mouse.get_pressed()[0]:
             dragging_zoom_slider = False
             last_zoom_slider_x = None
+        if held_zoom_dir != 0:
+            if not pygame.mouse.get_pressed()[0] or screen_mode != "workspace":
+                held_zoom_dir = 0
+            else:
+                z_key = "zoom_in" if held_zoom_dir > 0 else "zoom_out"
+                z_rect = clickable_rects.get(z_key)
+                if z_rect is None or not z_rect.collidepoint(mouse_pos):
+                    held_zoom_dir = 0
+                else:
+                    now_h = time.perf_counter()
+                    if now_h - held_zoom_start_t >= 0.26:
+                        dt_h = min(0.08, max(0.008, now_h - held_zoom_last_t))
+                        held_zoom_last_t = now_h
+                        mult = math.exp(held_zoom_dir * 1.15 * dt_h)
+                        min_d = held_zoom_dir * 0.01
+                        next_z = (
+                            max(target_zoom + min_d, target_zoom * mult)
+                            if held_zoom_dir > 0
+                            else min(target_zoom + min_d, target_zoom * mult)
+                        )
+                        set_zoom_centered(next_z, immediate=True)
+                    else:
+                        held_zoom_last_t = now_h
 
         # Smooth zoom/pan interpolation
         zoom_animating = (
@@ -2463,17 +2395,25 @@ def run_viewer(color_mode=True):
             )
             clickable_rects["btn_save_hq"] = r_save
 
-            max_fn_w = max(80, r_save.x - badge_r.right - (290 if bg_busy else 28))
+            max_fn_w = max(80, r_save.x - badge_r.right - (380 if bg_busy else 28))
             fname = ui.truncate(os.path.basename(media_path or "").upper(), "semi", max_fn_w)
             fname_surf = ui.text(fname, "semi", COL_TEXT)
             screen.blit(fname_surf, (badge_r.right + 12, TOPBAR_H // 2 - fname_surf.get_height() // 2))
 
-            # Progress indicator if exporting
+            # Progress indicator + Cancel button when exporting
             if bg_busy:
                 with bg_lock:
                     prog = bg_progress
                     lbl = bg_task_label
-                pbar = pygame.Rect(r_save.x - 156, 18, 140, 12)
+                r_cancel = pygame.Rect(r_save.x - 84, 10, 76, 28)
+                draw_button(
+                    screen, ui, r_cancel,
+                    "Cancel", None, "danger",
+                    r_cancel.collidepoint(mouse_pos) and not export_cancel_event.is_set(),
+                    enabled=not export_cancel_event.is_set(),
+                )
+                clickable_rects["btn_cancel_export"] = r_cancel
+                pbar = pygame.Rect(r_cancel.x - 148, 18, 138, 12)
                 ui.glass_rect(screen, pbar, 6, (30, 44, 74, 160), (148, 187, 255, 65), 1)
                 pygame.draw.rect(screen, COL_GREEN, (pbar.x, pbar.y, max(6, int(pbar.w * prog)), pbar.h), border_radius=6)
                 pt = ui.text(f"{lbl} {int(prog * 100)}%", "small", COL_TEXT_MUTED)
@@ -2669,11 +2609,9 @@ def run_viewer(color_mode=True):
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
-                    view_cache=view_cache, fast_mode=fast_draw, intro_anim=intro_anim,
+                    view_cache=view_cache, fast_mode=fast_draw,
                     is_image=is_image, anim_time=(0.0 if is_image else video_anim_time),
                 )
-                if intro_anim is not None and not intro_anim.active:
-                    intro_anim = None
                 vision_dirty = False
 
             # Floating Frosted Glass Bottom Workspace Control Dock
@@ -2752,7 +2690,7 @@ def run_viewer(color_mode=True):
         active_window = pygame.display.get_active()
         if not active_window:
             clock.tick(15)
-        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and intro_anim is None:
+        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
             clock.tick(24)
         else:
             clock.tick(TARGET_VIDEO_FPS)

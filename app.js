@@ -31,10 +31,6 @@
       return {
         tier,
         reduced,
-        maxParticles: 1500,
-        glyphLimit: 180,
-        introMs: reduced ? 650 : 1800,
-        borderCount: 48,
         idleBorderMs: 95,
         sampleVisionFast: 240,
         sampleVisionStill: 340,
@@ -46,10 +42,6 @@
       return {
         tier,
         reduced,
-        maxParticles: 3800,
-        glyphLimit: 380,
-        introMs: reduced ? 650 : 2250,
-        borderCount: 104,
         idleBorderMs: 55,
         sampleVisionFast: 360,
         sampleVisionStill: 520,
@@ -60,10 +52,6 @@
     return {
       tier,
       reduced,
-      maxParticles: 2600,
-      glyphLimit: 280,
-      introMs: reduced ? 650 : 2050,
-      borderCount: 76,
       idleBorderMs: 70,
       sampleVisionFast: 300,
       sampleVisionStill: 440,
@@ -141,10 +129,10 @@
     curVideoCanvas: null,
     videoUserPaused: false,
     wasPlayingBeforeHidden: false,
-    intro: null,
     mediaCacheDirty: true,
     cachedFit: null,
     lastIdleBorderMs: 0,
+    lastAnimStep: 0,
     frameEmaMs: 8.0,
   };
 
@@ -156,18 +144,10 @@
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
-  const borderSampleCanvas = document.createElement("canvas");
-  borderSampleCanvas.width = 64;
-  borderSampleCanvas.height = 64;
-  const borderCache = {
-    w: 0,
-    h: 0,
-    cell: 0,
+  const glitchGridCache = {
+    gridW: 0,
+    gridH: 0,
     cells: [],
-    sampleRGBA: null,
-    fallbackRGB: [128, 128, 128],
-    staticCanvas: document.createElement("canvas"),
-    staticKey: "",
   };
 
   // DOM Refs
@@ -226,8 +206,11 @@
     exportProgLabel: document.getElementById("export-progress-label"),
     exportProgPct: document.getElementById("export-progress-pct"),
     exportProgFill: document.getElementById("export-progress-fill"),
+    exportCancelBtn: document.getElementById("btn-export-cancel"),
     hiddenVideo: document.getElementById("hidden-video"),
   };
+
+  let activeExportCancel = null;
 
   let toastTimer = null;
   function showToast(msg, kind = "error") {
@@ -583,16 +566,12 @@
     el.hiddenVideo.removeAttribute("src");
     el.previewVid.pause();
     el.previewVid.removeAttribute("src");
-    state.intro = null;
     state.videoUserPaused = false;
     state.wasPlayingBeforeHidden = false;
+    state.lastAnimStep = 0;
     state.mediaCacheDirty = true;
     mediaCacheCanvas.width = 0;
     mediaCacheCanvas.height = 0;
-    borderCache.sampleRGBA = null;
-    borderCache.staticKey = "";
-    borderCache.staticCanvas.width = 0;
-    borderCache.staticCanvas.height = 0;
     if (state.objectUrl) {
       URL.revokeObjectURL(state.objectUrl);
       state.objectUrl = null;
@@ -616,100 +595,6 @@
     }
   }
 
-  function startParticleIntro() {
-    if (!rotCanvas.width || !rotCanvas.height) {
-      state.intro = null;
-      return;
-    }
-    PERF = getPerfProfile();
-    const targetCount = PERF.maxParticles;
-    const aspect = rotCanvas.width / Math.max(1, rotCanvas.height);
-    const cols = Math.max(24, Math.min(96, Math.round(Math.sqrt(targetCount * aspect))));
-    const rows = Math.max(16, Math.min(72, Math.round(cols / Math.max(0.25, aspect))));
-    const count = cols * rows;
-
-    workCanvas.width = cols;
-    workCanvas.height = rows;
-    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-    wctx.imageSmoothingEnabled = true;
-    wctx.drawImage(rotCanvas, 0, 0, rotCanvas.width, rotCanvas.height, 0, 0, cols, rows);
-    const imgData = processPixels(wctx.getImageData(0, 0, cols, rows)).data;
-
-    const u = new Float32Array(count);
-    const v = new Float32Array(count);
-    const vx = new Float32Array(count);
-    const vy = new Float32Array(count);
-    const vz = new Float32Array(count);
-    const curl = new Float32Array(count);
-    const rgb = new Uint8Array(count * 3);
-    const chIdx = new Uint8Array(count);
-    const isGlyph = new Uint8Array(count);
-    const maxSym = VISION_CHARS.length - 1;
-    const glyphProb = Math.min(0.32, PERF.glyphLimit / Math.max(1, count));
-    const bBoost = state.settings.brightnessBoost;
-    const cGamma = state.settings.colorGamma;
-    const sBoost = state.settings.saturationBoost;
-    const useVisionTint = state.settings.visionMode;
-
-    // Seeded fast LCG for deterministic smooth scatter geometry
-    let seed = 0x51a7c3;
-    const nextRand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const i = r * cols + c;
-        const p4 = i * 4;
-        const nu = (c + 0.5) / cols;
-        const nv = (r + 0.5) / rows;
-        u[i] = nu;
-        v[i] = nv;
-
-        const r0 = imgData[p4], g0 = imgData[p4 + 1], b0 = imgData[p4 + 2];
-        let cr = r0, cg = g0, cb = b0;
-        if (useVisionTint) {
-          [cr, cg, cb] = boostRGB(r0, g0, b0, bBoost, cGamma, sBoost);
-        }
-        rgb[i * 3] = Math.max(cr, 18);
-        rgb[i * 3 + 1] = Math.max(cg, 24);
-        rgb[i * 3 + 2] = Math.max(cb, 36);
-        const lum = Math.max(cr, cg, cb);
-        chIdx[i] = Math.min(maxSym, Math.max(1, Math.round((lum / 255) * maxSym)));
-        isGlyph[i] = nextRand() < glyphProb ? 1 : 0;
-
-        const dx = nu - 0.5;
-        const dy = nv - 0.5;
-        const baseAng = Math.atan2(dy, dx) + (nextRand() - 0.5) * 0.95;
-        const dist = Math.hypot(dx, dy);
-        const mag = 0.42 + nextRand() * 0.92 + dist * 0.45;
-        vx[i] = Math.cos(baseAng) * mag;
-        vy[i] = Math.sin(baseAng) * mag;
-        vz[i] = (nextRand() - 0.35) * 1.45;
-        curl[i] = (nextRand() - 0.5) * 0.55;
-      }
-    }
-
-    state.intro = {
-      active: true,
-      startMs: performance.now(),
-      durationMs: PERF.introMs,
-      count,
-      cols,
-      rows,
-      u,
-      v,
-      vx,
-      vy,
-      vz,
-      curl,
-      rgb,
-      chIdx,
-      isGlyph,
-    };
-  }
-
   function enterWorkspace() {
     state.mode = "workspace";
     el.uploadScreen.classList.remove("active");
@@ -727,7 +612,6 @@
       el.hiddenVideo.loop = true;
       el.hiddenVideo.muted = true;
       el.hiddenVideo.playbackRate = DEFAULTS.speed;
-      // Draw opening video frame onto rotCanvas if already decoded, otherwise loadeddata will paint it
       if (el.previewVid.readyState >= 2 && el.previewVid.videoWidth > 0) {
         origCanvas.width = state.srcWidth;
         origCanvas.height = state.srcHeight;
@@ -749,15 +633,16 @@
     state.analysisDirty = true;
     state.sheetOpen = false;
     el.controlPanel.classList.remove("sheet-open");
-    startParticleIntro();
     syncUIState();
     resizeCanvasToViewport();
+    requestRender(true);
+    renderFrame(performance.now());
     startRenderLoop();
   }
 
   // ---------------- Zoom & Pan Math ----------------
   function getFitRect(fw, fh, cw, ch) {
-    const pad = isMobileLayout() ? 30 : 54;
+    const pad = isMobileLayout() ? 12 : 26;
     const bw = Math.max(40, cw - pad);
     const bh = Math.max(40, ch - pad);
     const scale = Math.min(bw / Math.max(1, fw), bh / Math.max(1, fh));
@@ -1194,31 +1079,23 @@
     renderQueued = true;
   }
 
-  // Media-sampled irregular pixelated glitch border (inspired by chunky broken mosaic grid)
+  // Internal image-coordinate pixelated glitch cutout mask (eats irregular chunks inward to true transparency)
   function hashBorderCell(gx, gy, seed) {
     let h = (Math.imul(gx | 0, 374761393) ^ Math.imul(gy | 0, 668265263) ^ (seed | 0)) >>> 0;
     h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
     return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
   }
 
-  function ensureBorderGrid(w, h) {
-    const minSide = Math.max(16, Math.min(w, h));
-    const cell = Math.max(4, Math.min(6, Math.round(minSide * 0.017)));
-    if (borderCache.w === w && borderCache.h === h && borderCache.cell === cell && borderCache.cells.length) {
-      return borderCache;
+  function ensureInternalGlitchGrid(fw, fh) {
+    const aspect = fw / Math.max(1, fh);
+    const base = 76;
+    const gridW = Math.max(24, Math.min(180, aspect >= 1 ? Math.round(base * aspect) : base));
+    const gridH = Math.max(24, Math.min(180, aspect >= 1 ? base : Math.round(base / aspect)));
+    if (glitchGridCache.gridW === gridW && glitchGridCache.gridH === gridH && glitchGridCache.cells.length) {
+      return glitchGridCache;
     }
 
-    const outCells = 4;
-    const colsW = Math.max(6, Math.ceil(w / cell));
-    const rowsH = Math.max(6, Math.ceil(h / cell));
-    const totalCols = colsW + outCells * 2;
-    const totalRows = rowsH + outCells * 2;
-    const ix0 = outCells;
-    const iy0 = outCells;
-    const ix1 = outCells + colsW - 1;
-    const iy1 = outCells + rowsH - 1;
-    const seed = (Math.imul(w, 73856093) ^ Math.imul(h, 19349663) ^ 0x9e3779b9) >>> 0;
-
+    const seed = (Math.imul(gridW, 73856093) ^ Math.imul(gridH, 19349663) ^ 0x9e3779b9) >>> 0;
     const waveAt = (normPos, phaseShift) => {
       const a = Math.sin(normPos * Math.PI * 6.0 + phaseShift);
       const b = Math.sin(normPos * Math.PI * 14.0 + phaseShift * 1.7 + 1.1);
@@ -1226,226 +1103,121 @@
       return a * 0.55 + b * 0.30 + c * 0.15;
     };
 
-    const toneTiers = [0.76, 0.92, 1.08, 1.22];
     const cells = [];
+    for (let gy = 0; gy < gridH; gy++) {
+      for (let gx = 0; gx < gridW; gx++) {
+        const dxEdge = Math.min(gx, gridW - 1 - gx);
+        const dyEdge = Math.min(gy, gridH - 1 - gy);
+        const dIn = Math.min(dxEdge, dyEdge);
+        if (dIn >= 4) continue; // Interior media (>90%) remains completely untouched
 
-    for (let gy = 0; gy < totalRows; gy++) {
-      for (let gx = 0; gx < totalCols; gx++) {
-        const insideX = gx >= ix0 && gx <= ix1;
-        const insideY = gy >= iy0 && gy <= iy1;
-        let sd;
-        if (insideX && insideY) {
-          const dIn = Math.min(gx - ix0, ix1 - gx, gy - iy0, iy1 - gy);
-          if (dIn >= 1) continue; // Keep >95% of interior photo/video completely clear
-          sd = 0; // Right on outermost pixel rim
-        } else {
-          const ex = gx < ix0 ? ix0 - gx : (gx > ix1 ? gx - ix1 : 0);
-          const ey = gy < iy0 ? iy0 - gy : (gy > iy1 ? gy - iy1 : 0);
-          sd = Math.max(ex, ey) + (ex > 0 && ey > 0 ? 0.38 : 0.0);
-        }
-
-        if (sd > 4.6) continue;
-
-        const uRaw = (gx - ix0 + 0.5) / colsW;
-        const vRaw = (gy - iy0 + 0.5) / rowsH;
+        const uRaw = (gx + 0.5) / gridW;
+        const vRaw = (gy + 0.5) / gridH;
         const onHoriz = Math.abs(uRaw - 0.5) <= Math.abs(vRaw - 0.5);
         const sideWave = onHoriz
-          ? waveAt(Math.max(0, Math.min(1, uRaw)), vRaw < 0.5 ? 0.4 : 2.9)
-          : waveAt(Math.max(0, Math.min(1, vRaw)), uRaw < 0.5 ? 1.5 : 4.1);
+          ? waveAt(uRaw, vRaw < 0.5 ? 0.4 : 2.9)
+          : waveAt(vRaw, uRaw < 0.5 ? 1.5 : 4.1);
 
         const h1 = hashBorderCell(gx, gy, seed);
         const h2 = hashBorderCell(gx + 17, gy - 31, seed ^ 0x51f29a);
         const h3 = hashBorderCell(gx * 2 - 5, gy * 3 + 7, seed ^ 0x2c1b3c);
 
-        // Organic 2.0-3.8 block thick mosaic wave matching reference silhouette
-        const outerReach = Math.max(1.65, Math.min(3.85, 2.45 + sideWave * 0.78 + (h2 - 0.5) * 0.72));
-        const innerCut = 0.05 + (h3 - 0.5) * 0.55 - sideWave * 0.22;
+        const cornerBump = (dxEdge < 2 && dyEdge < 2) ? 0.65 : 0.0;
+        const eatDepth = Math.max(0.85, Math.min(3.45, 2.05 + sideWave * 0.85 + (h2 - 0.5) * 0.85 + cornerBump));
 
-        let isOutlier = false;
-        if (sd < innerCut) continue;
-        if (sd > outerReach) {
-          // Sparse 1x1 / 2x1 detached outlier pixel blocks right outside jagged outer edge
-          if (sd <= outerReach + 1.0 && h1 < 0.145) {
-            isOutlier = true;
+        let eaten = false;
+        let toggleOnGlitch = false;
+        if (dIn < eatDepth) {
+          if (dIn >= 0.75 && dIn > eatDepth - 0.75 && h2 > 0.72) {
+            eaten = false;
+            toggleOnGlitch = h1 < 0.45;
           } else {
-            continue;
+            eaten = true;
+            toggleOnGlitch = dIn > eatDepth - 0.9 && h1 < 0.35;
           }
-        } else if (sd > 1.35 && sd > outerReach - 0.65 && h2 > 0.74) {
-          // Carved pixel notches along the outer contour while keeping core 2-block thickness intact
-          continue;
+        } else if (dIn <= eatDepth + 1.0 && h1 < 0.145) {
+          eaten = true;
+          toggleOnGlitch = true;
         }
 
-        // Map cell back into source edge rim (0.015 .. 0.14 inward along normal) + subtle mosaic jitter
-        const depth = 0.018 + h2 * 0.115;
-        let su = Math.max(0.01, Math.min(0.99, uRaw));
-        let sv = Math.max(0.01, Math.min(0.99, vRaw));
-        if (gy <= iy0 + 1) sv = Math.min(0.99, sv + depth);
-        else if (gy >= iy1 - 1) sv = Math.max(0.01, sv - depth);
-        if (gx <= ix0 + 1) su = Math.min(0.99, su + depth);
-        else if (gx >= ix1 - 1) su = Math.max(0.01, su - depth);
-        su = Math.max(0.01, Math.min(0.99, su + (h3 - 0.5) * 0.055));
-        sv = Math.max(0.01, Math.min(0.99, sv + (h1 - 0.5) * 0.055));
-
-        const sx = Math.max(0, Math.min(63, Math.floor(su * 64)));
-        const sy = Math.max(0, Math.min(63, Math.floor(sv * 64)));
-        const tone = toneTiers[Math.floor(h1 * toneTiers.length) % toneTiers.length];
-        const edgeBand = sd >= outerReach - 0.85 || isOutlier;
-        const glitchSlot = Math.floor(h3 * 24);
-        const shiftDir = h2 < 0.5 ? -1 : 1;
-
+        if (!eaten && !toggleOnGlitch) continue;
         cells.push({
-          dx: (gx - outCells) * cell,
-          dy: (gy - outCells) * cell,
-          sx,
-          sy,
-          tone,
-          edgeBand,
-          isOutlier,
-          glitchSlot,
-          shiftDir,
-          onHoriz,
+          gx,
+          gy,
+          u0: gx / gridW,
+          v0: gy / gridH,
+          u1: (gx + 1) / gridW,
+          v1: (gy + 1) / gridH,
+          baseEaten: eaten,
+          toggle: toggleOnGlitch,
+          glitchSlot: Math.floor(h3 * 24) % 24,
+          shiftX: (onHoriz ? 0 : (gx < gridW / 2 ? 1 : -1)) / gridW,
+          shiftY: (onHoriz ? (gy < gridH / 2 ? 1 : -1) : 0) / gridH,
         });
       }
     }
 
-    borderCache.w = w;
-    borderCache.h = h;
-    borderCache.cell = cell;
-    borderCache.cells = cells;
-    borderCache.staticKey = "";
-    return borderCache;
+    glitchGridCache.gridW = gridW;
+    glitchGridCache.gridH = gridH;
+    glitchGridCache.cells = cells;
+    return glitchGridCache;
   }
 
-  function updateBorderSampleFromMedia(sourceCanvasOrImg, applyVisionTone) {
-    const sctx = borderSampleCanvas.getContext("2d", { willReadFrequently: true });
-    sctx.clearRect(0, 0, 64, 64);
-    sctx.imageSmoothingEnabled = true;
-    sctx.drawImage(sourceCanvasOrImg, 0, 0, 64, 64);
-    const id = sctx.getImageData(0, 0, 64, 64);
-    const d = id.data;
-    const bBoost = applyVisionTone ? state.settings.brightnessBoost : 1.0;
-    const gamma = applyVisionTone ? state.settings.colorGamma : 1.0;
-    const sat = applyVisionTone ? state.settings.saturationBoost : 1.0;
-    const isGray = state.settings.grayscale;
+  function applyInternalGlitchCutout(mctx, sx, sy, sw, sh, fitW, fitH, fw, fh, animStep) {
+    const grid = ensureInternalGlitchGrid(fw, fh);
+    const padU = 2.0 / grid.gridW;
+    const padV = 2.0 / grid.gridH;
+    const vsx0 = sx / fw - padU;
+    const vsx1 = (sx + sw) / fw + padU;
+    const vsy0 = sy / fh - padV;
+    const vsy1 = (sy + sh) / fh + padV;
 
-    let sumR = 0, sumG = 0, sumB = 0, wSum = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      let r = d[i];
-      let g = d[i + 1];
-      let b = d[i + 2];
-      if (isGray) {
-        const y = 0.299 * r + 0.587 * g + 0.114 * b;
-        r = g = b = y;
-      } else if (applyVisionTone && (Math.abs(bBoost - 1.0) > 0.01 || Math.abs(gamma - 1.0) > 0.01 || Math.abs(sat - 1.0) > 0.01)) {
-        const rn = Math.pow(r / 255, gamma) * bBoost;
-        const gn = Math.pow(g / 255, gamma) * bBoost;
-        const bn = Math.pow(b / 255, gamma) * bBoost;
-        const l = 0.299 * rn + 0.587 * gn + 0.114 * bn;
-        r = Math.max(0, Math.min(255, (l + (rn - l) * sat) * 255));
-        g = Math.max(0, Math.min(255, (l + (gn - l) * sat) * 255));
-        b = Math.max(0, Math.min(255, (l + (bn - l) * sat) * 255));
-      }
-      d[i] = r;
-      d[i + 1] = g;
-      d[i + 2] = b;
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const weight = lum > 28 ? (lum / 255) : 0.08;
-      sumR += r * weight;
-      sumG += g * weight;
-      sumB += b * weight;
-      wSum += weight;
-    }
-    borderCache.sampleRGBA = d;
-    if (wSum > 0.001) {
-      borderCache.fallbackRGB = [
-        Math.max(36, Math.round(sumR / wSum)),
-        Math.max(36, Math.round(sumG / wSum)),
-        Math.max(36, Math.round(sumB / wSum)),
-      ];
-    } else {
-      borderCache.fallbackRGB = [64, 64, 64];
-    }
-    borderCache.staticKey = "";
-  }
-
-  function renderPixelatedBorderCells(ctx, ox, oy, data, animStep) {
-    const s = data.sampleRGBA;
-    if (!s) return;
-    const cell = data.cell;
-    const fb = data.fallbackRGB;
-    const gA = (animStep * 7 + 3) % 24;
-    const gB = (animStep * 13 + 11) % 24;
-    const gC = (animStep * 19 + 5) % 24;
-    const animate = animStep > 0;
-
-    for (let i = 0; i < data.cells.length; i++) {
-      const c = data.cells[i];
-      let dx = c.dx;
-      let dy = c.dy;
-      let sx = c.sx;
-      let sy = c.sy;
-
-      if (animate) {
-        const hit = c.glitchSlot === gA || c.glitchSlot === gB || c.glitchSlot === gC;
-        if (hit) {
-          if (c.isOutlier && c.glitchSlot === gB) continue; // Brief glitch dropout on outlier square
-          if (c.edgeBand) {
-            if (c.onHoriz) dx += c.shiftDir * cell;
-            else dy += c.shiftDir * cell;
-            sx = (sx + c.shiftDir * 3 + 64) & 63;
-            sy = (sy + c.shiftDir * 2 + 64) & 63;
-          }
-        }
-      }
-
-      const idx = (sy * 64 + sx) * 4;
-      let r = s[idx];
-      let g = s[idx + 1];
-      let b = s[idx + 2];
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (lum < 26) {
-        // Keep dark photo/video edges structured using media's own palette (never fixed cyan/blue)
-        const mix = 0.42 * (1 - lum / 26);
-        r = r * (1 - mix) + fb[0] * mix;
-        g = g * (1 - mix) + fb[1] * mix;
-        b = b * (1 - mix) + fb[2] * mix;
-      }
-      const pr = Math.max(0, Math.min(255, Math.round(r * c.tone)));
-      const pg = Math.max(0, Math.min(255, Math.round(g * c.tone)));
-      const pb = Math.max(0, Math.min(255, Math.round(b * c.tone)));
-
-      ctx.fillStyle = `rgb(${pr},${pg},${pb})`;
-      ctx.fillRect(ox + dx, oy + dy, cell, cell);
-    }
-  }
-
-  function drawGlitchParticleBorder(vctx, fit, nowMs) {
-    if (!borderCache.sampleRGBA) return;
-    const data = ensureBorderGrid(fit.w, fit.h);
-    const padPx = data.cell * 5;
-    const bw = fit.w + padPx * 2;
-    const bh = fit.h + padPx * 2;
-
-    if (state.isImage) {
-      const key = `${fit.w}x${fit.h}|${state.filename}|${state.settings.rotationSteps}|${state.settings.grayscale}|${state.settings.brightness}|${state.settings.contrast}|${state.settings.brightnessBoost}|${state.settings.colorGamma}|${state.settings.saturationBoost}|${Math.round(state.zoom * 100)}|${Math.round(state.panX)}`;
-      if (borderCache.staticKey !== key || borderCache.staticCanvas.width !== bw || borderCache.staticCanvas.height !== bh) {
-        borderCache.staticCanvas.width = bw;
-        borderCache.staticCanvas.height = bh;
-        const bctx = borderCache.staticCanvas.getContext("2d");
-        bctx.clearRect(0, 0, bw, bh);
-        renderPixelatedBorderCells(bctx, padPx, padPx, data, 0);
-        borderCache.staticKey = key;
-      }
-      vctx.drawImage(borderCache.staticCanvas, fit.x - padPx, fit.y - padPx);
+    // Fast skip when zoomed deep inside the center interior of the media
+    if (vsx0 > 4.2 / grid.gridW && vsx1 < 1.0 - 4.2 / grid.gridW && vsy0 > 4.2 / grid.gridH && vsy1 < 1.0 - 4.2 / grid.gridH) {
       return;
     }
 
-    const vTime = Number.isFinite(el.hiddenVideo.currentTime) ? el.hiddenVideo.currentTime : nowMs * 0.001;
-    const animStep = Math.max(1, Math.floor(vTime * 9.0) + 1);
-    renderPixelatedBorderCells(vctx, fit.x, fit.y, data, animStep);
+    const animate = animStep > 0;
+    const gA = (animStep * 7 + 3) % 24;
+    const gB = (animStep * 13 + 11) % 24;
+    const gC = (animStep * 19 + 5) % 24;
+    const scaleX = fitW / sw;
+    const scaleY = fitH / sh;
+
+    mctx.save();
+    mctx.globalCompositeOperation = "destination-out";
+    mctx.fillStyle = "#000000";
+
+    for (let i = 0; i < grid.cells.length; i++) {
+      const c = grid.cells[i];
+      if (c.u1 < vsx0 || c.u0 > vsx1 || c.v1 < vsy0 || c.v0 > vsy1) continue;
+
+      let eaten = c.baseEaten;
+      let u0 = c.u0, v0 = c.v0, u1 = c.u1, v1 = c.v1;
+      if (animate && c.toggle) {
+        const hit = c.glitchSlot === gA || c.glitchSlot === gB || c.glitchSlot === gC;
+        if (hit) {
+          if (c.glitchSlot === gB) {
+            eaten = !eaten;
+          } else if (eaten) {
+            u0 += c.shiftX; u1 += c.shiftX;
+            v0 += c.shiftY; v1 += c.shiftY;
+          }
+        }
+      }
+      if (!eaten) continue;
+
+      const rx0 = Math.floor((u0 * fw - sx) * scaleX);
+      const ry0 = Math.floor((v0 * fh - sy) * scaleY);
+      const rx1 = Math.ceil((u1 * fw - sx) * scaleX);
+      const ry1 = Math.ceil((v1 * fh - sy) * scaleY);
+      if (rx1 <= 0 || ry1 <= 0 || rx0 >= fitW || ry0 >= fitH) continue;
+      mctx.fillRect(rx0, ry0, Math.max(1, rx1 - rx0), Math.max(1, ry1 - ry0));
+    }
+    mctx.restore();
   }
 
-  function rebuildMediaCache(fit, cw, ch, fw, fh) {
+  function rebuildMediaCache(fit, cw, ch, fw, fh, animStep = 0) {
     let sx = 0, sy = 0, sw = fw, sh = fh;
     if (state.zoom > 1.001) {
       sw = Math.max(1, fw / state.zoom);
@@ -1484,7 +1256,6 @@
     outCanvas.width = procW;
     outCanvas.height = procH;
     outCanvas.getContext("2d").putImageData(procData, 0, 0);
-    updateBorderSampleFromMedia(outCanvas, state.settings.visionMode);
 
     if (state.settings.visionMode) {
       const { canvas: vis, outW, outH } = renderVisionSurface(procData, fit.w, fit.h);
@@ -1504,84 +1275,12 @@
       mctx.drawImage(outCanvas, 0, 0, fit.w, fit.h);
     }
 
+    // Carve transparent irregular glitch blocks directly into image coordinates (scales with zoom & pan)
+    applyInternalGlitchCutout(mctx, sx, sy, sw, sh, fit.w, fit.h, fw, fh, animStep);
+
     state.mediaCacheDirty = false;
+    state.lastAnimStep = animStep;
     state.cachedFit = { w: fit.w, h: fit.h };
-  }
-
-  function drawParticleIntro(vctx, fit, cw, ch, nowMs) {
-    const intro = state.intro;
-    if (!intro || !intro.active) return false;
-    const elapsed = Math.max(0, nowMs - intro.startMs);
-    const p = Math.min(1.0, elapsed / intro.durationMs);
-
-    // Phase 1 (0..0.40): Powerful outward particle explosion from media shape
-    // Phase 2 (0.40..1.0): Smooth magnetic reverse flight & pixel-accurate reconstruction
-    let amp;
-    if (p < 0.40) {
-      const t = p / 0.40;
-      amp = 1.0 - Math.pow(1.0 - t, 3);
-    } else {
-      const t = (p - 0.40) / 0.60;
-      const easeInOut = t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
-      amp = 1.0 - easeInOut;
-    }
-
-    const spread = Math.min(cw, ch) * 0.58 * amp;
-    const swirlAmt = Math.sin(p * Math.PI) * 0.36;
-
-    // Cross-fade full crisp reconstructed image smoothly in the final 20%
-    if (p >= 0.80 && mediaCacheCanvas.width > 0) {
-      const revealAlpha = Math.min(1.0, (p - 0.80) / 0.20);
-      vctx.save();
-      vctx.globalAlpha = revealAlpha;
-      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-      vctx.restore();
-    }
-
-    const cellW = fit.w / Math.max(1, intro.cols);
-    const cellH = fit.h / Math.max(1, intro.rows);
-    const basePx = Math.max(2.0, Math.min(5.2, Math.min(cellW, cellH) * 0.82));
-    const count = intro.count;
-
-    vctx.save();
-    const glyphFont = `${Math.max(8, Math.round(basePx * (2.1 + amp * 1.4)))}px Consolas, "Courier New", monospace`;
-    vctx.font = `bold ${glyphFont}`;
-    vctx.textAlign = "center";
-    vctx.textBaseline = "middle";
-
-    for (let i = 0; i < count; i++) {
-      const hx = fit.x + intro.u[i] * fit.w;
-      const hy = fit.y + intro.v[i] * fit.h;
-      const angOff = intro.curl[i] * swirlAmt;
-      const ca = Math.cos(angOff), sa = Math.sin(angOff);
-      const rvx = intro.vx[i] * ca - intro.vy[i] * sa;
-      const rvy = intro.vx[i] * sa + intro.vy[i] * ca;
-
-      const px = hx + rvx * spread;
-      const py = hy + rvy * spread;
-      if (px < -24 || px > cw + 24 || py < -24 || py > ch + 24) continue;
-
-      const r = intro.rgb[i * 3], g = intro.rgb[i * 3 + 1], b = intro.rgb[i * 3 + 2];
-      const depthScale = Math.max(0.45, Math.min(2.6, 1.0 + intro.vz[i] * amp * 0.85));
-      const sz = basePx * (0.85 + 0.55 * amp) * depthScale;
-
-      vctx.fillStyle = `rgb(${r},${g},${b})`;
-      if (intro.isGlyph[i]) {
-        vctx.globalAlpha = Math.max(0.35, 0.95 - (p > 0.86 ? (p - 0.86) * 6.5 : 0));
-        vctx.fillText(VISION_CHARS[intro.chIdx[i]], px, py);
-      } else {
-        vctx.globalAlpha = Math.max(0.28, (0.90 - amp * 0.15) * (p > 0.86 ? Math.max(0, 1.0 - (p - 0.86) * 7.0) : 1.0));
-        vctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz);
-      }
-    }
-    vctx.restore();
-
-    if (p >= 1.0) {
-      state.intro = null;
-      state.mediaCacheDirty = true;
-      return false;
-    }
-    return true;
   }
 
   function renderFrame(nowMs = performance.now()) {
@@ -1630,10 +1329,12 @@
       }
     }
 
-    const introActive = Boolean(state.intro && state.intro.active);
     const videoPlaying = !state.isImage && !el.hiddenVideo.paused && !el.hiddenVideo.ended;
-    const edgeDue = videoPlaying && !PERF.reduced && (nowMs - state.lastIdleBorderMs >= PERF.idleBorderMs);
-    const needDraw = renderQueued || state.lastHighResForce || introActive || videoAdvanced || edgeDue;
+    const animStep = state.isImage
+      ? 0
+      : Math.max(1, Math.floor((Number.isFinite(el.hiddenVideo.currentTime) ? el.hiddenVideo.currentTime : nowMs * 0.001) * 9.0) + 1);
+    const animChanged = !state.isImage && videoPlaying && animStep !== state.lastAnimStep;
+    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || animChanged;
     if (!needDraw) return;
 
     renderQueued = false;
@@ -1652,31 +1353,14 @@
         })()
       : baseFit;
 
-    if (state.mediaCacheDirty || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h) {
-      rebuildMediaCache(fit, cw, ch, fw, fh);
+    if (state.mediaCacheDirty || animChanged || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h) {
+      rebuildMediaCache(fit, cw, ch, fw, fh, animStep);
     }
 
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
-
-    if (introActive) {
-      const stillRunning = drawParticleIntro(vctx, fit, cw, ch, nowMs);
-      if (!stillRunning) {
-        if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-          vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-        }
-        drawGlitchParticleBorder(vctx, fit, nowMs);
-      } else if (state.intro && (nowMs - state.intro.startMs) / state.intro.durationMs > 0.72) {
-        vctx.save();
-        vctx.globalAlpha = Math.min(1, ((nowMs - state.intro.startMs) / state.intro.durationMs - 0.72) / 0.28);
-        drawGlitchParticleBorder(vctx, fit, nowMs);
-        vctx.restore();
-      }
-    } else {
-      if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-        vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-      }
-      drawGlitchParticleBorder(vctx, fit, nowMs);
+    if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
     }
     state.lastIdleBorderMs = nowMs;
 
@@ -1949,6 +1633,11 @@
       if (sp) sp.textContent = labelText || (state.isImage ? "Save Image" : "Save Video");
     }
     if (el.btnExportMedia) el.btnExportMedia.disabled = busy;
+    if (el.exportCancelBtn) {
+      el.exportCancelBtn.disabled = false;
+      const csp = el.exportCancelBtn.querySelector("span");
+      if (csp) csp.textContent = "Cancel";
+    }
     if (!busy && el.exportProgWrap) {
       el.exportProgWrap.classList.add("hidden");
     }
@@ -2178,7 +1867,7 @@
     });
   }
 
-  async function exportVideoViaMediaRecorderMP4(base, ew, eh, outFps, outBitrate) {
+  async function exportVideoViaMediaRecorderMP4(base, ew, eh, outFps, outBitrate, cancelToken = null) {
     const mp4Mimes = [
       "video/mp4;codecs=avc1.640028,mp4a.40.2",
       "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
@@ -2226,18 +1915,30 @@
 
     return await new Promise((resolve, reject) => {
       let recActive = true;
-      const finish = () => {
+      let cancelledAbort = false;
+      const finish = (isCancel = false) => {
         if (!recActive) return;
         recActive = false;
+        if (isCancel) cancelledAbort = true;
+        el.hiddenVideo.pause();
         el.hiddenVideo.loop = wasLoop;
         el.hiddenVideo.muted = wasMuted;
         el.hiddenVideo.playbackRate = prevRate;
         if (audioCtx) audioCtx.close().catch(() => {});
         if (recorder.state !== "inactive") recorder.stop();
+        for (const t of combinedStream.getTracks()) {
+          try { t.stop(); } catch (_) {}
+        }
       };
+
+      if (cancelToken) cancelToken.onAbort = () => finish(true);
 
       recorder.onerror = e => reject(new Error(e?.error?.message || "MediaRecorder MP4 export failed."));
       recorder.onstop = () => {
+        if (cancelledAbort || (cancelToken && cancelToken.cancelled)) {
+          reject(new DOMException("Export cancelled by user.", "AbortError"));
+          return;
+        }
         const blob = new Blob(chunks, { type: "video/mp4" });
         if (!blob || blob.size < 256) {
           reject(new Error("Recorded MP4 video was empty."));
@@ -2251,8 +1952,8 @@
       el.hiddenVideo.muted = true;
       el.hiddenVideo.currentTime = 0;
       el.hiddenVideo.playbackRate = speed;
-      el.hiddenVideo.addEventListener("ended", finish, { once: true });
-      setTimeout(finish, Math.min(60000, Math.ceil(expectedMs + 1500)));
+      el.hiddenVideo.addEventListener("ended", () => finish(false), { once: true });
+      setTimeout(() => finish(false), Math.min(60000, Math.ceil(expectedMs + 1500)));
 
       const tStart = performance.now();
       recorder.start(120);
@@ -2260,6 +1961,10 @@
 
       const pump = () => {
         if (!recActive) return;
+        if (cancelToken && cancelToken.cancelled) {
+          finish(true);
+          return;
+        }
         if (el.hiddenVideo.readyState >= 2) {
           origCanvas.width = state.srcWidth;
           origCanvas.height = state.srcHeight;
@@ -2287,7 +1992,7 @@
     });
   }
 
-  async function exportVideoAsMP4() {
+  async function exportVideoAsMP4(cancelToken = null) {
     if (!state.objectUrl) throw new Error("No uploaded video loaded.");
     const duration = el.hiddenVideo.duration;
     if (!Number.isFinite(duration) || duration <= 0) {
@@ -2306,7 +2011,9 @@
 
     setExportProgress(2, `Preparing MP4 (${ew}x${eh})...`);
     const rawResp = await fetch(state.objectUrl);
+    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
     const rawBuf = await rawResp.arrayBuffer();
+    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
     const srcFps = detectSourceFpsFromMP4(rawBuf);
     const outFps = Math.max(15, Math.min(60, Math.round(srcFps * 100) / 100));
 
@@ -2315,9 +2022,11 @@
       ? await pickSupportedAvcConfig(ew, eh, Math.round(outFps), targetBitrate)
       : null;
 
+    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
+
     if (!avcCfg) {
       setExportProgress(8, `Encoding MP4 (${ew}x${eh})...`);
-      const res = await exportVideoViaMediaRecorderMP4(base, ew, eh, Math.round(outFps), targetBitrate);
+      const res = await exportVideoViaMediaRecorderMP4(base, ew, eh, Math.round(outFps), targetBitrate, cancelToken);
       return { ...res, filename: `${base}_HQ.mp4` };
     }
 
@@ -2328,9 +2037,9 @@
 
     const muxer = new JeetuMP4Muxer({ width: ew, height: eh, fps: outFps });
 
-    // Encode synchronized AAC audio first if audio track is present
     setExportProgress(6, `Encoding Audio AAC (${ew}x${eh})...`);
     await encodeSyncedAudioAAC(rawBuf, speed, outDuration, muxer);
+    if (cancelToken && cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
 
     let vErr = null;
     const vEnc = new VideoEncoder({
@@ -2366,9 +2075,15 @@
 
     try {
       for (let fIdx = 0; fIdx < totalFrames; fIdx++) {
+        if (cancelToken && cancelToken.cancelled) {
+          throw new DOMException("Export cancelled by user.", "AbortError");
+        }
         if (vErr) throw vErr;
         const srcTime = Math.min(Math.max(0, duration - 0.002), (fIdx / outFps) * speed);
         await seekVideoTo(expVid, srcTime);
+        if (cancelToken && cancelToken.cancelled) {
+          throw new DOMException("Export cancelled by user.", "AbortError");
+        }
 
         rctx.save();
         rctx.clearRect(0, 0, rw, rh);
@@ -2394,19 +2109,28 @@
         vEnc.encode(vf, { keyFrame: (fIdx % kfInterval) === 0 });
         vf.close();
 
-        while (vEnc.encodeQueueSize > 6 && !vErr) {
+        while (vEnc.encodeQueueSize > 6 && !vErr && !(cancelToken && cancelToken.cancelled)) {
           await new Promise(r => setTimeout(r, 4));
+        }
+        if (cancelToken && cancelToken.cancelled) {
+          throw new DOMException("Export cancelled by user.", "AbortError");
         }
 
         const pct = 10 + ((fIdx + 1) / totalFrames) * 85;
         setExportProgress(pct, `Encoding MP4 (${ew}x${eh}) • ${fIdx + 1}/${totalFrames}`);
       }
 
+      if (cancelToken && cancelToken.cancelled) {
+        throw new DOMException("Export cancelled by user.", "AbortError");
+      }
       setExportProgress(97, "Finalizing MP4 container...");
       await vEnc.flush();
       if (vErr) throw vErr;
       vEnc.close();
 
+      if (cancelToken && cancelToken.cancelled) {
+        throw new DOMException("Export cancelled by user.", "AbortError");
+      }
       const mp4Blob = muxer.finalizeBlob();
       const head = new Uint8Array(await mp4Blob.slice(0, 12).arrayBuffer());
       const boxName = String.fromCharCode(head[4], head[5], head[6], head[7]);
@@ -2450,27 +2174,48 @@
     }
 
     const wasPlaying = !el.hiddenVideo.paused && !el.hiddenVideo.ended;
+    const cancelToken = { cancelled: false, onAbort: null };
+    activeExportCancel = cancelToken;
     setSaveBusy(true, "Exporting...");
     state.statusText = "Exporting High-Quality MP4 Video...";
     syncUIState();
 
     try {
-      const res = await exportVideoAsMP4();
+      const res = await exportVideoAsMP4(cancelToken);
+      if (cancelToken.cancelled) throw new DOMException("Export cancelled by user.", "AbortError");
       triggerBlobDownload(res.blob, res.filename);
       const mb = (res.blob.size / (1024 * 1024)).toFixed(2);
       state.statusText = `Saved MP4 (${res.width}x${res.height} @ ${res.fps}fps): ${res.filename}`;
       showToast(`MP4 Ready (${res.width}x${res.height}, ${mb} MB): ${res.filename}`, "success");
     } catch (err) {
-      const msg = (err && err.message) ? err.message : "Failed to export MP4 video.";
-      state.statusText = `Export Failed: ${msg}`;
-      showToast(`Video Export Error: ${msg}`, "error");
+      if (cancelToken.cancelled || (err && err.name === "AbortError")) {
+        state.statusText = "Video export cancelled";
+        showToast("Video export cancelled — no incomplete file saved.", "error");
+      } else {
+        const msg = (err && err.message) ? err.message : "Failed to export MP4 video.";
+        state.statusText = `Export Failed: ${msg}`;
+        showToast(`Video Export Error: ${msg}`, "error");
+      }
     } finally {
+      activeExportCancel = null;
       setSaveBusy(false);
       if (wasPlaying && !state.videoUserPaused && el.hiddenVideo.src) {
         el.hiddenVideo.play().catch(() => {});
       }
       syncUIState();
     }
+  }
+
+  if (el.exportCancelBtn) {
+    el.exportCancelBtn.addEventListener("click", () => {
+      if (!activeExportCancel) return;
+      activeExportCancel.cancelled = true;
+      el.exportCancelBtn.disabled = true;
+      const sp = el.exportCancelBtn.querySelector("span");
+      if (sp) sp.textContent = "Cancelling...";
+      if (el.exportProgLabel) el.exportProgLabel.textContent = "Cancelling export...";
+      if (typeof activeExportCancel.onAbort === "function") activeExportCancel.onAbort();
+    });
   }
 
   if (el.topSave) el.topSave.addEventListener("click", saveHighQualityMedia);
@@ -2493,14 +2238,63 @@
   el.wsResetAll.addEventListener("click", resetAllSettings);
   el.mobReset.addEventListener("click", resetAllSettings);
 
-  el.zoomOut.addEventListener("click", () => {
-    const r = el.viewerCanvas.getBoundingClientRect();
-    applyZoomAt(1 / ZOOM_STEP, r.left + r.width / 2, r.top + r.height / 2);
-  });
-  el.zoomIn.addEventListener("click", () => {
-    const r = el.viewerCanvas.getBoundingClientRect();
-    applyZoomAt(ZOOM_STEP, r.left + r.width / 2, r.top + r.height / 2);
-  });
+  // Precise 1% click zoom + smooth continuous hold-to-zoom for Plus (+) & Minus (-) buttons
+  function stepZoomExactPct(deltaPct) {
+    const curPct = Math.round(state.targetZoom * 100);
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, (curPct + deltaPct) / 100));
+    setZoomCentered(nextZoom, true);
+  }
+
+  function wireZoomHoldButton(btn, dirSign) {
+    let holdDelayTimer = null;
+    let holdInterval = null;
+    let suppressNextClick = false;
+    let holdLastMs = 0;
+
+    const stopHold = () => {
+      if (holdDelayTimer) { clearTimeout(holdDelayTimer); holdDelayTimer = null; }
+      if (holdInterval) { clearInterval(holdInterval); holdInterval = null; }
+    };
+
+    btn.addEventListener("pointerdown", e => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      stopHold();
+      suppressNextClick = true;
+      stepZoomExactPct(dirSign);
+      holdLastMs = performance.now();
+      holdDelayTimer = setTimeout(() => {
+        holdLastMs = performance.now();
+        holdInterval = setInterval(() => {
+          const now = performance.now();
+          const dt = Math.min(0.08, Math.max(0.01, (now - holdLastMs) * 0.001));
+          holdLastMs = now;
+          const mult = Math.exp(dirSign * 1.15 * dt);
+          const minDelta = dirSign * 0.01;
+          const nextZ = dirSign > 0
+            ? Math.max(state.targetZoom + minDelta, state.targetZoom * mult)
+            : Math.min(state.targetZoom + minDelta, state.targetZoom * mult);
+          setZoomCentered(nextZ, true);
+        }, 30);
+      }, 260);
+    });
+
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
+      btn.addEventListener(ev, stopHold);
+    }
+    window.addEventListener("blur", stopHold);
+
+    btn.addEventListener("click", () => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      stepZoomExactPct(dirSign);
+    });
+  }
+
+  wireZoomHoldButton(el.zoomOut, -1);
+  wireZoomHoldButton(el.zoomIn, 1);
   if (el.zoomSlider) {
     el.zoomSlider.addEventListener("input", () => {
       state.activeSlider = "zoom";

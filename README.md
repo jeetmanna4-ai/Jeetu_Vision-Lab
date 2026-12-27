@@ -19,7 +19,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
   ```bash
   python -m http.server 8000
   ```
-- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom** and an interactive **Zoom Slider** (`100%` default, smoothly adjustable from `25%` zoom-out all the way to full `200x` zoom-in) on laptop & phones, **cinematic particle explosion & reconstruction animation**, **irregular fragmented glitch-style media borders**, **adaptive thermal optimization**, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
+- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom**, precision **`+` / `-` zoom buttons (`1%` per click, continuous smooth zoom on press-and-hold)**, and an interactive **Zoom Slider** (`100%` default, adjustable from `25%` zoom-out up to `200x` zoom-in) on laptop & phones, **zoom-locked internal glitch cutouts** along the media edges, **adaptive thermal optimization**, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
 
 ---
 
@@ -45,8 +45,8 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ### 2. Three-Pane Analysis Workspace
 - **Left Sidebar**: Navigate between **Upload / Replace**, **Processing Tools**, **Analysis**, **Changes**, **Settings**, **Remove File**, and **RESET**.
-- **Top-Right High-Quality Save**: Click **Save Image** (lossless PNG) or **Save Video** (genuine **H.264 + AAC `.mp4`** preserving original 1080p/4K resolution, frame rate, aspect ratio, audio synchronization, active adjustments, speed, and Vision Pixel Engine, with live export progress and confirmation notice).
-- **Centre Workspace**: Click **Run with Jeetu Vision Lab** to trigger a **particle explosion & smooth magnetic reconstruction animation** into an **irregular fragmented glitch-particle frame** preserving clear media inside. Includes a **Pause / Resume** toggle exclusively for video playback, a **Zoom Slider**, mouse-wheel cursor-centered **Zoom** (`100%` default, zoom-out to `25%` and full zoom-in up to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
+- **Top-Right High-Quality Save**: Click **Save Image** (lossless PNG) or **Save Video** (genuine **H.264 + AAC `.mp4`** preserving original 1080p/4K resolution, frame rate, aspect ratio, audio synchronization, active adjustments, speed, and Vision Pixel Engine, with live export progress, an immediate **Cancel** button, and completion notice).
+- **Centre Workspace**: Opens directly into the workspace displaying your photo or video with an **internal pixelated glitch cutout** around its edges that scales and pans natively with the media coordinates. Includes a **Pause / Resume** toggle exclusively for video playback, **`+` / `-` precision zoom buttons (`1%` click / hold-to-zoom)**, a **Zoom Slider**, mouse-wheel cursor-centered **Zoom** (`100%` default, `25%` to `200x`), click-and-drag **Pan**, **Fit**, and **100%** original size.
 - **Right Sidebar**:
   - **Changes & Controls**: **Grayscale**, **Playback Speed** (`0.5x`–`3x`, **`1.0x` normal speed default**, enabled only when a video is loaded), **Brightness**, **Contrast**, **Sharpness**, **Clarity** (CLAHE), **Rotate 90°**, a dedicated mini **Reset** button beside every individual slider, and a section **Reset** button.
   - **Processing Tools**: **Vision Pixel Engine** toggle (enabled by default), working **Auto Clarity Preset** with dedicated **Reset** button, background **Export Processed Video** / PNG snapshot, and a **Reset Tools** button.
