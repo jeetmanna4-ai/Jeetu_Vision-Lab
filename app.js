@@ -62,8 +62,8 @@
   const DEFAULTS = {
     grayscale: false,
     speed: 1.0,
-    brightness: 0.0,
-    contrast: 1.20,
+    brightness: 30.0,
+    contrast: 1.0,
     sharpness: 0.20,
     clarity: 0.20,
     rotationSteps: 0,
@@ -75,19 +75,6 @@
     colorGamma: 0.82,
     saturationBoost: 1.12,
   };
-
-  // Precomputed 256-entry Grayscale tone LUT:
-  // pure white -> 255, little-white -> soft off-white with subtle grayish tone,
-  // dark shadow detail visible properly, and pure blackest part anchored at 0.
-  const GRAY_TONE_LUT = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) {
-    const u = i / 255.0;
-    const xs = Math.max(0, Math.min(1, u / 0.945));
-    const shad = 0.095 * Math.pow(xs, 0.72) * Math.pow(1.0 - xs, 2.1);
-    const midRestraint = -0.045 * Math.sin(Math.PI * Math.max(0, Math.min(1, (xs - 0.45) / 0.55))) * (1.0 - xs * xs * xs);
-    const gy = Math.max(0, Math.min(1, xs + shad + midRestraint));
-    GRAY_TONE_LUT[i] = Math.round(gy * 255.0);
-  }
 
   const CHANGES_SLIDERS = [
     {
@@ -153,7 +140,23 @@
   const outCanvas = document.createElement("canvas");
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
+  const origCtx = origCanvas.getContext("2d", { willReadFrequently: true });
+  const rotCtx = rotCanvas.getContext("2d", { willReadFrequently: true });
+  const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
+  const outCtx = outCanvas.getContext("2d", { willReadFrequently: true });
+  const visionCtx = visionCanvas.getContext("2d");
+  const mediaCacheCtx = mediaCacheCanvas.getContext("2d");
   const glyphAtlasCache = new Map();
+  const sliderDom = new Map();
+
+  function ensureCanvasSize(canvas, w, h) {
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      return true;
+    }
+    return false;
+  }
 
   // DOM Refs
   const el = {
@@ -163,11 +166,13 @@
     dropzone: document.getElementById("upload-dropzone"),
     chooseBtn: document.getElementById("btn-choose-file"),
     previewWrap: document.getElementById("upload-preview-wrap"),
+    previewStage: document.querySelector(".preview-stage"),
     previewImg: document.getElementById("preview-img"),
     previewVid: document.getElementById("preview-video"),
     previewMeta: document.getElementById("preview-meta"),
     upRemove: document.getElementById("btn-up-remove"),
     upReplace: document.getElementById("btn-up-replace"),
+    upRotate: document.getElementById("btn-up-rotate"),
     upRun: document.getElementById("btn-up-run"),
     wsKind: document.getElementById("ws-kind-badge"),
     wsFilename: document.getElementById("ws-filename"),
@@ -307,6 +312,7 @@
         if (s.videoOnly && state.isImage) return;
         state.settings[s.key] = parseFloat(input.value);
         setSliderFill(input, state.settings[s.key], s.min, s.max);
+        val.textContent = s.fmt(state.settings[s.key]);
         if (s.key === "speed") {
           if (!state.isImage) {
             el.hiddenVideo.playbackRate = state.settings.speed;
@@ -318,15 +324,19 @@
         if (["brightness", "contrast", "sharpness", "clarity"].includes(s.key)) {
           state.analysisDirty = true;
         }
-        syncUIState();
+        syncActionButtonsState();
+        resetBtn.classList.toggle("modified", sliderIsModified(s.key));
         requestRender();
       });
       const finishDrag = () => {
-        state.activeSlider = null;
+        const wasActive = state.activeSlider === s.key;
+        if (wasActive) state.activeSlider = null;
         if (s.key === "speed") return;
+        syncUIState();
         requestRender(true);
       };
       input.addEventListener("pointerup", finishDrag);
+      input.addEventListener("pointercancel", finishDrag);
       input.addEventListener("change", finishDrag);
 
       const resetBtn = document.createElement("button");
@@ -354,6 +364,7 @@
       row.append(input, resetBtn);
       wrap.append(head, row);
       container.appendChild(wrap);
+      sliderDom.set(s.key, { spec: s, wrap, lbl, input, val, resetBtn });
     }
   }
 
@@ -382,72 +393,113 @@
     }
   }
 
+  const uiLast = {
+    isMaximized: null,
+    activeShape: null,
+    canResetShape: null,
+    zoomOutDis: null,
+    zoomInDis: null,
+    zoomPctStr: "",
+    statusStr: "",
+    lastSpeedApplied: null,
+  };
+
+  function syncActionButtonsState() {
+    el.btnResetChanges.disabled = !(hasChangesModified() || Math.abs(state.targetZoom - DEFAULT_ZOOM) > 0.005);
+    if (el.btnResetAutoClarity) el.btnResetAutoClarity.disabled = !isAutoClarityModified();
+    el.btnResetTools.disabled = !hasToolsModified();
+    el.btnResetSettings.disabled = !hasSettingsModified();
+    const anyCh = hasAnyActiveChange();
+    el.wsResetAll.disabled = !anyCh;
+    el.mobReset.disabled = !anyCh;
+  }
+
+  function syncZoomUIOnly() {
+    const zOutDis = state.targetZoom <= MIN_ZOOM + 1e-4;
+    const zInDis = state.targetZoom >= MAX_ZOOM - 1e-3;
+    if (el.zoomOut && uiLast.zoomOutDis !== zOutDis) {
+      el.zoomOut.disabled = zOutDis;
+      uiLast.zoomOutDis = zOutDis;
+    }
+    if (el.zoomIn && uiLast.zoomInDis !== zInDis) {
+      el.zoomIn.disabled = zInDis;
+      uiLast.zoomInDis = zInDis;
+    }
+    const pctStr = `${Math.round(state.zoom * 100).toLocaleString()}%`;
+    if (pctStr !== uiLast.zoomPctStr) {
+      el.zoomPct.textContent = pctStr;
+      uiLast.zoomPctStr = pctStr;
+    }
+    if (el.zoomSlider && state.activeSlider !== "zoom") {
+      const zv = Math.round(zoomToSliderT(state.targetZoom) * 1000);
+      if (Number(el.zoomSlider.value) !== zv) {
+        el.zoomSlider.value = String(zv);
+        setSliderFill(el.zoomSlider, zv, 0, 1000);
+      }
+    }
+    if (state.statusText !== uiLast.statusStr) {
+      el.statusText.textContent = state.statusText;
+      uiLast.statusStr = state.statusText;
+    }
+    syncActionButtonsState();
+  }
+
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
-    if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
-    if (el.btnMaximize) {
-      el.btnMaximize.classList.toggle("active", state.isMaximized);
-      const u = el.btnMaximize.querySelector("use");
-      const sp = el.btnMaximize.querySelector("span");
-      if (u) u.setAttribute("href", state.isMaximized ? "#icon-restore" : "#icon-maximize");
-      if (sp) sp.textContent = state.isMaximized ? "Restore" : "Maximize";
-      el.btnMaximize.title = state.isMaximized ? "Restore Workspace" : "Maximize Viewport";
-      el.btnMaximize.setAttribute("aria-label", state.isMaximized ? "Restore Workspace" : "Maximize Viewport");
+    if (uiLast.isMaximized !== state.isMaximized) {
+      uiLast.isMaximized = state.isMaximized;
+      if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
+      if (el.btnMaximize) {
+        el.btnMaximize.classList.toggle("active", state.isMaximized);
+        const u = el.btnMaximize.querySelector("use");
+        const sp = el.btnMaximize.querySelector("span");
+        if (u) u.setAttribute("href", state.isMaximized ? "#icon-restore" : "#icon-maximize");
+        if (sp) sp.textContent = state.isMaximized ? "Restore" : "Maximize";
+        el.btnMaximize.title = state.isMaximized ? "Restore Workspace" : "Maximize Viewport";
+        el.btnMaximize.setAttribute("aria-label", state.isMaximized ? "Restore Workspace" : "Maximize Viewport");
+      }
     }
-    if (el.customShapeBadge) {
+    if (el.customShapeBadge && uiLast.activeShape !== state.settings.customPixelChars) {
       const activeShape = state.settings.customPixelChars;
+      uiLast.activeShape = activeShape;
       el.customShapeBadge.textContent = activeShape ? activeShape : "Default";
       el.customShapeBadge.classList.toggle("custom-active", Boolean(activeShape));
     }
     if (el.btnResetCustomShape) {
       const typed = el.inputCustomShape ? el.inputCustomShape.value.trim() : "";
-      el.btnResetCustomShape.disabled = !state.settings.customPixelChars && !typed;
+      const dis = !state.settings.customPixelChars && !typed;
+      if (uiLast.canResetShape !== dis) {
+        el.btnResetCustomShape.disabled = dis;
+        uiLast.canResetShape = dis;
+      }
     }
     syncPlaybackButton();
 
     for (const s of ALL_SLIDER_SPECS) {
-      const wrap = document.getElementById(`slider-wrap-${s.key}`);
-      const lbl = document.getElementById(`lbl-${s.key}`);
-      const inp = document.getElementById(`slider-${s.key}`);
-      const val = document.getElementById(`val-${s.key}`);
-      const rbtn = document.getElementById(`reset-${s.key}`);
+      const dom = sliderDom.get(s.key);
+      if (!dom) continue;
       const isDisabled = Boolean(s.videoOnly && state.isImage);
       if (isDisabled) state.settings[s.key] = DEFAULTS[s.key];
-      if (wrap) wrap.classList.toggle("slider-disabled", isDisabled);
-      if (lbl) lbl.textContent = isDisabled ? `${s.label} (Video Only)` : s.label;
-      if (inp) {
-        inp.disabled = isDisabled;
-        if (Number(inp.value) !== Number(state.settings[s.key])) {
-          inp.value = state.settings[s.key];
-        }
-        setSliderFill(inp, state.settings[s.key], s.min, s.max);
+      dom.wrap.classList.toggle("slider-disabled", isDisabled);
+      const nextLbl = isDisabled ? `${s.label} (Video Only)` : s.label;
+      if (dom.lbl.textContent !== nextLbl) dom.lbl.textContent = nextLbl;
+      dom.input.disabled = isDisabled;
+      if (Number(dom.input.value) !== Number(state.settings[s.key])) {
+        dom.input.value = state.settings[s.key];
       }
-      if (val) val.textContent = s.fmt(state.settings[s.key]);
-      if (rbtn) {
-        rbtn.disabled = isDisabled;
-        rbtn.classList.toggle("modified", !isDisabled && sliderIsModified(s.key));
-      }
+      setSliderFill(dom.input, state.settings[s.key], s.min, s.max);
+      const fval = s.fmt(state.settings[s.key]);
+      if (dom.val.textContent !== fval) dom.val.textContent = fval;
+      dom.resetBtn.disabled = isDisabled;
+      dom.resetBtn.classList.toggle("modified", !isDisabled && sliderIsModified(s.key));
     }
-    if (!state.isImage && el.hiddenVideo) {
+    if (!state.isImage && el.hiddenVideo && uiLast.lastSpeedApplied !== state.settings.speed) {
       el.hiddenVideo.playbackRate = state.settings.speed;
+      uiLast.lastSpeedApplied = state.settings.speed;
     }
 
-    el.btnResetChanges.disabled = !(hasChangesModified() || Math.abs(state.targetZoom - DEFAULT_ZOOM) > 0.005);
-    if (el.btnResetAutoClarity) el.btnResetAutoClarity.disabled = !isAutoClarityModified();
-    el.btnResetTools.disabled = !hasToolsModified();
-    el.btnResetSettings.disabled = !hasSettingsModified();
-    el.wsResetAll.disabled = !hasAnyActiveChange();
-    el.mobReset.disabled = !hasAnyActiveChange();
-    if (el.zoomOut) el.zoomOut.disabled = state.targetZoom <= MIN_ZOOM + 1e-4;
-    if (el.zoomIn) el.zoomIn.disabled = state.targetZoom >= MAX_ZOOM - 1e-3;
-    el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
-    if (el.zoomSlider && state.activeSlider !== "zoom") {
-      const zv = Math.round(zoomToSliderT(state.targetZoom) * 1000);
-      el.zoomSlider.value = String(zv);
-      setSliderFill(el.zoomSlider, zv, 0, 1000);
-    }
-    el.statusText.textContent = state.statusText;
+    syncZoomUIOnly();
     if (el.topSave) {
       el.topSave.classList.toggle("hidden", !state.isImage);
       if (state.isImage && !el.topSave.disabled) {
@@ -497,6 +549,48 @@
   }
 
   // ---------------- Media Loading & Rotation ----------------
+  function updateUploadPreviewTransform() {
+    if (!state.srcWidth || !state.srcHeight) return;
+    const mediaEl = state.isImage ? el.previewImg : el.previewVid;
+    if (!mediaEl) return;
+    const steps = ((state.settings.rotationSteps % 4) + 4) % 4;
+    const deg = steps * 90;
+    const rotW = (steps % 2 === 1) ? state.srcHeight : state.srcWidth;
+    const rotH = (steps % 2 === 1) ? state.srcWidth : state.srcHeight;
+
+    if (el.previewMeta && state.filename) {
+      const baseMeta = state.isImage
+        ? `${state.filename}  (${rotW}x${rotH})  —  IMAGE`
+        : `${state.filename}  (${rotW}x${rotH})  —  VIDEO • ${TARGET_VIDEO_FPS} FPS TARGET`;
+      el.previewMeta.textContent = steps > 0 ? `${baseMeta}  •  ROTATED ${deg}°` : baseMeta;
+    }
+
+    if (steps === 0 || steps === 2) {
+      mediaEl.style.width = "";
+      mediaEl.style.height = "";
+      mediaEl.style.maxWidth = "";
+      mediaEl.style.maxHeight = "";
+      mediaEl.style.transform = steps === 2 ? "rotate(180deg)" : "";
+      return;
+    }
+
+    const stageRect = el.previewStage ? el.previewStage.getBoundingClientRect() : null;
+    if (!stageRect || stageRect.width < 20 || stageRect.height < 20) {
+      mediaEl.style.transform = `rotate(${deg}deg)`;
+      return;
+    }
+    const availW = Math.max(80, stageRect.width - 16);
+    const availH = Math.max(80, stageRect.height - 16);
+    const scale = Math.min(availW / Math.max(1, rotW), availH / Math.max(1, rotH));
+    const wBox = Math.max(16, state.srcWidth * scale);
+    const hBox = Math.max(16, state.srcHeight * scale);
+    mediaEl.style.maxWidth = "none";
+    mediaEl.style.maxHeight = "none";
+    mediaEl.style.width = `${Math.round(wBox)}px`;
+    mediaEl.style.height = `${Math.round(hBox)}px`;
+    mediaEl.style.transform = `rotate(${deg}deg)`;
+  }
+
   function refreshRotatedCanvas() {
     if (!state.srcWidth || !state.srcHeight) return;
     const steps = ((state.settings.rotationSteps % 4) + 4) % 4;
@@ -504,15 +598,13 @@
     const sh = state.srcHeight;
     const dw = steps % 2 === 1 ? sh : sw;
     const dh = steps % 2 === 1 ? sw : sh;
-    rotCanvas.width = dw;
-    rotCanvas.height = dh;
-    const ctx = rotCanvas.getContext("2d", { willReadFrequently: true });
-    ctx.save();
-    ctx.clearRect(0, 0, dw, dh);
-    ctx.translate(dw / 2, dh / 2);
-    ctx.rotate((steps * Math.PI) / 2);
-    ctx.drawImage(origCanvas, -sw / 2, -sh / 2);
-    ctx.restore();
+    ensureCanvasSize(rotCanvas, dw, dh);
+    rotCtx.save();
+    rotCtx.clearRect(0, 0, dw, dh);
+    rotCtx.translate(dw / 2, dh / 2);
+    rotCtx.rotate((steps * Math.PI) / 2);
+    rotCtx.drawImage(origCanvas, -sw / 2, -sh / 2);
+    rotCtx.restore();
     state.rotVersion = (state.rotVersion || 0) + 1;
     procCache.key = "";
     procCache.data = null;
@@ -579,7 +671,7 @@
         state.srcHeight = img.naturalHeight;
         origCanvas.width = state.srcWidth;
         origCanvas.height = state.srcHeight;
-        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0);
+        origCtx.drawImage(img, 0, 0);
         refreshRotatedCanvas();
 
         el.previewImg.src = state.objectUrl;
@@ -588,7 +680,7 @@
         el.previewVid.removeAttribute("src");
         el.dropzone.classList.add("hidden");
         el.previewWrap.classList.remove("hidden");
-        el.previewMeta.textContent = `${state.filename}  (${state.srcWidth}x${state.srcHeight})  —  IMAGE`;
+        updateUploadPreviewTransform();
         state.statusText = `LOADED IMAGE: ${state.filename}`;
         if (state.mode === "workspace") enterWorkspace();
       };
@@ -604,7 +696,7 @@
         el.previewImg.removeAttribute("src");
         el.dropzone.classList.add("hidden");
         el.previewWrap.classList.remove("hidden");
-        el.previewMeta.textContent = `${state.filename}  (${state.srcWidth}x${state.srcHeight})  —  VIDEO • ${TARGET_VIDEO_FPS} FPS TARGET`;
+        updateUploadPreviewTransform();
         el.previewVid.playbackRate = DEFAULTS.speed;
         el.previewVid.play().catch(() => {});
         state.statusText = `LOADED VIDEO (1x • ${TARGET_VIDEO_FPS} FPS): ${state.filename}`;
@@ -619,12 +711,22 @@
     el.hiddenVideo.removeAttribute("src");
     el.previewVid.pause();
     el.previewVid.removeAttribute("src");
+    for (const mEl of [el.previewImg, el.previewVid]) {
+      if (mEl) {
+        mEl.style.width = "";
+        mEl.style.height = "";
+        mEl.style.maxWidth = "";
+        mEl.style.maxHeight = "";
+        mEl.style.transform = "";
+      }
+    }
     state.videoUserPaused = false;
     state.wasPlayingBeforeHidden = false;
     state.mediaCacheDirty = true;
     procCache.key = "";
     procCache.data = null;
     _procScratch = null;
+    _sharpScratch = null;
     mediaCacheCanvas.width = 0;
     mediaCacheCanvas.height = 0;
     if (state.objectUrl) {
@@ -664,22 +766,23 @@
     state.lastVideoTime = -1;
     state.mediaCacheDirty = true;
 
-    if (!state.isImage && state.objectUrl) {
+    if (state.isImage) {
+      refreshRotatedCanvas();
+    } else if (state.objectUrl) {
       el.hiddenVideo.src = state.objectUrl;
       el.hiddenVideo.loop = true;
       el.hiddenVideo.muted = true;
       el.hiddenVideo.playbackRate = DEFAULTS.speed;
+      ensureCanvasSize(origCanvas, state.srcWidth, state.srcHeight);
       if (el.previewVid.readyState >= 2 && el.previewVid.videoWidth > 0) {
-        origCanvas.width = state.srcWidth;
-        origCanvas.height = state.srcHeight;
-        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.previewVid, 0, 0, state.srcWidth, state.srcHeight);
-        refreshRotatedCanvas();
-      } else {
-        origCanvas.width = state.srcWidth;
-        origCanvas.height = state.srcHeight;
-        refreshRotatedCanvas();
+        origCtx.drawImage(el.previewVid, 0, 0, state.srcWidth, state.srcHeight);
       }
+      refreshRotatedCanvas();
       el.hiddenVideo.play().catch(() => {});
+    }
+    const rSteps = ((state.settings.rotationSteps % 4) + 4) % 4;
+    if (rSteps > 0) {
+      state.statusText = `Opened in Rotate Mode (${rSteps * 90}°)`;
     }
 
     resetZoom(true);
@@ -749,7 +852,7 @@
       state.targetPanY = npy;
     }
     state.mediaCacheDirty = true;
-    syncUIState();
+    syncZoomUIOnly();
     requestRender();
   }
 
@@ -803,15 +906,15 @@
 
   // ---------------- Pixel Processing & Vision Engine ----------------
   let _procScratch = null;
+  let _sharpScratch = null;
   const _boostOut = [0, 0, 0];
   const procCache = { key: "", data: null };
 
-  function processPixels(srcImageData) {
+  function processPixels(srcImageData, copyOut = true) {
     const { data, width, height } = srcImageData;
     const s = state.settings;
-    const monoLut = s.grayscale ? GRAY_TONE_LUT : null;
     if (
-      !monoLut &&
+      !s.grayscale &&
       Math.abs(s.brightness) < 0.5 &&
       Math.abs(s.contrast - 1.0) < 0.01 &&
       s.sharpness < 0.01 &&
@@ -826,20 +929,34 @@
     if (!_procScratch || _procScratch.length !== len) {
       _procScratch = new Uint8ClampedArray(len);
     }
-    const out = needSharp ? _procScratch : new Uint8ClampedArray(len);
+    const out = (needSharp || !copyOut) ? _procScratch : new Uint8ClampedArray(len);
     const bri = s.brightness;
     const con = s.contrast;
     const clarBoost = s.clarity * 0.22;
+    const hasClarity = clarBoost > 0.002;
+    const isGray = s.grayscale;
 
-    // 1. Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
+    // Precomputed linear Brightness/Contrast LUT avoids 3 float muls + adds per pixel
+    const bcLut = new Float64Array(256);
+    for (let v = 0; v < 256; v++) {
+      bcLut[v] = (v - 128) * con + 128 + bri;
+    }
+
+    // 1. Grayscale + Contrast + Brightness + Adaptive Clarity S-curve (direct 100% pass)
     for (let i = 0; i < len; i += 4) {
-      let nr = (data[i] - 128) * con + 128 + bri;
-      let ng = (data[i + 1] - 128) * con + 128 + bri;
-      let nb = (data[i + 2] - 128) * con + 128 + bri;
+      let nr, ng, nb;
+      if (isGray) {
+        const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        nr = ng = nb = (l - 128) * con + 128 + bri;
+      } else {
+        nr = bcLut[data[i]];
+        ng = bcLut[data[i + 1]];
+        nb = bcLut[data[i + 2]];
+      }
 
-      if (clarBoost > 0.002) {
+      if (hasClarity) {
         const lum = (0.299 * nr + 0.587 * ng + 0.114 * nb) / 255.0;
-        const clampedL = Math.max(0, Math.min(1, lum));
+        const clampedL = lum < 0 ? 0 : lum > 1 ? 1 : lum;
         const sCurve = clampedL + clarBoost * Math.sin(Math.PI * clampedL * 2 - Math.PI) * 0.28;
         const delta = (sCurve - lum) * 195.0;
         nr += delta;
@@ -847,21 +964,22 @@
         nb += delta;
       }
 
-      if (monoLut && !needSharp) {
-        const li = Math.max(0, Math.min(255, Math.round(0.299 * nr + 0.587 * ng + 0.114 * nb)));
-        const mv = monoLut[li];
-        out[i] = out[i + 1] = out[i + 2] = mv;
-      } else {
-        out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
-        out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
-        out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
-      }
+      out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+      out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+      out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
       out[i + 3] = 255;
     }
 
-    // 2. Fast Unsharp Clarity / Sharpness Detail Pass + Final Monochrome Tone LUT
+    // 2. Fast Unsharp Clarity / Sharpness Detail Pass
     if (needSharp) {
-      const sharpOut = new Uint8ClampedArray(out);
+      if (copyOut) {
+        _sharpScratch = null;
+      }
+      if (!_sharpScratch || _sharpScratch.length !== len) {
+        _sharpScratch = new Uint8ClampedArray(len);
+      }
+      const sharpOut = copyOut ? new Uint8ClampedArray(out) : _sharpScratch;
+      if (!copyOut) sharpOut.set(out);
       const stride = width * 4;
       for (let y = 1; y < height - 1; y++) {
         const rowOff = y * stride;
@@ -877,28 +995,6 @@
             ) * 0.25;
             const v = center + (center - blurAvg) * sharpAmt;
             sharpOut[idx + c] = v < 0 ? 0 : v > 255 ? 255 : v;
-          }
-          if (monoLut) {
-            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
-            const mv = monoLut[li];
-            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = mv;
-          }
-        }
-      }
-      if (monoLut) {
-        // Apply monochrome LUT cleanly to 1px border ring as well
-        for (let x = 0; x < width; x++) {
-          for (const y of [0, height - 1]) {
-            const idx = (y * width + x) * 4;
-            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
-            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = monoLut[li];
-          }
-        }
-        for (let y = 1; y < height - 1; y++) {
-          for (const x of [0, width - 1]) {
-            const idx = (y * width + x) * 4;
-            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
-            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = monoLut[li];
           }
         }
       }
@@ -1735,6 +1831,32 @@
     return entry;
   }
 
+  const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+  const _grayGammaLut = (() => {
+    const lut = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      lut[i] = Math.min(245, Math.max(0, Math.round(Math.pow(i / 255.0, 1.15) * 245)));
+    }
+    return lut;
+  })();
+  let _multLutKey = "";
+  let _multLut = new Float64Array(256);
+  let _visionImgData = null;
+  let _visionU32 = null;
+
+  function getMultLut(bBoost, gamma) {
+    const k = `${gamma.toFixed(4)}:${bBoost.toFixed(4)}`;
+    if (k !== _multLutKey) {
+      _multLutKey = k;
+      _multLut[0] = 0.0;
+      for (let m = 1; m < 256; m++) {
+        const mf = m / 255.0;
+        _multLut[m] = Math.min(1.0, Math.pow(mf, gamma) * bBoost) / mf;
+      }
+    }
+    return _multLut;
+  }
+
   function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
     const s = state.settings;
     const activeZoom = forceCols != null ? 1.0 : state.zoom;
@@ -1764,44 +1886,55 @@
 
     const gridW = cols;
     const gridH = rows;
-    workCanvas.width = procImageData.width;
-    workCanvas.height = procImageData.height;
-    workCanvas.getContext("2d").putImageData(procImageData, 0, 0);
+    ensureCanvasSize(workCanvas, procImageData.width, procImageData.height);
+    workCtx.putImageData(procImageData, 0, 0);
 
-    outCanvas.width = gridW;
-    outCanvas.height = gridH;
-    const gctx = outCanvas.getContext("2d", { willReadFrequently: true });
-    gctx.imageSmoothingEnabled = true;
-    gctx.drawImage(workCanvas, 0, 0, gridW, gridH);
-    const gridData = gctx.getImageData(0, 0, gridW, gridH).data;
+    ensureCanvasSize(outCanvas, gridW, gridH);
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.drawImage(workCanvas, 0, 0, procImageData.width, procImageData.height, 0, 0, gridW, gridH);
+    const gridData = outCtx.getImageData(0, 0, gridW, gridH).data;
 
     const outW = cols * cw;
     const outH = rows * ch;
-    visionCanvas.width = outW;
-    visionCanvas.height = outH;
-    const actx = visionCanvas.getContext("2d");
-    const destImg = actx.createImageData(outW, outH);
-    const dst = destImg.data;
+    ensureCanvasSize(visionCanvas, outW, outH);
+    if (!_visionImgData || _visionImgData.width !== outW || _visionImgData.height !== outH) {
+      _visionImgData = visionCtx.createImageData(outW, outH);
+      _visionU32 = IS_LITTLE_ENDIAN ? new Uint32Array(_visionImgData.data.buffer) : null;
+    }
+    const dst = _visionImgData.data;
+    const dst32 = _visionU32;
 
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
     const isColor = !s.grayscale;
+    const satBoost = s.saturationBoost;
+    const multLut = isColor ? getMultLut(s.brightnessBoost, s.colorGamma) : null;
 
     for (let ry = 0; ry < rows; ry++) {
+      const baseY = ry * ch;
       for (let cx = 0; cx < cols; cx++) {
-        const ci = ry * cols + cx;
-        const si = ci * 4;
+        const si = (ry * cols + cx) * 4;
         const r0 = gridData[si];
         const g0 = gridData[si + 1];
         const b0 = gridData[si + 2];
 
         let cr, cg, cb, gray;
         if (isColor) {
-          const brgb = boostRGB(r0, g0, b0, s.brightnessBoost, s.colorGamma, s.saturationBoost);
-          cr = brgb[0]; cg = brgb[1]; cb = brgb[2];
-          gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
+          const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
+          if (maxB === 0) {
+            cr = cg = cb = gray = 0;
+          } else {
+            const mult = multLut[maxB];
+            const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
+            const l = maxB / 255.0;
+            cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
+            cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
+            cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
+            gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
+          }
         } else {
-          gray = Math.min(255, Math.max(0, Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0)));
+          const lumI = Math.min(255, Math.max(0, Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0)));
+          gray = _grayGammaLut[lumI];
           cr = cg = cb = gray;
         }
 
@@ -1813,17 +1946,20 @@
           mIdx = dIdx === 0 ? 255 : dIdx;
         }
 
-        const baseY = ry * ch;
         const baseX = cx * cw;
         if (mIdx === 255) {
-          for (let my = 0; my < ch; my++) {
-            const dstRow = ((baseY + my) * outW + baseX) * 4;
-            for (let mx = 0; mx < cw; mx++) {
-              const di = dstRow + mx * 4;
-              dst[di] = 0;
-              dst[di + 1] = 0;
-              dst[di + 2] = 0;
-              dst[di + 3] = 255;
+          if (dst32) {
+            for (let my = 0; my < ch; my++) {
+              const row32 = (baseY + my) * outW + baseX;
+              for (let mx = 0; mx < cw; mx++) dst32[row32 + mx] = 0xFF000000;
+            }
+          } else {
+            for (let my = 0; my < ch; my++) {
+              const dstRow = ((baseY + my) * outW + baseX) * 4;
+              for (let mx = 0; mx < cw; mx++) {
+                const di = dstRow + mx * 4;
+                dst[di] = 0; dst[di + 1] = 0; dst[di + 2] = 0; dst[di + 3] = 255;
+              }
             }
           }
           continue;
@@ -1833,6 +1969,30 @@
         const sp = isCustom && sprites ? sprites[mIdx] : null;
         const useProgressiveEmoji = Boolean(sp && sp.isEmoji && sp.colorRgba && revealAlpha > 0.001);
         const colArr = useProgressiveEmoji ? sp.colorRgba : null;
+        const solidCol32 = dst32 ? (0xFF000000 | (cb << 16) | (cg << 8) | cr) : 0;
+
+        if (!useProgressiveEmoji && dst32) {
+          for (let my = 0; my < ch; my++) {
+            const row32 = (baseY + my) * outW + baseX;
+            const mRow = my * cw;
+            for (let mx = 0; mx < cw; mx++) {
+              const m = mask[mRow + mx];
+              if (m >= 255) {
+                dst32[row32 + mx] = solidCol32;
+              } else if (m === 0) {
+                dst32[row32 + mx] = 0xFF000000;
+              } else {
+                const w = m / 255.0;
+                const r1 = (cr * w + 0.5) | 0;
+                const g1 = (cg * w + 0.5) | 0;
+                const b1 = (cb * w + 0.5) | 0;
+                dst32[row32 + mx] = 0xFF000000 | (b1 << 16) | (g1 << 8) | r1;
+              }
+            }
+          }
+          continue;
+        }
+
         for (let my = 0; my < ch; my++) {
           const dstRow = ((baseY + my) * outW + baseX) * 4;
           const mRow = my * cw;
@@ -1846,10 +2006,9 @@
               r1 = cr; g1 = cg; b1 = cb;
             } else if (mEff > 0.1) {
               const w = mEff / 255.0;
-              const invW = 1.0 - w;
-              r1 = cr * w + 0 * invW;
-              g1 = cg * w + 0 * invW;
-              b1 = cb * w + 0 * invW;
+              r1 = cr * w;
+              g1 = cg * w;
+              b1 = cb * w;
             } else {
               r1 = 0; g1 = 0; b1 = 0;
             }
@@ -1877,7 +2036,7 @@
       }
     }
 
-    actx.putImageData(destImg, 0, 0);
+    visionCtx.putImageData(_visionImgData, 0, 0);
     return { canvas: visionCanvas, outW, outH };
   }
 
@@ -2020,6 +2179,10 @@
 
   function computeAdjustedTileColor(r0, g0, b0, s) {
     let r = r0, g = g0, b = b0;
+    if (s.grayscale) {
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      r = g = b = l;
+    }
     if (Math.abs(s.contrast - 1.0) >= 0.01 || Math.abs(s.brightness) >= 0.5 || s.clarity >= 0.01) {
       const con = s.contrast;
       const bri = s.brightness;
@@ -2043,8 +2206,8 @@
       const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
       return [cr, cg, cb, Math.max(cr, cg, cb)];
     }
-    const li = Math.min(255, Math.max(0, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
-    const gray = GRAY_TONE_LUT[li];
+    const rf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    const gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
     return [gray, gray, gray, gray];
   }
 
@@ -2297,7 +2460,7 @@
     }
 
     const s = state.settings;
-    const draggingFast = Boolean(state.activeSlider || !state.isImage);
+    const draggingFast = Boolean(state.activeSlider || !state.isImage || state.zoomAnimating);
     const maxSample = s.visionMode
       ? (draggingFast ? PERF.sampleVisionFast : PERF.sampleVisionStill)
       : (draggingFast ? PERF.sampleDirectFast : PERF.sampleDirectStill);
@@ -2305,20 +2468,18 @@
     const procW = Math.max(8, Math.round(fit.w * sc));
     const procH = Math.max(8, Math.round(fit.h * sc));
 
-    const pKey = state.isImage
+    const pKey = (state.isImage && !draggingFast)
       ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
       : "";
     let procData;
     if (pKey && procCache.key === pKey && procCache.data) {
       procData = procCache.data;
     } else {
-      workCanvas.width = procW;
-      workCanvas.height = procH;
-      const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-      wctx.imageSmoothingEnabled = state.zoom < 4.0;
-      wctx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, procW, procH);
-      const rawData = wctx.getImageData(0, 0, procW, procH);
-      procData = processPixels(rawData);
+      ensureCanvasSize(workCanvas, procW, procH);
+      workCtx.imageSmoothingEnabled = state.zoom < 4.0;
+      workCtx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, procW, procH);
+      const rawData = workCtx.getImageData(0, 0, procW, procH);
+      procData = processPixels(rawData, Boolean(pKey));
       if (pKey) {
         procCache.key = pKey;
         procCache.data = procData;
@@ -2329,21 +2490,17 @@
       updateAnalysis(procData);
     }
 
-    mediaCacheCanvas.width = fit.w;
-    mediaCacheCanvas.height = fit.h;
-    const mctx = mediaCacheCanvas.getContext("2d");
-    mctx.clearRect(0, 0, fit.w, fit.h);
-
-    outCanvas.width = procW;
-    outCanvas.height = procH;
-    outCanvas.getContext("2d").putImageData(procData, 0, 0);
+    ensureCanvasSize(mediaCacheCanvas, fit.w, fit.h);
+    mediaCacheCtx.clearRect(0, 0, fit.w, fit.h);
 
     if (state.settings.visionMode) {
       const visObj = renderVisionSurface(procData, fit.w, fit.h);
       blitVisionCanvasToMediaCache(fit, visObj);
     } else {
-      mctx.imageSmoothingEnabled = state.zoom < 4.0;
-      mctx.drawImage(outCanvas, 0, 0, fit.w, fit.h);
+      ensureCanvasSize(outCanvas, procW, procH);
+      outCtx.putImageData(procData, 0, 0);
+      mediaCacheCtx.imageSmoothingEnabled = state.zoom < 4.0;
+      mediaCacheCtx.drawImage(outCanvas, 0, 0, procW, procH, 0, 0, fit.w, fit.h);
     }
 
     state.mediaCacheDirty = false;
@@ -2364,9 +2521,8 @@
       const vt = el.hiddenVideo.currentTime;
       if (vt !== state.lastVideoTime) {
         state.lastVideoTime = vt;
-        origCanvas.width = state.srcWidth;
-        origCanvas.height = state.srcHeight;
-        origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
+        ensureCanvasSize(origCanvas, state.srcWidth, state.srcHeight);
+        origCtx.drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
         refreshRotatedCanvas();
         state.mediaCacheDirty = true;
         videoAdvanced = true;
@@ -2383,6 +2539,7 @@
       Math.abs(state.panX - state.targetPanX) > panEps ||
       Math.abs(state.panY - state.targetPanY) > panEps;
 
+    const wasZoomAnimating = Boolean(state.zoomAnimating);
     if (zoomAnimating) {
       const invCur = 1.0 / Math.max(MIN_ZOOM, state.zoom);
       const invTarget = 1.0 / Math.max(MIN_ZOOM, state.targetZoom);
@@ -2400,14 +2557,26 @@
         state.panY = state.targetPanY;
         zoomAnimating = false;
       }
+      state.zoomAnimating = zoomAnimating;
       state.mediaCacheDirty = true;
       renderQueued = true;
-      el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
+      const pctStr = `${Math.round(state.zoom * 100).toLocaleString()}%`;
+      if (pctStr !== uiLast.zoomPctStr) {
+        el.zoomPct.textContent = pctStr;
+        uiLast.zoomPctStr = pctStr;
+      }
       if (el.zoomSlider && state.activeSlider !== "zoom") {
         const zv = Math.round(zoomToSliderT(state.zoom) * 1000);
-        el.zoomSlider.value = String(zv);
-        setSliderFill(el.zoomSlider, zv, 0, 1000);
+        if (Number(el.zoomSlider.value) !== zv) {
+          el.zoomSlider.value = String(zv);
+          setSliderFill(el.zoomSlider, zv, 0, 1000);
+        }
       }
+    } else if (wasZoomAnimating) {
+      state.zoomAnimating = false;
+      state.lastHighResForce = true;
+      state.mediaCacheDirty = true;
+      renderQueued = true;
     }
 
     const needDraw = renderQueued || state.lastHighResForce || videoAdvanced;
@@ -2418,7 +2587,7 @@
 
     const fw = rotCanvas.width || state.srcWidth;
     const fh = rotCanvas.height || state.srcHeight;
-    if (!fw || !fh) return;
+    if (!fw || !fh) return false;
 
     const baseFit = getFitRect(fw, fh, cw, ch);
     const fit = state.zoom < 0.999
@@ -2444,7 +2613,8 @@
     // Subtle adaptive frame-time monitor for thermal protection
     const dt = performance.now() - tStart;
     state.frameEmaMs = state.frameEmaMs * 0.9 + dt * 0.1;
-    return Boolean(videoPlaying || zoomAnimating || renderQueued || state.lastHighResForce);
+    const settledNeedStillPass = wasZoomAnimating && !zoomAnimating;
+    return Boolean(videoPlaying || zoomAnimating || settledNeedStillPass || renderQueued || state.lastHighResForce);
   }
 
   function renderTick() {
@@ -2555,6 +2725,15 @@
   el.upRemove.addEventListener("click", unloadMedia);
   el.wsRemove.addEventListener("click", unloadMedia);
   el.mobRemove.addEventListener("click", unloadMedia);
+  if (el.upRotate) {
+    el.upRotate.addEventListener("click", () => {
+      if (!state.objectUrl || !state.srcWidth || !state.srcHeight) return;
+      state.settings.rotationSteps = (state.settings.rotationSteps + 1) % 4;
+      refreshRotatedCanvas();
+      updateUploadPreviewTransform();
+      state.statusText = `Rotated ${state.settings.rotationSteps * 90}°`;
+    });
+  }
   el.upRun.addEventListener("click", enterWorkspace);
 
   el.fileInput.addEventListener("change", () => {
@@ -2597,7 +2776,6 @@
   el.chkGray.addEventListener("change", () => {
     state.settings.grayscale = el.chkGray.checked;
     state.analysisDirty = true;
-    state.statusText = state.settings.grayscale ? "Grayscale: ON" : "Grayscale: OFF";
     syncUIState();
     requestRender(true);
   });
@@ -3030,7 +3208,9 @@
 
   window.addEventListener("resize", () => {
     PERF = getPerfProfile();
-    if (state.mode === "workspace") {
+    if (state.mode === "upload" && state.objectUrl) {
+      updateUploadPreviewTransform();
+    } else if (state.mode === "workspace") {
       resizeCanvasToViewport();
       requestRender(true);
     }

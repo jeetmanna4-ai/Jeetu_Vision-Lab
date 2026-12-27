@@ -32,8 +32,8 @@ BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
 
-DEFAULT_BRIGHTNESS = 0.0
-DEFAULT_CONTRAST = 1.20
+DEFAULT_BRIGHTNESS = 30.0
+DEFAULT_CONTRAST = 1.0
 DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
 DEFAULT_PLAYBACK_SPEED = 1.0
@@ -1043,7 +1043,8 @@ def _render_deep_vision_texture(
         rgb, gray = boost_color_frame(tile_bgr, b_boost, c_gamma, s_boost)
         tile_rgb = rgb.astype(np.float32)
     else:
-        gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY)
+        raw_gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
         tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.float32)
 
     if is_custom:
@@ -1229,7 +1230,8 @@ def render_vision_frame(
             rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
             color_grid = rgb.astype(np.uint16)
         else:
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
             color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
         bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
@@ -1323,7 +1325,8 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
         )
         color_grid = rgb.astype(np.uint16)
     else:
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
         color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
     c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
@@ -1399,14 +1402,6 @@ def save_screenshot(surface_or_frame, media_path, suffix="_analyzed"):
 # ===========================================================================
 # Modular Processing & Analysis Engine (OpenCV + NumPy)
 # ===========================================================================
-
-_U8_GRID = np.arange(256, dtype=np.float32) / 255.0
-_XS_GRAY = np.clip(_U8_GRID / 0.945, 0.0, 1.0)
-_SHAD_GRAY = 0.095 * (_XS_GRAY ** 0.72) * ((1.0 - _XS_GRAY) ** 2.1)
-_MID_GRAY = -0.045 * np.sin(np.pi * np.clip((_XS_GRAY - 0.45) / 0.55, 0.0, 1.0)) * (1.0 - (_XS_GRAY ** 3))
-# Grayscale LUT: whites -> 255, little-white -> subtle grayish white, shadow detail clear, pure black -> 0
-_GRAY_TONE_LUT = np.clip(np.round((_XS_GRAY + _SHAD_GRAY + _MID_GRAY) * 255.0), 0, 255).astype(np.uint8)
-
 
 class ProcessingSettings:
     """Holds all live image/video processing and engine configuration."""
@@ -1510,9 +1505,9 @@ def apply_image_processing(frame_bgr, settings):
         blurred = cv2.GaussianBlur(work, (0, 0), sigmaX=1.2)
         work = cv2.addWeighted(work, 1.0 + settings.sharpness * 0.95, blurred, -settings.sharpness * 0.95, 0)
 
-    # 4. Grayscale (pure white, subtle grayish off-whites, visible shadow detail, pure 0 black)
+    # 4. Grayscale
     if settings.grayscale:
-        gray = _GRAY_TONE_LUT[cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)]
+        gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
         work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
     return work
@@ -3034,11 +3029,16 @@ def run_viewer(color_mode=True):
                         picked = choose_media_file(os.path.dirname(media_path) if media_path else None)
                         if picked:
                             load_uploaded_file(picked, enter_workspace=False)
+                    elif clickable_rects.get("up_rotate") and clickable_rects["up_rotate"].collidepoint(event.pos):
+                        if raw_frame is not None:
+                            settings.rotation_steps = (settings.rotation_steps + 1) % 4
+                            upload_preview_cache.clear()
+                            status_msg = f"Preview Rotated {settings.rotation_steps * 90}\u00b0"
                     elif clickable_rects.get("up_open") and clickable_rects["up_open"].collidepoint(event.pos):
                         screen_mode = "workspace"
                         is_maximized = False
+                        reprocess_current(use_proxy=False)
                         reset_zoom()
-                        reprocess_current()
                 else:
                     # Check per-slider mini reset buttons first, then slider tracks
                     hit_mini_reset = None
@@ -3427,30 +3427,36 @@ def run_viewer(color_mode=True):
                 draw_button(screen, ui, btn_r, "Choose File", "upload", "primary", btn_r.collidepoint(mouse_pos))
                 clickable_rects["up_browse"] = btn_r
             else:
-                # Large preview stage with detected type, Remove, Replace, and Open Workspace
+                # Large preview stage with detected type, Remove, Replace, Rotate, and Open Workspace
                 prev_box = pygame.Rect(card.x + 24, card.y + 20, card.w - 48, card.h - 116)
                 ui.glass_rect(screen, prev_box, 10, (0, 0, 0, 238), (255, 255, 255, 32), 1)
-                frect = compute_fit_rect(raw_frame.shape[1], raw_frame.shape[0], prev_box.inflate(-16, -16))
-                up_key = (id(raw_frame), frect.size)
+                rot_steps = settings.rotation_steps % 4
+                prev_src = rotate_frame(raw_frame, rot_steps) if rot_steps else raw_frame
+                frect = compute_fit_rect(prev_src.shape[1], prev_src.shape[0], prev_box.inflate(-16, -16))
+                up_key = (id(raw_frame), rot_steps, frect.size)
                 if upload_preview_cache.get("key") != up_key:
                     upload_preview_cache["key"] = up_key
-                    upload_preview_cache["surf"] = bgr_to_surface(raw_frame, frect.size)
+                    upload_preview_cache["surf"] = bgr_to_surface(prev_src, frect.size)
                 screen.blit(upload_preview_cache["surf"], frect.topleft)
 
                 badge_txt = "IMAGE" if is_image else f"VIDEO  •  {total_frames} FRAMES  •  {TARGET_VIDEO_FPS} FPS"
+                rot_note = f"  •  ROTATED {rot_steps * 90}\u00b0" if rot_steps else ""
                 upper_name = os.path.basename(media_path).upper()
-                info_s = ui.text(f"{upper_name}   ({raw_frame.shape[1]}x{raw_frame.shape[0]})   —   {badge_txt}", "body", COL_TEXT)
+                info_s = ui.text(f"{upper_name}   ({prev_src.shape[1]}x{prev_src.shape[0]})   —   {badge_txt}{rot_note}", "body", COL_TEXT)
                 screen.blit(info_s, (card.x + 24, prev_box.bottom + 14))
 
                 by = card.bottom - 52
-                r_rem = pygame.Rect(card.x + 24, by, 114, 36)
-                r_rep = pygame.Rect(r_rem.right + 10, by, 118, 36)
+                r_rem = pygame.Rect(card.x + 24, by, 108, 36)
+                r_rep = pygame.Rect(r_rem.right + 10, by, 112, 36)
+                r_up_rot = pygame.Rect(r_rep.right + 10, by, 122, 36)
                 r_open = pygame.Rect(card.right - 252, by, 228, 36)
                 draw_button(screen, ui, r_rem, "Remove", "trash", "danger", r_rem.collidepoint(mouse_pos))
                 draw_button(screen, ui, r_rep, "Replace", "upload", "default", r_rep.collidepoint(mouse_pos))
+                draw_button(screen, ui, r_up_rot, "Rotate 90\u00b0", "rotate", "default", r_up_rot.collidepoint(mouse_pos))
                 draw_button(screen, ui, r_open, "Run with Jeetu Vision Lab", "analysis", "primary", r_open.collidepoint(mouse_pos))
                 clickable_rects["up_remove"] = r_rem
                 clickable_rects["up_replace"] = r_rep
+                clickable_rects["up_rotate"] = r_up_rot
                 clickable_rects["up_open"] = r_open
 
         elif is_maximized:
