@@ -8,6 +8,17 @@
   const MIN_ZOOM = 0.25;
   const MAX_ZOOM = 200.0;
   const ZOOM_STEP = 1.22;
+  const ZOOM_LOG_RATIO = Math.log(MAX_ZOOM / MIN_ZOOM);
+
+  function zoomToSliderT(z) {
+    const c = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
+    return Math.log(c / MIN_ZOOM) / ZOOM_LOG_RATIO;
+  }
+
+  function sliderTToZoom(t) {
+    const c = Math.max(0, Math.min(1, t));
+    return MIN_ZOOM * Math.exp(c * ZOOM_LOG_RATIO);
+  }
 
   const DEFAULTS = {
     grayscale: false,
@@ -19,7 +30,7 @@
     rotationSteps: 0,
     visionMode: true,
     visionCols: 120,
-    visionFontSize: 4,
+    visionFontSize: 6,
     brightnessBoost: 1.25,
     colorGamma: 0.82,
     saturationBoost: 1.12,
@@ -111,6 +122,7 @@
     viewerCanvas: document.getElementById("viewer-canvas"),
     zoomOut: document.getElementById("btn-zoom-out"),
     zoomIn: document.getElementById("btn-zoom-in"),
+    zoomSlider: document.getElementById("zoom-slider"),
     zoomFit: document.getElementById("btn-zoom-fit"),
     zoom100: document.getElementById("btn-zoom-100"),
     zoomPct: document.getElementById("zoom-pct"),
@@ -303,6 +315,9 @@
     el.wsResetAll.disabled = !hasAnyActiveChange();
     el.mobReset.disabled = !hasAnyActiveChange();
     el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
+    if (el.zoomSlider && state.activeSlider !== "zoom") {
+      el.zoomSlider.value = String(Math.round(zoomToSliderT(state.targetZoom) * 1000));
+    }
     el.statusText.textContent = state.statusText;
     el.exportLabel.textContent = state.isImage ? "Save High Quality Image" : "Save High Quality Video";
   }
@@ -548,6 +563,36 @@
       state.targetPanY = npy;
     }
     syncUIState();
+  }
+
+  function setZoomCentered(newZoom, immediate = false) {
+    const dw = rotCanvas.width || state.srcWidth;
+    const dh = rotCanvas.height || state.srcHeight;
+    if (!dw || !dh) return;
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, newZoom));
+    if (clamped <= 1.0001) {
+      state.targetZoom = clamped;
+      state.targetPanX = 0;
+      state.targetPanY = 0;
+    } else {
+      const oldVw = dw / Math.max(1, state.targetZoom);
+      const oldVh = dh / Math.max(1, state.targetZoom);
+      const cx = state.targetZoom <= 1.0001 ? dw * 0.5 : state.targetPanX + oldVw * 0.5;
+      const cy = state.targetZoom <= 1.0001 ? dh * 0.5 : state.targetPanY + oldVh * 0.5;
+      const newVw = dw / clamped;
+      const newVh = dh / clamped;
+      const [npx, npy] = clampPan(cx - newVw * 0.5, cy - newVh * 0.5, clamped, dw, dh);
+      state.targetZoom = clamped;
+      state.targetPanX = npx;
+      state.targetPanY = npy;
+    }
+    if (immediate) {
+      state.zoom = state.targetZoom;
+      state.panX = state.targetPanX;
+      state.panY = state.targetPanY;
+    }
+    syncUIState();
+    requestRender(immediate);
   }
 
   function zoomTo100() {
@@ -933,6 +978,9 @@
       }
       renderQueued = true;
       el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
+      if (el.zoomSlider && state.activeSlider !== "zoom") {
+        el.zoomSlider.value = String(Math.round(zoomToSliderT(state.zoom) * 1000));
+      }
     }
 
     if (!renderQueued && !state.lastHighResForce) return;
@@ -1410,6 +1458,18 @@
     const r = el.viewerCanvas.getBoundingClientRect();
     applyZoomAt(ZOOM_STEP, r.left + r.width / 2, r.top + r.height / 2);
   });
+  if (el.zoomSlider) {
+    el.zoomSlider.addEventListener("input", () => {
+      state.activeSlider = "zoom";
+      setZoomCentered(sliderTToZoom(Number(el.zoomSlider.value) / 1000), false);
+    });
+    const finishZoomSlide = () => {
+      if (state.activeSlider === "zoom") state.activeSlider = null;
+      requestRender(true);
+    };
+    el.zoomSlider.addEventListener("pointerup", finishZoomSlide);
+    el.zoomSlider.addEventListener("change", finishZoomSlide);
+  }
   el.zoomFit.addEventListener("click", () => resetZoom(false));
   el.zoom100.addEventListener("click", zoomTo100);
   el.muteBtn.addEventListener("click", () => {

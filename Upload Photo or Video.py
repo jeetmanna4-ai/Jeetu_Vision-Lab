@@ -21,7 +21,7 @@ except Exception:
 TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
-FONT_SIZE = 4
+FONT_SIZE = 6
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -38,6 +38,17 @@ DEFAULT_ZOOM = 1.10
 MIN_ZOOM = 0.25
 MAX_ZOOM = 200.0
 ZOOM_STEP = 1.22
+ZOOM_LOG_RATIO = math.log(MAX_ZOOM / MIN_ZOOM)
+
+
+def zoom_to_t(zoom):
+    z = max(MIN_ZOOM, min(MAX_ZOOM, float(zoom)))
+    return math.log(z / MIN_ZOOM) / ZOOM_LOG_RATIO
+
+
+def t_to_zoom(t):
+    tc = max(0.0, min(1.0, float(t)))
+    return MIN_ZOOM * math.exp(tc * ZOOM_LOG_RATIO)
 
 # Supported file formats
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"}
@@ -1209,9 +1220,11 @@ def run_viewer(color_mode=True):
     bg_progress = 0.0
     bg_task_label = ""
 
-    # Slider interaction state (coalesced & smoothly interpolated)
+    # Slider & zoom slider interaction state (coalesced & smoothly interpolated)
     active_slider = None
     last_slider_x = None
+    dragging_zoom_slider = False
+    last_zoom_slider_x = None
     slider_hit_rects = {}
     slider_visual = {}
     clickable_rects = {}
@@ -1471,6 +1484,34 @@ def run_viewer(color_mode=True):
             new_vh = fh / new_zoom
             target_pan_x, target_pan_y = clamp_pan(wx - nx * new_vw, wy - ny * new_vh, new_zoom, fw, fh)
 
+    def set_zoom_centered(new_zoom):
+        nonlocal target_zoom, target_pan_x, target_pan_y, vision_dirty
+        if proc_frame is None:
+            return
+        fh, fw = proc_frame.shape[:2]
+        clamped = max(MIN_ZOOM, min(MAX_ZOOM, float(new_zoom)))
+        if clamped <= 1.0001:
+            target_zoom = clamped
+            target_pan_x = 0.0
+            target_pan_y = 0.0
+        else:
+            old_vw = fw / max(1.0, target_zoom)
+            old_vh = fh / max(1.0, target_zoom)
+            cx = fw * 0.5 if target_zoom <= 1.0001 else target_pan_x + old_vw * 0.5
+            cy = fh * 0.5 if target_zoom <= 1.0001 else target_pan_y + old_vh * 0.5
+            new_vw = fw / clamped
+            new_vh = fh / clamped
+            target_zoom = clamped
+            target_pan_x, target_pan_y = clamp_pan(cx - new_vw * 0.5, cy - new_vh * 0.5, clamped, fw, fh)
+        vision_dirty = True
+
+    def apply_zoom_slider_x(mx):
+        track = clickable_rects.get("zoom_slider_track")
+        if track is None or track.w <= 0:
+            return
+        t = max(0.0, min(1.0, (mx - track.x) / max(1, track.w)))
+        set_zoom_centered(t_to_zoom(t))
+
     def zoom_to_original_100():
         nonlocal target_zoom, target_pan_x, target_pan_y
         if proc_frame is None:
@@ -1689,6 +1730,10 @@ def run_viewer(color_mode=True):
                         save_high_quality_media()
                     elif clickable_rects.get("btn_save_hq") and clickable_rects["btn_save_hq"].collidepoint(event.pos):
                         save_high_quality_media()
+                    elif clickable_rects.get("zoom_slider_hit") and clickable_rects["zoom_slider_hit"].collidepoint(event.pos):
+                        dragging_zoom_slider = True
+                        last_zoom_slider_x = event.pos[0]
+                        apply_zoom_slider_x(event.pos[0])
                     elif clickable_rects.get("zoom_out") and clickable_rects["zoom_out"].collidepoint(event.pos):
                         apply_zoom_at(1.0 / ZOOM_STEP, last_fit_rect.centerx, last_fit_rect.centery)
                     elif clickable_rects.get("zoom_in") and clickable_rects["zoom_in"].collidepoint(event.pos):
@@ -1708,10 +1753,18 @@ def run_viewer(color_mode=True):
                     pending_slider_x = None
                     active_slider = None
                     last_slider_x = None
+                if dragging_zoom_slider:
+                    apply_zoom_slider_x(event.pos[0])
+                    dragging_zoom_slider = False
+                    last_zoom_slider_x = None
+                    vision_dirty = True
                 panning = False
             elif event.type == pygame.MOUSEMOTION:
                 if active_slider:
                     pending_slider_x = event.pos[0]
+                elif dragging_zoom_slider:
+                    last_zoom_slider_x = event.pos[0]
+                    apply_zoom_slider_x(event.pos[0])
                 elif panning and proc_frame is not None:
                     dx = event.pos[0] - last_mouse_pos[0]
                     dy = event.pos[1] - last_mouse_pos[1]
@@ -1757,6 +1810,9 @@ def run_viewer(color_mode=True):
                 last_slider_x = None
                 if is_image and finished_key not in ("speed", "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost"):
                     reprocess_current(use_proxy=False)
+        if dragging_zoom_slider and not pygame.mouse.get_pressed()[0]:
+            dragging_zoom_slider = False
+            last_zoom_slider_x = None
 
         # Smooth zoom/pan interpolation
         zoom_animating = (
@@ -2097,27 +2153,43 @@ def run_viewer(color_mode=True):
 
             bx = cbar.x + 12
             by = cbar.centery - 15
-            r_zout = pygame.Rect(bx, by, 32, 30)
+            r_zout = pygame.Rect(bx, by, 30, 30)
             z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", (186, 230, 253))
-            r_zin = pygame.Rect(r_zout.right + 12 + z_pct.get_width(), by, 32, 30)
-            r_fit = pygame.Rect(r_zin.right + 8, by, 54, 30)
-            r_100 = pygame.Rect(r_fit.right + 6, by, 60, 30)
+            pct_slot_w = 56
+            r_zin = pygame.Rect(r_zout.right + 6 + pct_slot_w, by, 30, 30)
+            zs_w = min(200, max(96, cbar.w - 390))
+            zs_track = pygame.Rect(r_zin.right + 10, cbar.centery - 3, zs_w, 6)
+            r_fit = pygame.Rect(zs_track.right + 10, by, 48, 30)
+            r_100 = pygame.Rect(r_fit.right + 6, by, 54, 30)
 
             draw_button(screen, ui, r_zout, "-", None, "default", r_zout.collidepoint(mouse_pos))
-            screen.blit(z_pct, (r_zout.right + 6, cbar.centery - z_pct.get_height() // 2))
+            screen.blit(z_pct, (r_zout.right + 3 + (pct_slot_w - z_pct.get_width()) // 2, cbar.centery - z_pct.get_height() // 2))
             draw_button(screen, ui, r_zin, "+", None, "default", r_zin.collidepoint(mouse_pos))
+
+            # Logarithmic Zoom Slider (25% -> 20,000% smooth full zoom)
+            pygame.draw.rect(screen, COL_TRACK, zs_track, border_radius=3)
+            zt = zoom_to_t(target_zoom if dragging_zoom_slider else current_zoom)
+            zfw = int(round(zs_track.w * zt))
+            if zfw > 0:
+                zcol = COL_ACCENT_HOVER if dragging_zoom_slider else COL_ACCENT
+                pygame.draw.rect(screen, zcol, (zs_track.x, zs_track.y, zfw, zs_track.h), border_radius=3)
+            z_knob, z_khalf = ui.knob_active if dragging_zoom_slider else ui.knob_idle
+            screen.blit(z_knob, (zs_track.x + zfw - z_khalf, zs_track.centery - z_khalf))
+
             draw_button(screen, ui, r_fit, "Fit", None, "default", r_fit.collidepoint(mouse_pos))
             draw_button(screen, ui, r_100, "100%", None, "default", r_100.collidepoint(mouse_pos))
             clickable_rects["zoom_out"] = r_zout
             clickable_rects["zoom_in"] = r_zin
+            clickable_rects["zoom_slider_track"] = zs_track
+            clickable_rects["zoom_slider_hit"] = pygame.Rect(zs_track.x - 8, cbar.y + 4, zs_track.w + 16, cbar.h - 8)
             clickable_rects["zoom_fit"] = r_fit
             clickable_rects["zoom_100"] = r_100
 
-            status_max_w = max(40, cbar.right - r_100.right - 24)
-            if status_max_w > 80:
+            status_max_w = max(40, cbar.right - r_100.right - 22)
+            if status_max_w > 64:
                 st_str = ui.truncate(status_msg, "small", status_max_w)
                 st_s = ui.text(st_str, "small", COL_TEXT_MUTED)
-                screen.blit(st_s, (r_100.right + 14, cbar.centery - st_s.get_height() // 2))
+                screen.blit(st_s, (r_100.right + 12, cbar.centery - st_s.get_height() // 2))
 
         # Error toast overlay (non-blocking)
         if error_timer > 0 and error_msg:
