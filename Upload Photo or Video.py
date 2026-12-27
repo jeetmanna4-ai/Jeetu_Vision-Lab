@@ -50,7 +50,8 @@ DEFAULT_FLASH_OPACITY = 0.85
 # Zoom limits
 DEFAULT_ZOOM = 1.00
 MIN_ZOOM = 0.25
-MAX_ZOOM = 200.0
+MAX_ZOOM = 5000.0
+Z_TEX_START = 64.0
 ZOOM_STEP = 1.22
 ZOOM_LOG_RATIO = math.log(MAX_ZOOM / MIN_ZOOM)
 
@@ -436,7 +437,7 @@ def _pick_font_for_token(token, size):
 
 def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
     """Rasterize a letter, digit, symbol, or emoji proportionally centered into (cell_h, cell_w) uint16 mask."""
-    hi_font = max(20, int(round(cell_h * 2.4)))
+    hi_font = max(48, int(round(cell_h * 3.0)))
     fn, font_obj, draw_tok = _pick_font_for_token(token, hi_font)
     tmp_size = hi_font * 2
     img = Image.new("RGBA", (tmp_size, tmp_size), (0, 0, 0, 0))
@@ -530,7 +531,7 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
     return font_cache[cache_key]
 
 
-def compute_letter_flash_grid(cols, rows, t_sec, flash_params=None):
+def compute_letter_flash_grid(cols, rows, t_sec, flash_params=None, u_grid=None, v_grid=None):
     """Compute ongoing forked electric lightning wave intensities across the glyph grid."""
     if flash_params is not None:
         f_int, _f_bri, f_dur, f_spd, f_freq, f_spr, _f_op = flash_params
@@ -545,8 +546,8 @@ def compute_letter_flash_grid(cols, rows, t_sec, flash_params=None):
     w2 = 0.038 * spr
     phase_scale = max(0.35, freq)
 
-    u = ((np.arange(cols, dtype=np.float32) + 0.5) / max(1, cols))[None, :]
-    v = ((np.arange(rows, dtype=np.float32) + 0.5) / max(1, rows))[:, None]
+    u = u_grid if u_grid is not None else ((np.arange(cols, dtype=np.float32) + 0.5) / max(1, cols))[None, :]
+    v = v_grid if v_grid is not None else ((np.arange(rows, dtype=np.float32) + 0.5) / max(1, rows))[:, None]
 
     jag1 = 0.068 * np.sin(v * 23.0 - ts * 4.2) + 0.032 * np.cos(u * 37.0 + ts * 5.6)
     p1 = ((u * 0.78 + v * 0.58) * phase_scale - ts * 0.32 * phase_scale + jag1) % 1.0
@@ -565,6 +566,128 @@ def compute_letter_flash_grid(cols, rows, t_sec, flash_params=None):
     bolt2 = (k2 * k2 * k2) * (0.85 * surge2)
 
     return np.minimum(1.6, (bolt1 + bolt2) * float(f_int)).astype(np.float32)
+
+
+def _render_deep_vision_texture(
+    frame,
+    surface,
+    font_cache,
+    vision_chars,
+    color_mode,
+    zoom,
+    pan_x,
+    pan_y,
+    base_font_size,
+    boost_params,
+    anim_time,
+    apply_flash,
+    flash_params,
+    custom_tokens,
+):
+    """Vectorized pixel-exact deep-zoom renderer (>=64x..5000x) preserving emoji texture opacity & texel boundaries."""
+    win_w, win_h = surface.get_size()
+    is_custom = len(custom_tokens) > 0
+    active_chars = tuple(custom_tokens) if is_custom else vision_chars
+    _, ref_cw, ref_ch, glyph_masks = get_font_for_zoom(Z_TEX_START, font_cache, active_chars, base_font_size)
+    fh, fw = frame.shape[:2]
+
+    world_cols = max(64, int(round(Z_TEX_START * (win_w / max(1, ref_cw)))))
+    world_rows = max(64, int(round(world_cols * (fh / max(1, fw)) * (ref_cw / max(1, ref_ch)))))
+    vis_cols = world_cols / max(1.0, zoom)
+    vis_rows = world_rows / max(1.0, zoom)
+    tx0 = (max(0.0, pan_x) / max(1, fw)) * world_cols
+    ty0 = (max(0.0, pan_y) / max(1, fh)) * world_rows
+
+    px = np.arange(win_w, dtype=np.float64) + 0.5
+    py = np.arange(win_h, dtype=np.float64) + 0.5
+    wx = tx0 + (px / max(1, win_w)) * vis_cols
+    wy = ty0 + (py / max(1, win_h)) * vis_rows
+    tx_arr = np.clip(np.floor(wx).astype(np.int32), 0, world_cols - 1)
+    ty_arr = np.clip(np.floor(wy).astype(np.int32), 0, world_rows - 1)
+    mx_arr = np.clip(np.floor((wx - tx_arr) * ref_cw).astype(np.int32), 0, ref_cw - 1)
+    my_arr = np.clip(np.floor((wy - ty_arr) * ref_ch).astype(np.int32), 0, ref_ch - 1)
+
+    tx_min, tx_max = int(tx_arr[0]), int(tx_arr[-1])
+    ty_min, ty_max = int(ty_arr[0]), int(ty_arr[-1])
+    tx_rng = np.arange(tx_min, tx_max + 1, dtype=np.int32)
+    ty_rng = np.arange(ty_min, ty_max + 1, dtype=np.int32)
+    src_x = np.clip(np.floor(((tx_rng + 0.5) / world_cols) * fw).astype(np.int32), 0, fw - 1)
+    src_y = np.clip(np.floor(((ty_rng + 0.5) / world_rows) * fh).astype(np.int32), 0, fh - 1)
+    tile_bgr = frame[np.ix_(src_y, src_x)]
+
+    if color_mode:
+        b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
+        rgb, gray = boost_color_frame(tile_bgr, b_boost, c_gamma, s_boost)
+        tile_rgb = rgb.astype(np.int32)
+    else:
+        raw_gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+        tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.int32)
+
+    if is_custom:
+        k_len = len(custom_tokens)
+        col_pat = (tx_rng % k_len)[None, :]
+        tile_idx = np.broadcast_to(col_pat, (len(ty_rng), len(tx_rng))).copy()
+        tile_idx[gray <= 6] = -1
+    else:
+        max_index = len(vision_chars) - 1
+        tile_idx = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+        tile_idx[tile_idx == 0] = -1
+
+    if apply_flash and (flash_params is None or (flash_params[0] > 0.005 and flash_params[6] > 0.005)):
+        f_bri = flash_params[1] if flash_params is not None else 0.70
+        f_op = flash_params[6] if flash_params is not None else 0.85
+        u_sub = ((tx_rng.astype(np.float32) + 0.5) / world_cols)[None, :]
+        v_sub = ((ty_rng.astype(np.float32) + 0.5) / world_rows)[:, None]
+        fl_map = compute_letter_flash_grid(world_cols, world_rows, float(anim_time), flash_params=flash_params, u_grid=u_sub, v_grid=v_sub)
+        act_t = (fl_map > 0.015) & (tile_idx >= 0)
+        if np.any(act_t):
+            ar, ac = np.nonzero(act_t)
+            fl = fl_map[ar, ac][:, None]
+            mix = np.minimum(1.0, fl * (0.68 * float(f_op)))
+            gain = 1.0 + fl * (0.75 * float(f_bri))
+            base_c = tile_rgb[ar, ac].astype(np.float32)
+            target = np.array([232.0, 247.0, 255.0], dtype=np.float32)[None, :] if color_mode else 255.0
+            tile_rgb[ar, ac] = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255).astype(np.int32)
+
+    gy_rel = (ty_arr - ty_min)[:, None]
+    gx_rel = (tx_arr - tx_min)[None, :]
+    cell_idx_map = tile_idx[gy_rel, gx_rel]
+    fg_map = tile_rgb[gy_rel, gx_rel]
+    padded_masks = np.concatenate([glyph_masks, np.zeros((1, ref_ch, ref_cw), dtype=np.uint16)], axis=0)
+    k_pad = len(glyph_masks)
+    lookup_cell = np.where(cell_idx_map < 0, k_pad, cell_idx_map)
+    a_map = padded_masks[lookup_cell, my_arr[:, None], mx_arr[None, :]].astype(np.int32)
+
+    odd = ((mx_arr[None, :] ^ my_arr[:, None]) & 1) != 0
+    ch_even = np.array([10, 14, 22], dtype=np.int32)
+    ch_odd = np.array([22, 30, 44], dtype=np.int32)
+    checker = np.where(odd[:, :, None], ch_odd, ch_even)
+    inv_a = 255 - a_map
+    comp = (fg_map * a_map[:, :, None] + checker * inv_a[:, :, None] + 127) // 255
+    active_cells = cell_idx_map >= 0
+    bg_empty = np.array([6, 8, 12], dtype=np.int32)
+    out_rgb = np.where(active_cells[:, :, None], comp, bg_empty)
+
+    texel_w = win_w / max(1e-6, vis_cols * ref_cw)
+    texel_h = win_h / max(1e-6, vis_rows * ref_ch)
+    if texel_w >= 5.0 and texel_h >= 5.0:
+        is_right = np.zeros(win_w, dtype=bool)
+        is_right[:-1] = (mx_arr[:-1] != mx_arr[1:]) | (tx_arr[:-1] != tx_arr[1:])
+        is_bot = np.zeros(win_h, dtype=bool)
+        is_bot[:-1] = (my_arr[:-1] != my_arr[1:]) | (ty_arr[:-1] != ty_arr[1:])
+        border_m = (is_right[None, :] | is_bot[:, None]) & active_cells
+        if np.any(border_m):
+            lum = 0.299 * out_rgb[:, :, 0] + 0.587 * out_rgb[:, :, 1] + 0.114 * out_rgb[:, :, 2]
+            dark_shift = (out_rgb.astype(np.float32) * 0.82).astype(np.int32)
+            light_shift = np.minimum(255, out_rgb + np.array([14, 16, 22], dtype=np.int32))
+            grid_rgb = np.where((lum > 55.0)[:, :, None], dark_shift, light_shift)
+            out_rgb = np.where(border_m[:, :, None], grid_rgb, out_rgb)
+
+    out_u8 = np.clip(out_rgb, 0, 255).astype(np.uint8)
+    vision_pg = pygame.image.frombuffer(out_u8.tobytes(), (win_w, win_h), "RGB")
+    surface.blit(vision_pg, (0, 0))
+    return (fw / max(1.0, zoom)) < 1.0 or (fh / max(1.0, zoom)) < 1.0
 
 
 def render_vision_frame(
@@ -586,10 +709,28 @@ def render_vision_frame(
     flash_params=None,
     custom_chars="",
 ):
-    """Render a BGR OpenCV frame as vectorized crisp VISION art (supports custom shapes & optional Flash Effect)."""
+    """Render a BGR OpenCV frame as vectorized crisp VISION art (supports custom shapes, extreme deep zoom & Flash Effect)."""
     win_w, win_h = surface.get_size()
     custom_tokens = parse_custom_glyph_tokens(custom_chars)
     is_custom = len(custom_tokens) > 0
+    if zoom >= Z_TEX_START:
+        return _render_deep_vision_texture(
+            frame,
+            surface,
+            font_cache,
+            vision_chars,
+            color_mode,
+            zoom,
+            pan_x,
+            pan_y,
+            base_font_size,
+            boost_params,
+            anim_time,
+            apply_flash,
+            flash_params,
+            custom_tokens,
+        )
+
     active_chars = tuple(custom_tokens) if is_custom else vision_chars
     _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size)
     cols = max(8, win_w // cell_w) if (zoom <= 1.001 and base_cols <= 0) else (base_cols if zoom <= 1.001 else max(1, win_w // cell_w))
@@ -598,9 +739,9 @@ def render_vision_frame(
     bkey = (
         id(frame),
         bool(color_mode),
-        round(zoom, 4),
-        round(pan_x, 2),
-        round(pan_y, 2),
+        round(zoom, 6),
+        round(pan_x, 6),
+        round(pan_y, 6),
         cols,
         rows,
         cell_w,
@@ -659,8 +800,8 @@ def render_vision_frame(
             idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
             cell_masks = glyph_masks[idx_grid]
 
-        lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
-        base_img = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+        lit = (cell_masks[:, :, :, :, None].astype(np.int32) * color_grid[:, :, None, None, :].astype(np.int32) + 127) // 255
+        base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
         if view_cache is not None:
             view_cache["vision_base"] = {
                 "key": bkey,
@@ -688,7 +829,7 @@ def render_vision_frame(
             else:
                 fc = np.clip(base_c * gain * (1.0 - mix) + 255.0 * mix, 0, 255).astype(np.uint16)
             act_masks = glyph_masks[idx_grid[ar, ac]]
-            lit_cells = ((act_masks[:, :, :, None] * fc[:, None, None, :]) >> 8).astype(np.uint8)
+            lit_cells = ((act_masks[:, :, :, None].astype(np.int32) * fc[:, None, None, :].astype(np.int32) + 127) // 255).astype(np.uint8)
             out_tiles = out_img.reshape(rows, cell_h, cols, cell_w, 3)
             out_tiles[ar, :, ac, :, :] = lit_cells
     else:
@@ -1560,24 +1701,41 @@ def render_workspace_media(
             )
         active_surface = vision_surf
     else:
-        cache_key = (id(proc_bgr), round(zoom, 4), round(pan_x, 2), round(pan_y, 2), fit_rect.size, fast_mode)
+        cache_key = (id(proc_bgr), round(zoom, 6), round(pan_x, 6), round(pan_y, 6), fit_rect.size, fast_mode)
         if view_cache is not None and view_cache.get("key") == cache_key:
             proc_surf = view_cache["surf"]
             at_pixel_limit = view_cache["limit"]
         else:
             if zoom <= 1.001:
                 view_proc = proc_bgr
+                proc_surf = bgr_to_surface(view_proc, fit_rect.size, fast=fast_mode)
             else:
                 vw = fw / zoom
                 vh = fh / zoom
                 at_pixel_limit = vw < 1.0 or vh < 1.0
-                x1 = max(0, min(fw - 1, int(round(pan_x))))
-                y1 = max(0, min(fh - 1, int(round(pan_y))))
-                x2 = min(fw, max(x1 + 1, int(round(pan_x + vw))))
-                y2 = min(fh, max(y1 + 1, int(round(pan_y + vh))))
-                view_proc = proc_bgr[y1:y2, x1:x2]
+                if vw < max(4.0, fit_rect.w / 6.0):
+                    dw, dh = fit_rect.size
+                    px_f = np.arange(dw, dtype=np.float64) + 0.5
+                    py_f = np.arange(dh, dtype=np.float64) + 0.5
+                    sx0 = max(0.0, pan_x)
+                    sy0 = max(0.0, pan_y)
+                    ix = np.clip(np.floor(sx0 + (px_f / max(1, dw)) * vw).astype(np.int32), 0, fw - 1)
+                    iy = np.clip(np.floor(sy0 + (py_f / max(1, dh)) * vh).astype(np.int32), 0, fh - 1)
+                    rgb_out = cv2.cvtColor(proc_bgr[np.ix_(iy, ix)], cv2.COLOR_BGR2RGB).astype(np.int32)
+                    if (dw / max(1e-6, vw)) >= 6.0:
+                        er = np.zeros(dw, dtype=bool); er[:-1] = ix[:-1] != ix[1:]
+                        eb = np.zeros(dh, dtype=bool); eb[:-1] = iy[:-1] != iy[1:]
+                        bm = er[None, :] | eb[:, None]
+                        rgb_out = np.where(bm[:, :, None], (rgb_out.astype(np.float32) * 0.86).astype(np.int32), rgb_out)
+                    proc_surf = pygame.image.frombuffer(np.clip(rgb_out, 0, 255).astype(np.uint8).tobytes(), (dw, dh), "RGB")
+                else:
+                    x1 = max(0, min(fw - 1, int(round(pan_x))))
+                    y1 = max(0, min(fh - 1, int(round(pan_y))))
+                    x2 = min(fw, max(x1 + 1, int(round(pan_x + vw))))
+                    y2 = min(fh, max(y1 + 1, int(round(pan_y + vh))))
+                    view_proc = proc_bgr[y1:y2, x1:x2]
+                    proc_surf = bgr_to_surface(view_proc, fit_rect.size, fast=fast_mode)
 
-            proc_surf = bgr_to_surface(view_proc, fit_rect.size, fast=fast_mode)
             if view_cache is not None:
                 view_cache["key"] = cache_key
                 view_cache["surf"] = proc_surf
@@ -2634,17 +2792,23 @@ def run_viewer(color_mode=True):
                     else:
                         held_zoom_last_t = now_h
 
-        # Smooth zoom/pan interpolation
+        # Smooth zoom/pan interpolation (linear in 1/zoom viewport space preserves exact focal anchor)
+        fw_now = proc_frame.shape[1] if proc_frame is not None else 1000
+        zoom_eps = max(1e-4, target_zoom * 1e-4)
+        pan_eps = min(0.01, (fw_now / max(1.0, target_zoom)) * 1e-4)
         zoom_animating = (
-            abs(current_zoom - target_zoom) > max(1e-3, target_zoom * 1e-4)
-            or abs(current_pan_x - target_pan_x) > 0.01
-            or abs(current_pan_y - target_pan_y) > 0.01
+            abs(current_zoom - target_zoom) > zoom_eps
+            or abs(current_pan_x - target_pan_x) > pan_eps
+            or abs(current_pan_y - target_pan_y) > pan_eps
         )
         if zoom_animating:
-            current_zoom += (target_zoom - current_zoom) * 0.28
+            inv_cur = 1.0 / max(MIN_ZOOM, current_zoom)
+            inv_tgt = 1.0 / max(MIN_ZOOM, target_zoom)
+            inv_nxt = inv_cur + (inv_tgt - inv_cur) * 0.28
+            current_zoom = max(MIN_ZOOM, min(MAX_ZOOM, 1.0 / max(1e-9, inv_nxt)))
             current_pan_x += (target_pan_x - current_pan_x) * 0.28
             current_pan_y += (target_pan_y - current_pan_y) * 0.28
-            if abs(current_zoom - target_zoom) <= max(1e-3, target_zoom * 1e-4):
+            if abs(current_zoom - target_zoom) <= zoom_eps and abs(current_pan_x - target_pan_x) <= pan_eps and abs(current_pan_y - target_pan_y) <= pan_eps:
                 current_zoom = target_zoom
                 current_pan_x = target_pan_x
                 current_pan_y = target_pan_y
@@ -3123,10 +3287,10 @@ def run_viewer(color_mode=True):
             by = cbar.centery - 15
             r_zout = pygame.Rect(bx, by, 30, 30)
             z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", (186, 230, 253))
-            pct_slot_w = 56
+            pct_slot_w = 70
             r_zin = pygame.Rect(r_zout.right + 6 + pct_slot_w, by, 30, 30)
-            reserved_right = 468 if not is_image else 388
-            zs_w = min(186, max(78, cbar.w - reserved_right))
+            reserved_right = 482 if not is_image else 402
+            zs_w = min(186, max(72, cbar.w - reserved_right))
             zs_track = pygame.Rect(r_zin.right + 10, cbar.centery - 3, zs_w, 6)
             r_fit = pygame.Rect(zs_track.right + 10, by, 48, 30)
             r_100 = pygame.Rect(r_fit.right + 6, by, 54, 30)

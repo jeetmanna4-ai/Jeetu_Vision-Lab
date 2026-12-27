@@ -6,7 +6,8 @@
   const VISION_CHARS = " .:-=+*#%@";
   const DEFAULT_ZOOM = 1.00;
   const MIN_ZOOM = 0.25;
-  const MAX_ZOOM = 200.0;
+  const MAX_ZOOM = 5000.0;
+  const Z_TEX_START = 64.0;
   const ZOOM_STEP = 1.22;
   const ZOOM_LOG_RATIO = Math.log(MAX_ZOOM / MIN_ZOOM);
 
@@ -989,8 +990,8 @@
     const ch = Math.max(6, Math.ceil(fontSize * 1.18));
     const wideMode = hasWideOrEmojiToken(customTokens);
     const cw = wideMode ? ch : Math.max(5, Math.ceil(fontSize * 0.80));
-    const hiFont = Math.max(18, Math.round(ch * 2.4));
-    const tmpSize = hiFont * 2;
+    const hiFont = Math.max(48, Math.round(ch * 3.0));
+    const tmpSize = Math.max(96, hiFont * 2);
     const tmpCanvas = document.createElement("canvas");
     tmpCanvas.width = tmpSize;
     tmpCanvas.height = tmpSize;
@@ -1272,10 +1273,15 @@
           for (let mx = 0; mx < cw; mx++) {
             const m = mask[mRow + mx];
             const di = dstRow + mx * 4;
-            if (m > 0) {
-              dst[di] = (cr * m) >> 8;
-              dst[di + 1] = (cg * m) >> 8;
-              dst[di + 2] = (cb * m) >> 8;
+            if (m === 255) {
+              dst[di] = cr;
+              dst[di + 1] = cg;
+              dst[di + 2] = cb;
+            } else if (m > 0) {
+              const invM = 255 - m;
+              dst[di] = Math.round((cr * m + 6 * invM) / 255);
+              dst[di + 1] = Math.round((cg * m + 8 * invM) / 255);
+              dst[di + 2] = Math.round((cb * m + 12 * invM) / 255);
             } else {
               dst[di] = 6;
               dst[di + 1] = 8;
@@ -1457,15 +1463,276 @@
     renderQueued = true;
   }
 
+  function computeAdjustedTileColor(r0, g0, b0, s) {
+    let r = r0, g = g0, b = b0;
+    if (s.grayscale) {
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      r = g = b = l;
+    }
+    if (Math.abs(s.contrast - 1.0) >= 0.01 || Math.abs(s.brightness) >= 0.5 || s.clarity >= 0.01) {
+      const con = s.contrast;
+      const bri = s.brightness;
+      r = (r - 128) * con + 128 + bri;
+      g = (g - 128) * con + 128 + bri;
+      b = (b - 128) * con + 128 + bri;
+      if (s.clarity >= 0.01) {
+        const clarBoost = s.clarity * 0.22;
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+        const clampedL = Math.max(0, Math.min(1, lum));
+        const sCurve = clampedL + clarBoost * Math.sin(Math.PI * clampedL * 2 - Math.PI) * 0.28;
+        const delta = (sCurve - lum) * 195.0;
+        r += delta; g += delta; b += delta;
+      }
+    }
+    r = r < 0 ? 0 : r > 255 ? 255 : Math.round(r);
+    g = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
+    b = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
+
+    if (!s.grayscale) {
+      const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
+      return [cr, cg, cb, Math.max(cr, cg, cb)];
+    }
+    const rf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    const gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
+    return [gray, gray, gray, gray];
+  }
+
+  function renderDeepVisionTexture(fit, fw, fh, nowMs) {
+    const s = state.settings;
+    const customTokens = parseCustomGlyphTokens(s.customPixelChars);
+    const isCustom = customTokens.length > 0;
+    const refFontSize = Math.min(72, Math.max(8, Math.round(s.visionFontSize * Math.pow(Z_TEX_START, 0.42))));
+    const { cw: texCw, ch: texCh, masks } = getGlyphAtlas(refFontSize, customTokens);
+
+    const worldCols = Math.max(64, Math.round(Z_TEX_START * (fit.w / Math.max(1, texCw))));
+    const worldRows = Math.max(64, Math.round(worldCols * (fh / Math.max(1, fw)) * (texCw / Math.max(1, texCh))));
+    const visCols = worldCols / Math.max(1.0, state.zoom);
+    const visRows = worldRows / Math.max(1.0, state.zoom);
+    const tx0 = (Math.max(0, state.panX) / Math.max(1, fw)) * worldCols;
+    const ty0 = (Math.max(0, state.panY) / Math.max(1, fh)) * worldRows;
+    const tx1 = tx0 + visCols;
+    const ty1 = ty0 + visRows;
+
+    const ixStart = Math.max(0, Math.floor(tx0));
+    const ixEnd = Math.min(worldCols - 1, Math.floor(tx1 - 1e-9));
+    const iyStart = Math.max(0, Math.floor(ty0));
+    const iyEnd = Math.min(worldRows - 1, Math.floor(ty1 - 1e-9));
+
+    const minSrcX = Math.max(0, Math.min(fw - 1, Math.floor(((ixStart + 0.5) / worldCols) * fw)));
+    const maxSrcX = Math.max(minSrcX, Math.min(fw - 1, Math.floor(((ixEnd + 0.5) / worldCols) * fw)));
+    const minSrcY = Math.max(0, Math.min(fh - 1, Math.floor(((iyStart + 0.5) / worldRows) * fh)));
+    const maxSrcY = Math.max(minSrcY, Math.min(fh - 1, Math.floor(((iyEnd + 0.5) / worldRows) * fh)));
+    const spanW = maxSrcX - minSrcX + 1;
+    const spanH = maxSrcY - minSrcY + 1;
+    const srcPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(minSrcX, minSrcY, spanW, spanH).data;
+
+    mediaCacheCanvas.width = fit.w;
+    mediaCacheCanvas.height = fit.h;
+    const mctx = mediaCacheCanvas.getContext("2d");
+    const outImg = mctx.createImageData(fit.w, fit.h);
+    const dst = outImg.data;
+    for (let i = 0; i < dst.length; i += 4) {
+      dst[i] = 6; dst[i + 1] = 8; dst[i + 2] = 12; dst[i + 3] = 255;
+    }
+
+    const outW = fit.w;
+    const outH = fit.h;
+    const texelW = outW / (visCols * texCw);
+    const texelH = outH / (visRows * texCh);
+    const drawGridLines = texelW >= 5.0 && texelH >= 5.0;
+    const liveFlash = Boolean(s.flashEnabled && s.flashIntensity > 0.005 && s.flashOpacity > 0.005);
+    const tSec = nowMs * 0.001;
+    const brightFactor = 0.75 * s.flashBrightness;
+    const opacFactor = 0.68 * s.flashOpacity;
+    const isColor = !s.grayscale;
+    const tR = isColor ? 232 : 255;
+    const tG = isColor ? 247 : 255;
+    const maxIdx = VISION_CHARS.length - 1;
+    const tokenLen = customTokens.length;
+
+    for (let ty = iyStart; ty <= iyEnd; ty++) {
+      const sy = Math.min(fh - 1, Math.max(0, Math.floor(((ty + 0.5) / worldRows) * fh))) - minSrcY;
+      const fy0 = (ty0 - ty) * texCh;
+      const fy1 = (ty1 - ty) * texCh;
+      const myStart = Math.max(0, Math.floor(fy0));
+      const myEnd = Math.min(texCh - 1, Math.floor(fy1 - 1e-9));
+
+      for (let tx = ixStart; tx <= ixEnd; tx++) {
+        const sx = Math.min(fw - 1, Math.max(0, Math.floor(((tx + 0.5) / worldCols) * fw))) - minSrcX;
+        const pIdx = (sy * spanW + sx) * 4;
+        let [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
+
+        let mIdx;
+        if (isCustom) {
+          mIdx = gray <= 6 ? 255 : (tx % tokenLen);
+        } else {
+          const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
+          mIdx = dIdx === 0 ? 255 : dIdx;
+        }
+        if (mIdx === 255) continue;
+
+        if (liveFlash) {
+          const fl = computeLetterFlash((tx + 0.5) / worldCols, (ty + 0.5) / worldRows, tSec, s);
+          if (fl > 0.015) {
+            const mixBase = Math.min(1.0, fl * opacFactor);
+            const gain = 1.0 + fl * brightFactor;
+            const keep = 1.0 - mixBase;
+            cr = Math.min(255, Math.round(cr * gain * keep + tR * mixBase));
+            cg = Math.min(255, Math.round(cg * gain * keep + tG * mixBase));
+            cb = Math.min(255, Math.round(cb * gain * keep + 255 * mixBase));
+          }
+        }
+
+        const mask = masks[mIdx];
+        const fx0 = (tx0 - tx) * texCw;
+        const fx1 = (tx1 - tx) * texCw;
+        const mxStart = Math.max(0, Math.floor(fx0));
+        const mxEnd = Math.min(texCw - 1, Math.floor(fx1 - 1e-9));
+
+        for (let my = myStart; my <= myEnd; my++) {
+          const y0 = Math.max(0, Math.round(((ty + my / texCh - ty0) / visRows) * outH));
+          const y1 = Math.min(outH, Math.round(((ty + (my + 1) / texCh - ty0) / visRows) * outH));
+          if (y1 <= y0) continue;
+
+          for (let mx = mxStart; mx <= mxEnd; mx++) {
+            const x0 = Math.max(0, Math.round(((tx + mx / texCw - tx0) / visCols) * outW));
+            const x1 = Math.min(outW, Math.round(((tx + (mx + 1) / texCw - tx0) / visCols) * outW));
+            if (x1 <= x0) continue;
+
+            const a = mask[my * texCw + mx];
+            let rCol, gCol, bCol;
+            if (a === 255) {
+              rCol = cr; gCol = cg; bCol = cb;
+            } else {
+              const odd = ((mx ^ my) & 1) !== 0;
+              const chR = odd ? 22 : 10;
+              const chG = odd ? 30 : 14;
+              const chB = odd ? 44 : 22;
+              if (a === 0) {
+                rCol = chR; gCol = chG; bCol = chB;
+              } else {
+                const invA = 255 - a;
+                rCol = Math.round((cr * a + chR * invA) / 255);
+                gCol = Math.round((cg * a + chG * invA) / 255);
+                bCol = Math.round((cb * a + chB * invA) / 255);
+              }
+            }
+
+            const hasBorder = drawGridLines && (x1 - x0) >= 5 && (y1 - y0) >= 5;
+            let bdR = rCol, bdG = gCol, bdB = bCol;
+            if (hasBorder) {
+              const lumC = 0.299 * rCol + 0.587 * gCol + 0.114 * bCol;
+              if (lumC > 55) {
+                bdR = Math.round(rCol * 0.82); bdG = Math.round(gCol * 0.82); bdB = Math.round(bCol * 0.82);
+              } else {
+                bdR = Math.min(255, rCol + 14); bdG = Math.min(255, gCol + 16); bdB = Math.min(255, bCol + 22);
+              }
+            }
+
+            for (let py = y0; py < y1; py++) {
+              const rowOff = py * outW * 4;
+              const isBot = hasBorder && py === y1 - 1;
+              for (let px = x0; px < x1; px++) {
+                const di = rowOff + px * 4;
+                if (isBot || (hasBorder && px === x1 - 1)) {
+                  dst[di] = bdR; dst[di + 1] = bdG; dst[di + 2] = bdB;
+                } else {
+                  dst[di] = rCol; dst[di + 1] = gCol; dst[di + 2] = bCol;
+                }
+                dst[di + 3] = 255;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    mctx.putImageData(outImg, 0, 0);
+    if (liveFlash) state.lastFlashMs = nowMs;
+  }
+
+  function renderDirectExtremePixels(fit, fw, fh) {
+    const s = state.settings;
+    const vw = fw / Math.max(1.0, state.zoom);
+    const vh = fh / Math.max(1.0, state.zoom);
+    const sx0 = Math.max(0, state.panX);
+    const sy0 = Math.max(0, state.panY);
+    const sx1 = Math.min(fw, sx0 + vw);
+    const sy1 = Math.min(fh, sy0 + vh);
+
+    const ix0 = Math.max(0, Math.floor(sx0));
+    const ix1 = Math.min(fw - 1, Math.floor(sx1 - 1e-9));
+    const iy0 = Math.max(0, Math.floor(sy0));
+    const iy1 = Math.min(fh - 1, Math.floor(sy1 - 1e-9));
+    const sw = Math.max(1, ix1 - ix0 + 1);
+    const sh = Math.max(1, iy1 - iy0 + 1);
+
+    const rawPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(ix0, iy0, sw, sh);
+    const procPatch = processPixels(rawPatch).data;
+
+    mediaCacheCanvas.width = fit.w;
+    mediaCacheCanvas.height = fit.h;
+    const mctx = mediaCacheCanvas.getContext("2d");
+    const outImg = mctx.createImageData(fit.w, fit.h);
+    const dst = outImg.data;
+    const outW = fit.w;
+    const outH = fit.h;
+    const pxScale = outW / Math.max(1e-6, vw);
+    const drawGrid = pxScale >= 6.0;
+
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const y0 = Math.max(0, Math.round(((iy - sy0) / vh) * outH));
+      const y1 = Math.min(outH, Math.round(((iy + 1 - sy0) / vh) * outH));
+      if (y1 <= y0) continue;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const x0 = Math.max(0, Math.round(((ix - sx0) / vw) * outW));
+        const x1 = Math.min(outW, Math.round(((ix + 1 - sx0) / vw) * outW));
+        if (x1 <= x0) continue;
+        const si = ((iy - iy0) * sw + (ix - ix0)) * 4;
+        const r = procPatch[si], g = procPatch[si + 1], b = procPatch[si + 2];
+        const hasB = drawGrid && (x1 - x0) >= 6 && (y1 - y0) >= 6;
+        const bdR = Math.round(r * 0.86), bdG = Math.round(g * 0.86), bdB = Math.round(b * 0.86);
+        for (let py = y0; py < y1; py++) {
+          const rowOff = py * outW * 4;
+          const isBot = hasB && py === y1 - 1;
+          for (let px = x0; px < x1; px++) {
+            const di = rowOff + px * 4;
+            if (isBot || (hasB && px === x1 - 1)) {
+              dst[di] = bdR; dst[di + 1] = bdG; dst[di + 2] = bdB;
+            } else {
+              dst[di] = r; dst[di + 1] = g; dst[di + 2] = b;
+            }
+            dst[di + 3] = 255;
+          }
+        }
+      }
+    }
+    mctx.putImageData(outImg, 0, 0);
+  }
+
   function rebuildMediaCache(fit, cw, ch, fw, fh, nowMs = performance.now()) {
+    if (state.settings.visionMode && state.zoom >= Z_TEX_START) {
+      visionFlashCache.key = "";
+      renderDeepVisionTexture(fit, fw, fh, nowMs);
+      state.mediaCacheDirty = false;
+      state.cachedFit = { w: fit.w, h: fit.h };
+      return;
+    }
+
+    if (!state.settings.visionMode && state.zoom > 1.001 && (fw / state.zoom) < Math.max(4, fit.w / 6)) {
+      visionFlashCache.key = "";
+      renderDirectExtremePixels(fit, fw, fh);
+      state.mediaCacheDirty = false;
+      state.cachedFit = { w: fit.w, h: fit.h };
+      return;
+    }
+
     let sx = 0, sy = 0, sw = fw, sh = fh;
     if (state.zoom > 1.001) {
-      sw = Math.max(1, fw / state.zoom);
-      sh = Math.max(1, fh / state.zoom);
-      sx = Math.max(0, Math.min(fw - 1, state.panX));
-      sy = Math.max(0, Math.min(fh - 1, state.panY));
-      sw = Math.min(fw - sx, Math.max(1, sw));
-      sh = Math.min(fh - sy, Math.max(1, sh));
+      sw = Math.max(1e-4, fw / state.zoom);
+      sh = Math.max(1e-4, fh / state.zoom);
+      sx = Math.max(0, Math.min(Math.max(0, fw - sw), state.panX));
+      sy = Math.max(0, Math.min(Math.max(0, fh - sh), state.panY));
     }
 
     const draggingFast = Boolean(state.activeSlider || !state.isImage);
@@ -1562,17 +1829,27 @@
       }
     }
 
-    // Smooth zoom/pan interpolation
+    // Smooth zoom/pan interpolation (linear in 1/zoom viewport space keeps cursor anchor exact)
+    const fwNow = rotCanvas.width || state.srcWidth || 1000;
+    const zoomEps = Math.max(1e-4, state.targetZoom * 1e-4);
+    const panEps = Math.min(0.01, (fwNow / Math.max(1.0, state.targetZoom)) * 1e-4);
     const zoomAnimating =
-      Math.abs(state.zoom - state.targetZoom) > Math.max(1e-3, state.targetZoom * 1e-4) ||
-      Math.abs(state.panX - state.targetPanX) > 0.02 ||
-      Math.abs(state.panY - state.targetPanY) > 0.02;
+      Math.abs(state.zoom - state.targetZoom) > zoomEps ||
+      Math.abs(state.panX - state.targetPanX) > panEps ||
+      Math.abs(state.panY - state.targetPanY) > panEps;
 
     if (zoomAnimating) {
-      state.zoom += (state.targetZoom - state.zoom) * 0.30;
+      const invCur = 1.0 / Math.max(MIN_ZOOM, state.zoom);
+      const invTarget = 1.0 / Math.max(MIN_ZOOM, state.targetZoom);
+      const invNext = invCur + (invTarget - invCur) * 0.30;
+      state.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, 1.0 / Math.max(1e-9, invNext)));
       state.panX += (state.targetPanX - state.panX) * 0.30;
       state.panY += (state.targetPanY - state.panY) * 0.30;
-      if (Math.abs(state.zoom - state.targetZoom) <= Math.max(1e-3, state.targetZoom * 1e-4)) {
+      if (
+        Math.abs(state.zoom - state.targetZoom) <= zoomEps &&
+        Math.abs(state.panX - state.targetPanX) <= panEps &&
+        Math.abs(state.panY - state.targetPanY) <= panEps
+      ) {
         state.zoom = state.targetZoom;
         state.panX = state.targetPanX;
         state.panY = state.targetPanY;
@@ -2637,7 +2914,7 @@
   if (el.zoomSlider) {
     el.zoomSlider.addEventListener("input", () => {
       state.activeSlider = "zoom";
-      setZoomCentered(sliderTToZoom(Number(el.zoomSlider.value) / 1000), false);
+      setZoomCentered(sliderTToZoom(Number(el.zoomSlider.value) / 1000), true);
     });
     const finishZoomSlide = () => {
       if (state.activeSlider === "zoom") state.activeSlider = null;
