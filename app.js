@@ -4,8 +4,9 @@
 
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
+  const EMOJI_FONT_SIZE = 4;
   const DEFAULT_ZOOM = 1.00;
-  const MIN_ZOOM = 0.25;
+  const MIN_ZOOM = 1.00;
   const MAX_ZOOM = 5000.0;
   const Z_TEX_START = 64.0;
   const ZOOM_STEP = 1.22;
@@ -208,7 +209,6 @@
     zoom100: document.getElementById("btn-zoom-100"),
     zoomPct: document.getElementById("zoom-pct"),
     playPauseBtn: document.getElementById("btn-video-playpause"),
-    muteBtn: document.getElementById("btn-video-mute"),
     statusText: document.getElementById("status-bar-text"),
     controlPanel: document.getElementById("control-panel"),
     sheetClose: document.getElementById("btn-sheet-close"),
@@ -478,6 +478,7 @@
     el.btnResetSettings.disabled = !hasSettingsModified();
     el.wsResetAll.disabled = !hasAnyActiveChange();
     el.mobReset.disabled = !hasAnyActiveChange();
+    if (el.zoomOut) el.zoomOut.disabled = state.targetZoom <= MIN_ZOOM + 1e-4;
     el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
     if (el.zoomSlider && state.activeSlider !== "zoom") {
       el.zoomSlider.value = String(Math.round(zoomToSliderT(state.targetZoom) * 1000));
@@ -612,7 +613,6 @@
         el.previewWrap.classList.remove("hidden");
         el.previewMeta.textContent = `${state.filename}  (${state.srcWidth}x${state.srcHeight})  —  IMAGE`;
         state.statusText = `LOADED IMAGE: ${state.filename}`;
-        el.muteBtn.classList.add("hidden");
         if (state.mode === "workspace") enterWorkspace();
       };
       img.onerror = () => showToast("Failed to decode the selected image.");
@@ -703,10 +703,6 @@
         refreshRotatedCanvas();
       }
       el.hiddenVideo.play().catch(() => {});
-      el.muteBtn.classList.remove("hidden");
-      el.muteBtn.textContent = "Unmute";
-    } else {
-      el.muteBtn.classList.add("hidden");
     }
 
     resetZoom(true);
@@ -944,11 +940,27 @@
     if (tok.includes("\ufe0f") || tok.includes("\u200d")) return true;
     for (const ch of tok) {
       const cp = ch.codePointAt(0) || 0;
-      if (cp >= 0x1f000 || cp === 0x2b50 || cp === 0x2764 || cp === 0x2728 || cp === 0x26a1 || cp === 0x2600 || cp === 0x2615) {
+      if (
+        cp >= 0x1f000 ||
+        cp === 0x2b50 ||
+        cp === 0x2764 ||
+        cp === 0x2728 ||
+        cp === 0x26a1 ||
+        cp === 0x2600 ||
+        cp === 0x2615 ||
+        cp === 0x26bd ||
+        cp === 0x26be ||
+        cp === 0x2705 ||
+        cp === 0x274c
+      ) {
         return true;
       }
     }
     return false;
+  }
+
+  function hasAnyEmojiToken(tokens) {
+    return Array.isArray(tokens) && tokens.some(isEmojiToken);
   }
 
   function hasWideOrEmojiToken(tokens) {
@@ -2249,26 +2261,42 @@
 
   function applyCustomPixelShape() {
     const raw = el.inputCustomShape ? el.inputCustomShape.value : "";
+    const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     const tokens = parseCustomGlyphTokens(raw);
     if (!tokens.length) {
       state.settings.customPixelChars = "";
       if (el.inputCustomShape) el.inputCustomShape.value = "";
+      if (prevHadEmoji) {
+        state.settings.visionFontSize = DEFAULTS.visionFontSize;
+      }
       state.statusText = "Custom Pixel Shape restored to Default";
     } else {
       state.settings.customPixelChars = tokens.join("");
       state.settings.visionMode = true;
-      state.statusText = `Custom Pixel Shape applied: ${state.settings.customPixelChars}`;
+      if (hasAnyEmojiToken(tokens)) {
+        state.settings.visionFontSize = EMOJI_FONT_SIZE;
+        state.statusText = `Custom Pixel Shape applied (${EMOJI_FONT_SIZE}pt Emoji): ${state.settings.customPixelChars}`;
+      } else {
+        state.settings.visionFontSize = DEFAULTS.visionFontSize;
+        state.statusText = `Custom Pixel Shape applied (${DEFAULTS.visionFontSize}pt): ${state.settings.customPixelChars}`;
+      }
     }
     visionFlashCache.key = "";
+    state.mediaCacheDirty = true;
     syncUIState();
     requestRender(true);
     renderFrame();
   }
 
   function resetCustomPixelShape() {
+    const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     state.settings.customPixelChars = "";
     if (el.inputCustomShape) el.inputCustomShape.value = "";
+    if (prevHadEmoji) {
+      state.settings.visionFontSize = DEFAULTS.visionFontSize;
+    }
     visionFlashCache.key = "";
+    state.mediaCacheDirty = true;
     state.statusText = "Custom Pixel Shape restored to Default";
     syncUIState();
     requestRender(true);
@@ -3003,12 +3031,15 @@
   el.btnExportMedia.addEventListener("click", saveHighQualityMedia);
 
   el.btnResetTools.addEventListener("click", () => {
+    const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     state.settings.visionMode = DEFAULTS.visionMode;
     state.settings.flashEnabled = DEFAULTS.flashEnabled;
     state.settings.customPixelChars = DEFAULTS.customPixelChars;
+    if (prevHadEmoji) state.settings.visionFontSize = DEFAULTS.visionFontSize;
     if (el.inputCustomShape) el.inputCustomShape.value = "";
     for (const s of FLASH_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
     visionFlashCache.key = "";
+    state.mediaCacheDirty = true;
     state.statusText = "Processing tools reset to default";
     syncUIState();
     requestRender(true);
@@ -3068,6 +3099,8 @@
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
       btn.addEventListener(ev, stopHold);
     }
+    window.addEventListener("pointerup", stopHold);
+    window.addEventListener("pointercancel", stopHold);
     window.addEventListener("blur", stopHold);
 
     btn.addEventListener("click", () => {
@@ -3132,11 +3165,6 @@
       syncPlaybackButton();
     });
   }
-
-  el.muteBtn.addEventListener("click", () => {
-    el.hiddenVideo.muted = !el.hiddenVideo.muted;
-    el.muteBtn.textContent = el.hiddenVideo.muted ? "Unmute" : "Mute";
-  });
 
   // Pause rendering & video cleanly when tab goes inactive (thermal & battery optimization)
   document.addEventListener("visibilitychange", () => {

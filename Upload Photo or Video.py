@@ -26,6 +26,7 @@ TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
 FONT_SIZE = 6
+EMOJI_FONT_SIZE = 4
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -49,7 +50,7 @@ DEFAULT_FLASH_OPACITY = 0.85
 
 # Zoom limits
 DEFAULT_ZOOM = 1.00
-MIN_ZOOM = 0.25
+MIN_ZOOM = 1.00
 MAX_ZOOM = 5000.0
 Z_TEX_START = 64.0
 ZOOM_STEP = 1.22
@@ -2574,6 +2575,29 @@ def run_viewer(color_mode=True):
             reprocess_current(use_proxy=False)
             status_msg = f"Reset {key.replace('_', ' ')} to default"
 
+    def apply_custom_pixel_shape(raw_text):
+        nonlocal shape_input_text, status_msg, vision_dirty
+        prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
+        toks = parse_custom_glyph_tokens(raw_text)
+        if toks:
+            settings.custom_pixel_chars = "".join(toks)
+            settings.vision_mode = True
+            if any(_is_emoji_token(t) for t in toks):
+                settings.vision_font_size = EMOJI_FONT_SIZE
+                status_msg = f"CUSTOM PIXEL SHAPE ({EMOJI_FONT_SIZE}PT EMOJI): {settings.custom_pixel_chars}"
+            else:
+                settings.vision_font_size = FONT_SIZE
+                status_msg = f"CUSTOM PIXEL SHAPE ({FONT_SIZE}PT): {settings.custom_pixel_chars}"
+        else:
+            settings.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
+            shape_input_text = ""
+            if prev_had_emoji:
+                settings.vision_font_size = FONT_SIZE
+            status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
+        slider_visual.pop("vision_font", None)
+        view_cache.clear()
+        vision_dirty = True
+
     # Optional CLI argument auto-opens workspace
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
         load_uploaded_file(sys.argv[1], enter_workspace=True)
@@ -2671,20 +2695,14 @@ def run_viewer(color_mode=True):
                         except Exception:
                             pass
                     elif clickable_rects.get("btn_apply_shape") and clickable_rects["btn_apply_shape"].collidepoint(event.pos):
-                        toks = parse_custom_glyph_tokens(shape_input_text)
-                        if toks:
-                            settings.custom_pixel_chars = "".join(toks)
-                            settings.vision_mode = True
-                            status_msg = f"CUSTOM PIXEL SHAPE: {settings.custom_pixel_chars}"
-                        else:
-                            settings.custom_pixel_chars = ""
-                            shape_input_text = ""
-                            status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
-                        view_cache.clear()
-                        vision_dirty = True
+                        apply_custom_pixel_shape(shape_input_text)
                     elif clickable_rects.get("btn_reset_shape") and clickable_rects["btn_reset_shape"].collidepoint(event.pos):
+                        prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
                         settings.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
                         shape_input_text = ""
+                        if prev_had_emoji:
+                            settings.vision_font_size = FONT_SIZE
+                            slider_visual.pop("vision_font", None)
                         view_cache.clear()
                         vision_dirty = True
                         status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
@@ -2732,7 +2750,10 @@ def run_viewer(color_mode=True):
                         reprocess_current()
                         status_msg = "RESET CHANGES & CONTROLS TO DEFAULT"
                     elif clickable_rects.get("btn_reset_tools") and clickable_rects["btn_reset_tools"].collidepoint(event.pos):
+                        prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
                         settings.reset_tools()
+                        if prev_had_emoji:
+                            settings.vision_font_size = FONT_SIZE
                         shape_input_text = ""
                         shape_input_focused = False
                         slider_visual.clear()
@@ -2843,17 +2864,7 @@ def run_viewer(color_mode=True):
             elif event.type == pygame.KEYDOWN:
                 if screen_mode == "workspace" and shape_input_focused:
                     if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-                        toks = parse_custom_glyph_tokens(shape_input_text)
-                        if toks:
-                            settings.custom_pixel_chars = "".join(toks)
-                            settings.vision_mode = True
-                            status_msg = f"CUSTOM PIXEL SHAPE: {settings.custom_pixel_chars}"
-                        else:
-                            settings.custom_pixel_chars = ""
-                            shape_input_text = ""
-                            status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
-                        view_cache.clear()
-                        vision_dirty = True
+                        apply_custom_pixel_shape(shape_input_text)
                     elif event.key == pygame.K_BACKSPACE:
                         toks = parse_custom_glyph_tokens(shape_input_text)
                         shape_input_text = "".join(toks[:-1]) if toks else ""
@@ -3448,11 +3459,11 @@ def run_viewer(color_mode=True):
             r_fit = pygame.Rect(zs_track.right + 10, by, 48, 30)
             r_100 = pygame.Rect(r_fit.right + 6, by, 54, 30)
 
-            draw_button(screen, ui, r_zout, "-", None, "default", r_zout.collidepoint(mouse_pos))
+            draw_button(screen, ui, r_zout, "-", None, "default", r_zout.collidepoint(mouse_pos), enabled=(target_zoom > MIN_ZOOM + 1e-4))
             screen.blit(z_pct, (r_zout.right + 3 + (pct_slot_w - z_pct.get_width()) // 2, cbar.centery - z_pct.get_height() // 2))
             draw_button(screen, ui, r_zin, "+", None, "default", r_zin.collidepoint(mouse_pos))
 
-            # Logarithmic Zoom Slider (25% -> 20,000% smooth full zoom)
+            # Logarithmic Zoom Slider (100% -> 500,000% smooth full zoom)
             pygame.draw.rect(screen, COL_TRACK, zs_track, border_radius=3)
             zt = zoom_to_t(target_zoom if dragging_zoom_slider else current_zoom)
             zfw = int(round(zs_track.w * zt))
