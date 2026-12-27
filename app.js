@@ -61,7 +61,6 @@
 
   const DEFAULTS = {
     grayscale: false,
-    blackWhite: false,
     speed: 1.0,
     brightness: 0.0,
     contrast: 1.20,
@@ -77,23 +76,17 @@
     saturationBoost: 1.12,
   };
 
-  // Precomputed 256-entry tonal curves for realistic Grayscale (whitish highlights + black blacks)
-  // and punchy Black & White monochrome (deep blacks + crisp whites)
+  // Precomputed 256-entry Grayscale tone LUT:
+  // pure white -> 255, little-white -> soft off-white with subtle grayish tone,
+  // dark shadow detail visible properly, and pure blackest part anchored at 0.
   const GRAY_TONE_LUT = new Uint8Array(256);
-  const BW_TONE_LUT = new Uint8Array(256);
   for (let i = 0; i < 256; i++) {
     const u = i / 255.0;
-    const w = Math.pow(u, 0.78);
-    const toe = Math.pow(u, 1.18);
-    const lift = 1.0 - Math.pow(1.0 - u, 1.85);
-    const gy = Math.max(0, Math.min(1, (1.0 - w) * toe + w * lift));
+    const xs = Math.max(0, Math.min(1, u / 0.945));
+    const shad = 0.095 * Math.pow(xs, 0.72) * Math.pow(1.0 - xs, 2.1);
+    const midRestraint = -0.045 * Math.sin(Math.PI * Math.max(0, Math.min(1, (xs - 0.45) / 0.55))) * (1.0 - xs * xs * xs);
+    const gy = Math.max(0, Math.min(1, xs + shad + midRestraint));
     GRAY_TONE_LUT[i] = Math.round(gy * 255.0);
-
-    const p = 1.95;
-    const up = Math.pow(u, p);
-    const vp = Math.pow(1.0 - u, p);
-    const bw = Math.max(0, Math.min(1, up / Math.max(1e-8, up + vp)));
-    BW_TONE_LUT[i] = Math.round(bw * 255.0);
   }
 
   const CHANGES_SLIDERS = [
@@ -199,7 +192,6 @@
     sheetClose: document.getElementById("btn-sheet-close"),
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
-    chkBW: document.getElementById("chk-blackwhite"),
     chkVision: document.getElementById("chk-vision"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
@@ -242,7 +234,6 @@
   function hasChangesModified() {
     return (
       state.settings.grayscale !== DEFAULTS.grayscale ||
-      state.settings.blackWhite !== DEFAULTS.blackWhite ||
       state.settings.rotationSteps % 4 !== 0 ||
       CHANGES_SLIDERS.some(s => sliderIsModified(s.key))
     );
@@ -393,7 +384,6 @@
 
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
-    if (el.chkBW) el.chkBW.checked = state.settings.blackWhite;
     el.chkVision.checked = state.settings.visionMode;
     if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
     if (el.btnMaximize) {
@@ -819,7 +809,7 @@
   function processPixels(srcImageData) {
     const { data, width, height } = srcImageData;
     const s = state.settings;
-    const monoLut = s.blackWhite ? BW_TONE_LUT : (s.grayscale ? GRAY_TONE_LUT : null);
+    const monoLut = s.grayscale ? GRAY_TONE_LUT : null;
     if (
       !monoLut &&
       Math.abs(s.brightness) < 0.5 &&
@@ -1795,7 +1785,7 @@
 
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
-    const isColor = !s.grayscale && !s.blackWhite;
+    const isColor = !s.grayscale;
 
     for (let ry = 0; ry < rows; ry++) {
       for (let cx = 0; cx < cols; cx++) {
@@ -2049,12 +2039,12 @@
     g = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
     b = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
 
-    if (!s.grayscale && !s.blackWhite) {
+    if (!s.grayscale) {
       const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
       return [cr, cg, cb, Math.max(cr, cg, cb)];
     }
     const li = Math.min(255, Math.max(0, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
-    const gray = s.blackWhite ? BW_TONE_LUT[li] : GRAY_TONE_LUT[li];
+    const gray = GRAY_TONE_LUT[li];
     return [gray, gray, gray, gray];
   }
 
@@ -2179,7 +2169,7 @@
           continue;
         }
 
-        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale || s.blackWhite);
+        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale);
         const useMid = tileH < 64 && sp.midMaskCanvas;
         const srcTexW = useMid ? sp.midW : sp.texW;
         const srcTexH = useMid ? sp.midH : sp.texH;
@@ -2316,7 +2306,7 @@
     const procH = Math.max(8, Math.round(fit.h * sc));
 
     const pKey = state.isImage
-      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.blackWhite ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
+      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
       : "";
     let procData;
     if (pKey && procCache.key === pKey && procCache.data) {
@@ -2606,22 +2596,11 @@
 
   el.chkGray.addEventListener("change", () => {
     state.settings.grayscale = el.chkGray.checked;
-    if (state.settings.grayscale) state.settings.blackWhite = false;
     state.analysisDirty = true;
-    state.statusText = state.settings.grayscale ? "Grayscale Mode: ON" : "Grayscale Mode: OFF";
+    state.statusText = state.settings.grayscale ? "Grayscale: ON" : "Grayscale: OFF";
     syncUIState();
     requestRender(true);
   });
-  if (el.chkBW) {
-    el.chkBW.addEventListener("change", () => {
-      state.settings.blackWhite = el.chkBW.checked;
-      if (state.settings.blackWhite) state.settings.grayscale = false;
-      state.analysisDirty = true;
-      state.statusText = state.settings.blackWhite ? "Black & White Mode: ON" : "Black & White Mode: OFF";
-      syncUIState();
-      requestRender(true);
-    });
-  }
   el.chkVision.addEventListener("change", () => {
     state.settings.visionMode = el.chkVision.checked;
     if (state.settings.visionMode && !hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars))) {
@@ -2737,7 +2716,6 @@
 
   el.btnResetChanges.addEventListener("click", () => {
     state.settings.grayscale = DEFAULTS.grayscale;
-    state.settings.blackWhite = DEFAULTS.blackWhite;
     state.settings.rotationSteps = 0;
     for (const s of CHANGES_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
     refreshRotatedCanvas();
