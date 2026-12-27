@@ -21,7 +21,7 @@ except Exception:
 TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
-FONT_SIZE = 6
+FONT_SIZE = 4
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -34,7 +34,7 @@ DEFAULT_PLAYBACK_SPEED = 2.0
 DEFAULT_VISION_MODE = True
 
 # Zoom limits
-DEFAULT_ZOOM = 1.05
+DEFAULT_ZOOM = 1.10
 MIN_ZOOM = 0.25
 MAX_ZOOM = 200.0
 ZOOM_STEP = 1.22
@@ -323,7 +323,7 @@ def boost_color_frame(
 
 def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
     """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized 160 FPS VISION rendering."""
-    font_size = min(96, max(6, int(round(base_font_size * (max(1.0, zoom) ** 0.42)))))
+    font_size = min(96, max(4, int(round(base_font_size * (max(1.0, zoom) ** 0.42)))))
     cached = font_cache.get(font_size)
     if cached is not None:
         return cached
@@ -1017,7 +1017,18 @@ def render_workspace_media(
 ):
     """Render processed image/video (or VISION Engine) smoothly in workspace with surface caching."""
     fh, fw = proc_bgr.shape[:2]
-    fit_rect = compute_fit_rect(fw, fh, workspace_rect.inflate(-24, -24))
+    base_fit = compute_fit_rect(fw, fh, workspace_rect.inflate(-24, -24))
+    if zoom < 0.999:
+        dw = max(16, int(round(base_fit.w * zoom)))
+        dh = max(16, int(round(base_fit.h * zoom)))
+        fit_rect = pygame.Rect(
+            workspace_rect.x + (workspace_rect.w - dw) // 2,
+            workspace_rect.y + (workspace_rect.h - dh) // 2,
+            dw,
+            dh,
+        )
+    else:
+        fit_rect = base_fit
     at_pixel_limit = False
 
     if settings.vision_mode:
@@ -1150,7 +1161,7 @@ def run_viewer(color_mode=True):
         "sharpness": ("sharpness", 0.0, 2.0, False),
         "clarity": ("clarity", 0.0, 2.0, False),
         "vision_cols": ("vision_cols", 40.0, 200.0, True),
-        "vision_font": ("vision_font_size", 6.0, 18.0, True),
+        "vision_font": ("vision_font_size", 4.0, 18.0, True),
         "bright_boost": ("brightness_boost", 0.6, 2.0, False),
         "gamma": ("color_gamma", 0.4, 1.4, False),
         "sat_boost": ("saturation_boost", 0.4, 1.8, False),
@@ -1201,10 +1212,7 @@ def run_viewer(color_mode=True):
         nonlocal proc_frame, analysis_data, analysis_dirty, vision_dirty
         if raw_frame is None:
             return
-        if use_proxy and settings.vision_mode and current_zoom <= 1.08:
-            base = preview_proxy if preview_proxy is not None else raw_frame
-            src = _make_proxy(base, 480)
-        elif use_proxy and preview_proxy is not None and current_zoom <= 1.08:
+        if use_proxy and preview_proxy is not None and current_zoom <= 1.12:
             src = preview_proxy
         else:
             src = raw_frame
@@ -1384,15 +1392,20 @@ def run_viewer(color_mode=True):
         fh, fw = proc_frame.shape[:2]
         nx = max(0.0, min(1.0, (mx - last_fit_rect.x) / max(1, last_fit_rect.w)))
         ny = max(0.0, min(1.0, (my - last_fit_rect.y) / max(1, last_fit_rect.h)))
-        old_vw = fw / max(1.0, target_zoom)
-        old_vh = fh / max(1.0, target_zoom)
-        wx = target_pan_x + nx * old_vw
-        wy = target_pan_y + ny * old_vh
-        new_zoom = max(1.0, min(MAX_ZOOM, target_zoom * zoom_factor))
-        new_vw = fw / new_zoom
-        new_vh = fh / new_zoom
+        prev_zoom = target_zoom
+        new_zoom = max(MIN_ZOOM, min(MAX_ZOOM, prev_zoom * zoom_factor))
         target_zoom = new_zoom
-        target_pan_x, target_pan_y = clamp_pan(wx - nx * new_vw, wy - ny * new_vh, new_zoom, fw, fh)
+        if new_zoom <= 1.0001:
+            target_pan_x = 0.0
+            target_pan_y = 0.0
+        else:
+            old_vw = fw / max(1.0, prev_zoom)
+            old_vh = fh / max(1.0, prev_zoom)
+            wx = target_pan_x + nx * old_vw
+            wy = target_pan_y + ny * old_vh
+            new_vw = fw / new_zoom
+            new_vh = fh / new_zoom
+            target_pan_x, target_pan_y = clamp_pan(wx - nx * new_vw, wy - ny * new_vh, new_zoom, fw, fh)
 
     def zoom_to_original_100():
         nonlocal target_zoom, target_pan_x, target_pan_y
@@ -1437,7 +1450,7 @@ def run_viewer(color_mode=True):
         elif key == "vision_cols":
             settings.vision_cols = int(round(40 + t * 160))
         elif key == "vision_font":
-            settings.vision_font_size = int(round(6 + t * 12))
+            settings.vision_font_size = int(round(4 + t * 14))
         elif key == "bright_boost":
             settings.brightness_boost = 0.6 + t * 1.4
         elif key == "gamma":
@@ -1961,7 +1974,7 @@ def run_viewer(color_mode=True):
                     slider_hit_rects.pop(old_k, None)
                 eng_sliders = [
                     ("vision_cols", "VISION Grid Columns", settings.vision_cols, 40, 200, lambda v: f"{int(v)}"),
-                    ("vision_font", "VISION Font Size", settings.vision_font_size, 6, 18, lambda v: f"{int(v)}pt"),
+                    ("vision_font", "VISION Font Size", settings.vision_font_size, 4, 18, lambda v: f"{int(v)}pt"),
                     ("bright_boost", "VISION Color Boost", settings.brightness_boost, 0.6, 2.0, lambda v: f"{v:.2f}x"),
                     ("gamma", "VISION Gamma", settings.color_gamma, 0.4, 1.4, lambda v: f"{v:.2f}"),
                     ("sat_boost", "VISION Saturation", settings.saturation_boost, 0.4, 1.8, lambda v: f"{v:.2f}x"),

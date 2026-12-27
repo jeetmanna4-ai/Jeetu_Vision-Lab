@@ -4,7 +4,7 @@
 
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
-  const DEFAULT_ZOOM = 1.05;
+  const DEFAULT_ZOOM = 1.10;
   const MIN_ZOOM = 0.25;
   const MAX_ZOOM = 200.0;
   const ZOOM_STEP = 1.22;
@@ -19,7 +19,7 @@
     rotationSteps: 0,
     visionMode: true,
     visionCols: 120,
-    visionFontSize: 6,
+    visionFontSize: 4,
     brightnessBoost: 1.25,
     colorGamma: 0.82,
     saturationBoost: 1.12,
@@ -43,7 +43,7 @@
 
   const SETTINGS_SLIDERS = [
     { key: "visionCols", label: "Vision Grid Columns", min: 40, max: 200, step: 1, fmt: v => `${Math.round(v)}` },
-    { key: "visionFontSize", label: "Vision Font Size", min: 6, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
+    { key: "visionFontSize", label: "Vision Font Size", min: 4, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
     { key: "brightnessBoost", label: "Vision Color Boost", min: 0.6, max: 2.0, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
     { key: "colorGamma", label: "Vision Gamma", min: 0.4, max: 1.4, step: 0.01, fmt: v => `${v.toFixed(2)}` },
     { key: "saturationBoost", label: "Vision Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
@@ -671,8 +671,8 @@
     if (glyphAtlasCache.has(fontSize)) return glyphAtlasCache.get(fontSize);
     const probe = document.createElement("canvas").getContext("2d");
     probe.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
-    const cw = Math.max(4, Math.ceil(probe.measureText("A").width));
-    const ch = Math.max(6, Math.ceil(fontSize * 1.18));
+    const cw = Math.max(3, Math.ceil(probe.measureText("A").width));
+    const ch = Math.max(4, Math.ceil(fontSize * 1.15));
 
     const masks = [];
     const gc = document.createElement("canvas");
@@ -703,15 +703,13 @@
   function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
     const s = state.settings;
     const fontSize = forceFontSize != null
-      ? Math.min(72, Math.max(6, Math.round(forceFontSize)))
-      : Math.min(72, Math.max(6, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
+      ? Math.min(72, Math.max(4, Math.round(forceFontSize)))
+      : Math.min(72, Math.max(4, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
     const { cw, ch, masks } = getGlyphAtlas(fontSize);
     const cols = forceCols != null
       ? Math.max(16, Math.min(240, Math.round(forceCols)))
-      : (state.zoom <= 1.06
-        ? Math.max(16, Math.min(200, Math.round(s.visionCols * Math.min(1.0, targetW / 540))))
-        : Math.max(8, Math.floor(targetW / cw)));
-    const rows = (forceCols != null || state.zoom <= 1.06)
+      : Math.max(8, Math.floor(targetW / cw));
+    const rows = forceCols != null
       ? Math.max(8, Math.round((cols * procImageData.height * cw) / Math.max(1, procImageData.width * ch)))
       : Math.max(8, Math.floor(targetH / ch));
 
@@ -944,7 +942,14 @@
     const fh = rotCanvas.height || state.srcHeight;
     if (!fw || !fh) return;
 
-    const fit = getFitRect(fw, fh, cw, ch);
+    const baseFit = getFitRect(fw, fh, cw, ch);
+    const fit = state.zoom < 0.999
+      ? (() => {
+          const dw = Math.max(16, Math.round(baseFit.w * state.zoom));
+          const dh = Math.max(16, Math.round(baseFit.h * state.zoom));
+          return { x: Math.floor((cw - dw) / 2), y: Math.floor((ch - dh) / 2), w: dw, h: dh };
+        })()
+      : baseFit;
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.fillStyle = "#0f1117";
     vctx.fillRect(0, 0, cw, ch);
@@ -962,7 +967,7 @@
 
     // Choose crisp processing resolution (proxy during active slider drags, high-res on release)
     const draggingFast = Boolean(state.activeSlider || !state.isImage);
-    const maxSample = state.settings.visionMode ? (draggingFast ? 260 : 380) : (draggingFast ? 560 : 960);
+    const maxSample = state.settings.visionMode ? (draggingFast ? 360 : 520) : (draggingFast ? 640 : 1080);
     const sc = Math.min(1.0, maxSample / Math.max(fit.w, fit.h, 1));
     const procW = Math.max(8, Math.round(fit.w * sc));
     const procH = Math.max(8, Math.round(fit.h * sc));
@@ -983,8 +988,15 @@
       const { canvas: vis, outW, outH } = renderVisionSurface(procData, fit.w, fit.h);
       vctx.fillStyle = "#06080c";
       vctx.fillRect(fit.x, fit.y, fit.w, fit.h);
-      vctx.imageSmoothingEnabled = true;
-      vctx.drawImage(vis, 0, 0, outW, outH, fit.x, fit.y, fit.w, fit.h);
+      if (outW <= fit.w && outH <= fit.h) {
+        const dx = fit.x + Math.floor((fit.w - outW) / 2);
+        const dy = fit.y + Math.floor((fit.h - outH) / 2);
+        vctx.imageSmoothingEnabled = false;
+        vctx.drawImage(vis, dx, dy);
+      } else {
+        vctx.imageSmoothingEnabled = true;
+        vctx.drawImage(vis, 0, 0, outW, outH, fit.x, fit.y, fit.w, fit.h);
+      }
     } else {
       outCanvas.width = procW;
       outCanvas.height = procH;
