@@ -31,7 +31,10 @@
       return {
         tier,
         reduced,
-        idleBorderMs: 95,
+        maxParticles: 1600,
+        glyphLimit: 240,
+        introMs: 2900,
+        flashStepMs: 48,
         sampleVisionFast: 240,
         sampleVisionStill: 340,
         sampleDirectFast: 520,
@@ -42,7 +45,10 @@
       return {
         tier,
         reduced,
-        idleBorderMs: 55,
+        maxParticles: 4000,
+        glyphLimit: 520,
+        introMs: 3700,
+        flashStepMs: 32,
         sampleVisionFast: 360,
         sampleVisionStill: 520,
         sampleDirectFast: 680,
@@ -52,7 +58,10 @@
     return {
       tier,
       reduced,
-      idleBorderMs: 70,
+      maxParticles: 2800,
+      glyphLimit: 360,
+      introMs: 3400,
+      flashStepMs: 36,
       sampleVisionFast: 300,
       sampleVisionStill: 440,
       sampleDirectFast: 600,
@@ -129,10 +138,10 @@
     curVideoCanvas: null,
     videoUserPaused: false,
     wasPlayingBeforeHidden: false,
+    intro: null,
     mediaCacheDirty: true,
     cachedFit: null,
-    lastIdleBorderMs: 0,
-    lastAnimStep: 0,
+    lastFlashMs: 0,
     frameEmaMs: 8.0,
   };
 
@@ -144,10 +153,20 @@
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
-  const glitchGridCache = {
-    gridW: 0,
-    gridH: 0,
-    cells: [],
+  const visionFlashCache = {
+    key: "",
+    cols: 0,
+    rows: 0,
+    cw: 0,
+    ch: 0,
+    outW: 0,
+    outH: 0,
+    masks: null,
+    charIdx: null,
+    baseRGB: null,
+    basePixels: null,
+    outPixels: null,
+    isColor: true,
   };
 
   // DOM Refs
@@ -566,10 +585,12 @@
     el.hiddenVideo.removeAttribute("src");
     el.previewVid.pause();
     el.previewVid.removeAttribute("src");
+    state.intro = null;
     state.videoUserPaused = false;
     state.wasPlayingBeforeHidden = false;
-    state.lastAnimStep = 0;
+    state.lastFlashMs = 0;
     state.mediaCacheDirty = true;
+    visionFlashCache.key = "";
     mediaCacheCanvas.width = 0;
     mediaCacheCanvas.height = 0;
     if (state.objectUrl) {
@@ -595,6 +616,112 @@
     }
   }
 
+  function populateExplosionColors(intro) {
+    if (!intro || !rotCanvas.width || !rotCanvas.height) return;
+    const { cols, rows, count, rgb, chIdx } = intro;
+    workCanvas.width = cols;
+    workCanvas.height = rows;
+    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+    wctx.imageSmoothingEnabled = true;
+    wctx.drawImage(rotCanvas, 0, 0, rotCanvas.width, rotCanvas.height, 0, 0, cols, rows);
+    const imgData = processPixels(wctx.getImageData(0, 0, cols, rows)).data;
+    const maxSym = VISION_CHARS.length - 1;
+    const bBoost = state.settings.brightnessBoost;
+    const cGamma = state.settings.colorGamma;
+    const sBoost = state.settings.saturationBoost;
+    const useVisionTint = state.settings.visionMode;
+
+    for (let i = 0; i < count; i++) {
+      const p4 = i * 4;
+      const r0 = imgData[p4], g0 = imgData[p4 + 1], b0 = imgData[p4 + 2];
+      let cr = r0, cg = g0, cb = b0;
+      if (useVisionTint && !state.settings.grayscale) {
+        [cr, cg, cb] = boostRGB(r0, g0, b0, bBoost, cGamma, sBoost);
+      } else if (state.settings.grayscale) {
+        const y = Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0);
+        cr = cg = cb = y;
+      }
+      rgb[i * 3] = Math.max(cr, 18);
+      rgb[i * 3 + 1] = Math.max(cg, 24);
+      rgb[i * 3 + 2] = Math.max(cb, 36);
+      const lum = Math.max(cr, cg, cb);
+      chIdx[i] = Math.min(maxSym, Math.max(1, Math.round((lum / 255) * maxSym)));
+    }
+    intro.hasPixels = true;
+  }
+
+  function startSlowMoExplosion() {
+    if (!rotCanvas.width || !rotCanvas.height) {
+      state.intro = null;
+      return;
+    }
+    PERF = getPerfProfile();
+    const targetCount = PERF.maxParticles;
+    const aspect = rotCanvas.width / Math.max(1, rotCanvas.height);
+    const cols = Math.max(28, Math.min(104, Math.round(Math.sqrt(targetCount * aspect))));
+    const rows = Math.max(18, Math.min(76, Math.round(cols / Math.max(0.25, aspect))));
+    const count = cols * rows;
+
+    const u = new Float32Array(count);
+    const v = new Float32Array(count);
+    const vx = new Float32Array(count);
+    const vy = new Float32Array(count);
+    const vz = new Float32Array(count);
+    const curl = new Float32Array(count);
+    const rgb = new Uint8Array(count * 3);
+    const chIdx = new Uint8Array(count);
+    const isGlyph = new Uint8Array(count);
+    const glyphProb = Math.min(0.42, PERF.glyphLimit / Math.max(1, count));
+
+    let seed = 0x51a7c3;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        const nu = (c + 0.5) / cols;
+        const nv = (r + 0.5) / rows;
+        u[i] = nu;
+        v[i] = nv;
+        isGlyph[i] = nextRand() < glyphProb ? 1 : 0;
+
+        const dx = nu - 0.5;
+        const dy = nv - 0.5;
+        const baseAng = Math.atan2(dy, dx) + (nextRand() - 0.5) * 0.90;
+        const dist = Math.hypot(dx, dy);
+        const mag = 0.45 + nextRand() * 0.95 + dist * 0.48;
+        vx[i] = Math.cos(baseAng) * mag;
+        vy[i] = Math.sin(baseAng) * mag;
+        vz[i] = (nextRand() - 0.35) * 1.55;
+        curl[i] = (nextRand() - 0.5) * 0.65;
+      }
+    }
+
+    const intro = {
+      active: true,
+      hasPixels: false,
+      startMs: performance.now(),
+      durationMs: PERF.introMs,
+      count,
+      cols,
+      rows,
+      u,
+      v,
+      vx,
+      vy,
+      vz,
+      curl,
+      rgb,
+      chIdx,
+      isGlyph,
+    };
+    populateExplosionColors(intro);
+    state.intro = intro;
+  }
+
   function enterWorkspace() {
     state.mode = "workspace";
     el.uploadScreen.classList.remove("active");
@@ -606,7 +733,9 @@
     state.videoUserPaused = false;
     state.lastVideoTime = -1;
     state.mediaCacheDirty = true;
+    visionFlashCache.key = "";
 
+    let hasInitialPixels = true;
     if (!state.isImage && state.objectUrl) {
       el.hiddenVideo.src = state.objectUrl;
       el.hiddenVideo.loop = true;
@@ -618,6 +747,7 @@
         origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.previewVid, 0, 0, state.srcWidth, state.srcHeight);
         refreshRotatedCanvas();
       } else {
+        hasInitialPixels = false;
         origCanvas.width = state.srcWidth;
         origCanvas.height = state.srcHeight;
         refreshRotatedCanvas();
@@ -633,6 +763,10 @@
     state.analysisDirty = true;
     state.sheetOpen = false;
     el.controlPanel.classList.remove("sheet-open");
+    startSlowMoExplosion();
+    if (!hasInitialPixels && state.intro) {
+      state.intro.hasPixels = false;
+    }
     syncUIState();
     resizeCanvasToViewport();
     requestRender(true);
@@ -879,8 +1013,90 @@
     return entry;
   }
 
-  function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
+  function computeLetterFlash(u, v, tSec) {
+    // Ongoing forked diagonal lightning waves sweeping across Vision characters
+    const jag1 = 0.068 * Math.sin(v * 23.0 - tSec * 4.2) + 0.032 * Math.cos(u * 37.0 + tSec * 5.6);
+    const p1 = ((u * 0.78 + v * 0.58 - tSec * 0.32 + jag1) % 1.0 + 1.0) % 1.0;
+    const d1 = Math.abs(p1 - 0.5);
+    let bolt1 = 0.0;
+    if (d1 < 0.048) {
+      const k1 = 1.0 - d1 / 0.048;
+      const surge1 = 0.45 + 0.55 * Math.max(0.0, Math.sin(tSec * 2.1 + u * 2.0));
+      bolt1 = k1 * k1 * k1 * surge1;
+    }
+
+    const jag2 = 0.055 * Math.cos(u * 29.0 - tSec * 4.8) - 0.028 * Math.sin(v * 33.0 + tSec * 3.9);
+    const p2 = ((u * 0.62 - v * 0.82 + tSec * 0.24 + jag2) % 1.0 + 1.0) % 1.0;
+    const d2 = Math.abs(p2 - 0.5);
+    let bolt2 = 0.0;
+    if (d2 < 0.038) {
+      const k2 = 1.0 - d2 / 0.038;
+      const s2raw = Math.max(0.0, Math.sin(tSec * 2.7 + 1.1));
+      bolt2 = k2 * k2 * k2 * Math.pow(s2raw, 1.4) * 0.85;
+    }
+
+    return Math.min(1.0, bolt1 + bolt2);
+  }
+
+  function applyFlashToVisionBuffer(vc, nowMs) {
+    const { cols, rows, cw, ch, outW, outH, masks, charIdx, baseRGB, basePixels, outPixels, isColor } = vc;
+    outPixels.set(basePixels);
+    const tSec = nowMs * 0.001;
+    const invCols = 1.0 / Math.max(1, cols);
+    const invRows = 1.0 / Math.max(1, rows);
+
+    for (let ry = 0; ry < rows; ry++) {
+      const v = (ry + 0.5) * invRows;
+      const baseY = ry * ch;
+      for (let cx = 0; cx < cols; cx++) {
+        const ci = ry * cols + cx;
+        const cId = charIdx[ci];
+        if (cId === 0) continue; // Keep space cells untouched
+        const u = (cx + 0.5) * invCols;
+        const flash = computeLetterFlash(u, v, tSec);
+        if (flash <= 0.015) continue;
+
+        const r3 = ci * 3;
+        const cr = baseRGB[r3];
+        const cg = baseRGB[r3 + 1];
+        const cb = baseRGB[r3 + 2];
+
+        let fr, fg, fb;
+        if (isColor) {
+          const mix = flash * 0.68;
+          const gain = 1.0 + flash * 0.58;
+          fr = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 232 * mix));
+          fg = Math.min(255, Math.round(cg * gain * (1.0 - mix) + 247 * mix));
+          fb = Math.min(255, Math.round(cb * gain * (1.0 - mix) + 255 * mix));
+        } else {
+          const mix = flash * 0.65;
+          const gain = 1.0 + flash * 0.55;
+          const lumF = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 255 * mix));
+          fr = fg = fb = lumF;
+        }
+
+        const mask = masks[cId];
+        const baseX = cx * cw;
+        for (let my = 0; my < ch; my++) {
+          const dstRow = ((baseY + my) * outW + baseX) * 4;
+          const mRow = my * cw;
+          for (let mx = 0; mx < cw; mx++) {
+            const m = mask[mRow + mx];
+            if (m > 0) {
+              const di = dstRow + mx * 4;
+              outPixels[di] = (fr * m) >> 8;
+              outPixels[di + 1] = (fg * m) >> 8;
+              outPixels[di + 2] = (fb * m) >> 8;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null, applyFlash = null, nowMs = performance.now()) {
     const s = state.settings;
+    const liveFlash = applyFlash !== null ? applyFlash : (forceCols == null);
     const fontSize = forceFontSize != null
       ? Math.min(72, Math.max(4, Math.round(forceFontSize)))
       : Math.min(72, Math.max(4, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
@@ -892,7 +1108,6 @@
       ? Math.max(8, Math.round((cols * procImageData.height * cw) / Math.max(1, procImageData.width * ch)))
       : Math.max(8, Math.floor(targetH / ch));
 
-    // Downsample procImageData to (cols x rows) grid
     const gridW = cols;
     const gridH = rows;
     workCanvas.width = procImageData.width;
@@ -916,10 +1131,14 @@
 
     const maxIdx = VISION_CHARS.length - 1;
     const isColor = !s.grayscale;
+    const cellCount = rows * cols;
+    const charIdxArr = liveFlash ? new Uint8Array(cellCount) : null;
+    const baseRGBArr = liveFlash ? new Uint8Array(cellCount * 3) : null;
 
     for (let ry = 0; ry < rows; ry++) {
       for (let cx = 0; cx < cols; cx++) {
-        const si = (ry * cols + cx) * 4;
+        const ci = ry * cols + cx;
+        const si = ci * 4;
         const r0 = gridData[si];
         const g0 = gridData[si + 1];
         const b0 = gridData[si + 2];
@@ -934,8 +1153,14 @@
           cr = cg = cb = gray;
         }
 
-        const charIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
-        const mask = masks[charIdx];
+        const cId = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
+        if (liveFlash) {
+          charIdxArr[ci] = cId;
+          baseRGBArr[ci * 3] = cr;
+          baseRGBArr[ci * 3 + 1] = cg;
+          baseRGBArr[ci * 3 + 2] = cb;
+        }
+        const mask = masks[cId];
 
         const baseY = ry * ch;
         const baseX = cx * cw;
@@ -960,8 +1185,59 @@
       }
     }
 
+    if (liveFlash) {
+      visionFlashCache.key = `${targetW}x${targetH}`;
+      visionFlashCache.cols = cols;
+      visionFlashCache.rows = rows;
+      visionFlashCache.cw = cw;
+      visionFlashCache.ch = ch;
+      visionFlashCache.outW = outW;
+      visionFlashCache.outH = outH;
+      visionFlashCache.masks = masks;
+      visionFlashCache.charIdx = charIdxArr;
+      visionFlashCache.baseRGB = baseRGBArr;
+      visionFlashCache.basePixels = new Uint8ClampedArray(dst);
+      visionFlashCache.outPixels = dst;
+      visionFlashCache.isColor = isColor;
+      applyFlashToVisionBuffer(visionFlashCache, nowMs);
+      state.lastFlashMs = nowMs;
+    }
+
     actx.putImageData(destImg, 0, 0);
     return { canvas: visionCanvas, outW, outH };
+  }
+
+  function blitVisionCanvasToMediaCache(fit, visObj) {
+    const mctx = mediaCacheCanvas.getContext("2d");
+    mctx.fillStyle = "#06080c";
+    mctx.fillRect(0, 0, fit.w, fit.h);
+    if (visObj.outW <= fit.w && visObj.outH <= fit.h) {
+      const dx = Math.floor((fit.w - visObj.outW) / 2);
+      const dy = Math.floor((fit.h - visObj.outH) / 2);
+      mctx.imageSmoothingEnabled = false;
+      mctx.drawImage(visObj.canvas, dx, dy);
+    } else {
+      mctx.imageSmoothingEnabled = true;
+      mctx.drawImage(visObj.canvas, 0, 0, visObj.outW, visObj.outH, 0, 0, fit.w, fit.h);
+    }
+  }
+
+  function updateVisionFlashOnly(fit, nowMs) {
+    if (!visionFlashCache.basePixels || visionFlashCache.key !== `${fit.w}x${fit.h}`) return false;
+    visionCanvas.width = visionFlashCache.outW;
+    visionCanvas.height = visionFlashCache.outH;
+    const actx = visionCanvas.getContext("2d");
+    const destImg = actx.createImageData(visionFlashCache.outW, visionFlashCache.outH);
+    visionFlashCache.outPixels = destImg.data;
+    applyFlashToVisionBuffer(visionFlashCache, nowMs);
+    actx.putImageData(destImg, 0, 0);
+    if (mediaCacheCanvas.width !== fit.w || mediaCacheCanvas.height !== fit.h) {
+      mediaCacheCanvas.width = fit.w;
+      mediaCacheCanvas.height = fit.h;
+    }
+    blitVisionCanvasToMediaCache(fit, { canvas: visionCanvas, outW: visionFlashCache.outW, outH: visionFlashCache.outH });
+    state.lastFlashMs = nowMs;
+    return true;
   }
 
   function updateAnalysis(procImageData) {
@@ -1079,145 +1355,7 @@
     renderQueued = true;
   }
 
-  // Internal image-coordinate pixelated glitch cutout mask (eats irregular chunks inward to true transparency)
-  function hashBorderCell(gx, gy, seed) {
-    let h = (Math.imul(gx | 0, 374761393) ^ Math.imul(gy | 0, 668265263) ^ (seed | 0)) >>> 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-  }
-
-  function ensureInternalGlitchGrid(fw, fh) {
-    const aspect = fw / Math.max(1, fh);
-    const base = 76;
-    const gridW = Math.max(24, Math.min(180, aspect >= 1 ? Math.round(base * aspect) : base));
-    const gridH = Math.max(24, Math.min(180, aspect >= 1 ? base : Math.round(base / aspect)));
-    if (glitchGridCache.gridW === gridW && glitchGridCache.gridH === gridH && glitchGridCache.cells.length) {
-      return glitchGridCache;
-    }
-
-    const seed = (Math.imul(gridW, 73856093) ^ Math.imul(gridH, 19349663) ^ 0x9e3779b9) >>> 0;
-    const waveAt = (normPos, phaseShift) => {
-      const a = Math.sin(normPos * Math.PI * 6.0 + phaseShift);
-      const b = Math.sin(normPos * Math.PI * 14.0 + phaseShift * 1.7 + 1.1);
-      const c = Math.cos(normPos * Math.PI * 24.0 - phaseShift * 0.9);
-      return a * 0.55 + b * 0.30 + c * 0.15;
-    };
-
-    const cells = [];
-    for (let gy = 0; gy < gridH; gy++) {
-      for (let gx = 0; gx < gridW; gx++) {
-        const dxEdge = Math.min(gx, gridW - 1 - gx);
-        const dyEdge = Math.min(gy, gridH - 1 - gy);
-        const dIn = Math.min(dxEdge, dyEdge);
-        if (dIn >= 4) continue; // Interior media (>90%) remains completely untouched
-
-        const uRaw = (gx + 0.5) / gridW;
-        const vRaw = (gy + 0.5) / gridH;
-        const onHoriz = Math.abs(uRaw - 0.5) <= Math.abs(vRaw - 0.5);
-        const sideWave = onHoriz
-          ? waveAt(uRaw, vRaw < 0.5 ? 0.4 : 2.9)
-          : waveAt(vRaw, uRaw < 0.5 ? 1.5 : 4.1);
-
-        const h1 = hashBorderCell(gx, gy, seed);
-        const h2 = hashBorderCell(gx + 17, gy - 31, seed ^ 0x51f29a);
-        const h3 = hashBorderCell(gx * 2 - 5, gy * 3 + 7, seed ^ 0x2c1b3c);
-
-        const cornerBump = (dxEdge < 2 && dyEdge < 2) ? 0.65 : 0.0;
-        const eatDepth = Math.max(0.85, Math.min(3.45, 2.05 + sideWave * 0.85 + (h2 - 0.5) * 0.85 + cornerBump));
-
-        let eaten = false;
-        let toggleOnGlitch = false;
-        if (dIn < eatDepth) {
-          if (dIn >= 0.75 && dIn > eatDepth - 0.75 && h2 > 0.72) {
-            eaten = false;
-            toggleOnGlitch = h1 < 0.45;
-          } else {
-            eaten = true;
-            toggleOnGlitch = dIn > eatDepth - 0.9 && h1 < 0.35;
-          }
-        } else if (dIn <= eatDepth + 1.0 && h1 < 0.145) {
-          eaten = true;
-          toggleOnGlitch = true;
-        }
-
-        if (!eaten && !toggleOnGlitch) continue;
-        cells.push({
-          gx,
-          gy,
-          u0: gx / gridW,
-          v0: gy / gridH,
-          u1: (gx + 1) / gridW,
-          v1: (gy + 1) / gridH,
-          baseEaten: eaten,
-          toggle: toggleOnGlitch,
-          glitchSlot: Math.floor(h3 * 24) % 24,
-          shiftX: (onHoriz ? 0 : (gx < gridW / 2 ? 1 : -1)) / gridW,
-          shiftY: (onHoriz ? (gy < gridH / 2 ? 1 : -1) : 0) / gridH,
-        });
-      }
-    }
-
-    glitchGridCache.gridW = gridW;
-    glitchGridCache.gridH = gridH;
-    glitchGridCache.cells = cells;
-    return glitchGridCache;
-  }
-
-  function applyInternalGlitchCutout(mctx, sx, sy, sw, sh, fitW, fitH, fw, fh, animStep) {
-    const grid = ensureInternalGlitchGrid(fw, fh);
-    const padU = 2.0 / grid.gridW;
-    const padV = 2.0 / grid.gridH;
-    const vsx0 = sx / fw - padU;
-    const vsx1 = (sx + sw) / fw + padU;
-    const vsy0 = sy / fh - padV;
-    const vsy1 = (sy + sh) / fh + padV;
-
-    // Fast skip when zoomed deep inside the center interior of the media
-    if (vsx0 > 4.2 / grid.gridW && vsx1 < 1.0 - 4.2 / grid.gridW && vsy0 > 4.2 / grid.gridH && vsy1 < 1.0 - 4.2 / grid.gridH) {
-      return;
-    }
-
-    const animate = animStep > 0;
-    const gA = (animStep * 7 + 3) % 24;
-    const gB = (animStep * 13 + 11) % 24;
-    const gC = (animStep * 19 + 5) % 24;
-    const scaleX = fitW / sw;
-    const scaleY = fitH / sh;
-
-    mctx.save();
-    mctx.globalCompositeOperation = "destination-out";
-    mctx.fillStyle = "#000000";
-
-    for (let i = 0; i < grid.cells.length; i++) {
-      const c = grid.cells[i];
-      if (c.u1 < vsx0 || c.u0 > vsx1 || c.v1 < vsy0 || c.v0 > vsy1) continue;
-
-      let eaten = c.baseEaten;
-      let u0 = c.u0, v0 = c.v0, u1 = c.u1, v1 = c.v1;
-      if (animate && c.toggle) {
-        const hit = c.glitchSlot === gA || c.glitchSlot === gB || c.glitchSlot === gC;
-        if (hit) {
-          if (c.glitchSlot === gB) {
-            eaten = !eaten;
-          } else if (eaten) {
-            u0 += c.shiftX; u1 += c.shiftX;
-            v0 += c.shiftY; v1 += c.shiftY;
-          }
-        }
-      }
-      if (!eaten) continue;
-
-      const rx0 = Math.floor((u0 * fw - sx) * scaleX);
-      const ry0 = Math.floor((v0 * fh - sy) * scaleY);
-      const rx1 = Math.ceil((u1 * fw - sx) * scaleX);
-      const ry1 = Math.ceil((v1 * fh - sy) * scaleY);
-      if (rx1 <= 0 || ry1 <= 0 || rx0 >= fitW || ry0 >= fitH) continue;
-      mctx.fillRect(rx0, ry0, Math.max(1, rx1 - rx0), Math.max(1, ry1 - ry0));
-    }
-    mctx.restore();
-  }
-
-  function rebuildMediaCache(fit, cw, ch, fw, fh, animStep = 0) {
+  function rebuildMediaCache(fit, cw, ch, fw, fh, nowMs = performance.now()) {
     let sx = 0, sy = 0, sw = fw, sh = fh;
     if (state.zoom > 1.001) {
       sw = Math.max(1, fw / state.zoom);
@@ -1258,29 +1396,104 @@
     outCanvas.getContext("2d").putImageData(procData, 0, 0);
 
     if (state.settings.visionMode) {
-      const { canvas: vis, outW, outH } = renderVisionSurface(procData, fit.w, fit.h);
-      mctx.fillStyle = "#06080c";
-      mctx.fillRect(0, 0, fit.w, fit.h);
-      if (outW <= fit.w && outH <= fit.h) {
-        const dx = Math.floor((fit.w - outW) / 2);
-        const dy = Math.floor((fit.h - outH) / 2);
-        mctx.imageSmoothingEnabled = false;
-        mctx.drawImage(vis, dx, dy);
-      } else {
-        mctx.imageSmoothingEnabled = true;
-        mctx.drawImage(vis, 0, 0, outW, outH, 0, 0, fit.w, fit.h);
-      }
+      const visObj = renderVisionSurface(procData, fit.w, fit.h, null, null, true, nowMs);
+      blitVisionCanvasToMediaCache(fit, visObj);
     } else {
+      visionFlashCache.key = "";
       mctx.imageSmoothingEnabled = state.zoom < 4.0;
       mctx.drawImage(outCanvas, 0, 0, fit.w, fit.h);
     }
 
-    // Carve transparent irregular glitch blocks directly into image coordinates (scales with zoom & pan)
-    applyInternalGlitchCutout(mctx, sx, sy, sw, sh, fit.w, fit.h, fw, fh, animStep);
-
     state.mediaCacheDirty = false;
-    state.lastAnimStep = animStep;
     state.cachedFit = { w: fit.w, h: fit.h };
+  }
+
+  function drawSlowMoExplosion(vctx, fit, cw, ch, nowMs) {
+    const intro = state.intro;
+    if (!intro || !intro.active) return false;
+    const elapsed = Math.max(0, nowMs - intro.startMs);
+    const p = Math.min(1.0, elapsed / intro.durationMs);
+
+    // Slow-motion bullet-time curve: energetic burst -> suspended float -> smooth reassembly
+    let amp;
+    if (p < 0.38) {
+      const t = p / 0.38;
+      amp = 1.0 - Math.pow(1.0 - t, 4);
+    } else if (p < 0.50) {
+      const t = (p - 0.38) / 0.12;
+      amp = 1.0 + 0.04 * Math.sin(t * Math.PI);
+    } else {
+      const t = (p - 0.50) / 0.50;
+      const easeInOut = t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+      amp = Math.max(0.0, 1.0 - easeInOut);
+    }
+
+    const spread = Math.min(cw, ch) * 0.58 * amp;
+    const swirlAmt = Math.sin(p * Math.PI) * 0.42;
+
+    if (p >= 0.80 && mediaCacheCanvas.width > 0) {
+      const rev = Math.min(1.0, (p - 0.80) / 0.20);
+      vctx.save();
+      vctx.globalAlpha = rev * rev;
+      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+      vctx.restore();
+    }
+
+    const cellW = fit.w / Math.max(1, intro.cols);
+    const cellH = fit.h / Math.max(1, intro.rows);
+    const basePx = Math.max(2.0, Math.min(5.2, Math.min(cellW, cellH) * 0.82));
+    const count = intro.count;
+    const tSec = nowMs * 0.001;
+
+    vctx.save();
+    const glyphFont = `${Math.max(8, Math.round(basePx * (2.1 + amp * 1.4)))}px Consolas, "Courier New", monospace`;
+    vctx.font = `bold ${glyphFont}`;
+    vctx.textAlign = "center";
+    vctx.textBaseline = "middle";
+
+    for (let i = 0; i < count; i++) {
+      const nu = intro.u[i];
+      const nv = intro.v[i];
+      const hx = fit.x + nu * fit.w;
+      const hy = fit.y + nv * fit.h;
+      const angOff = intro.curl[i] * swirlAmt;
+      const ca = Math.cos(angOff), sa = Math.sin(angOff);
+      const rvx = intro.vx[i] * ca - intro.vy[i] * sa;
+      const rvy = intro.vx[i] * sa + intro.vy[i] * ca;
+
+      const px = hx + rvx * spread;
+      const py = hy + rvy * spread;
+      if (px < -24 || px > cw + 24 || py < -24 || py > ch + 24) continue;
+
+      let r = intro.rgb[i * 3], g = intro.rgb[i * 3 + 1], b = intro.rgb[i * 3 + 2];
+      const depthScale = Math.max(0.45, Math.min(2.6, 1.0 + intro.vz[i] * amp * 0.85));
+      const sz = basePx * (0.85 + 0.55 * amp) * depthScale;
+
+      if (intro.isGlyph[i]) {
+        const fl = state.settings.visionMode ? computeLetterFlash(nu, nv, tSec) : 0.0;
+        if (fl > 0.04) {
+          const mx = fl * 0.65;
+          r = Math.min(255, Math.round(r * (1.0 - mx) + 235 * mx));
+          g = Math.min(255, Math.round(g * (1.0 - mx) + 248 * mx));
+          b = Math.min(255, Math.round(b * (1.0 - mx) + 255 * mx));
+        }
+        vctx.fillStyle = `rgb(${r},${g},${b})`;
+        vctx.globalAlpha = Math.max(0.35, 0.96 - (p > 0.86 ? (p - 0.86) * 6.5 : 0));
+        vctx.fillText(VISION_CHARS[intro.chIdx[i]], px, py);
+      } else {
+        vctx.fillStyle = `rgb(${r},${g},${b})`;
+        vctx.globalAlpha = Math.max(0.28, (0.90 - amp * 0.15) * (p > 0.86 ? Math.max(0, 1.0 - (p - 0.86) * 7.0) : 1.0));
+        vctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz);
+      }
+    }
+    vctx.restore();
+
+    if (p >= 1.0) {
+      state.intro = null;
+      state.mediaCacheDirty = true;
+      return false;
+    }
+    return true;
   }
 
   function renderFrame(nowMs = performance.now()) {
@@ -1329,12 +1542,9 @@
       }
     }
 
-    const videoPlaying = !state.isImage && !el.hiddenVideo.paused && !el.hiddenVideo.ended;
-    const animStep = state.isImage
-      ? 0
-      : Math.max(1, Math.floor((Number.isFinite(el.hiddenVideo.currentTime) ? el.hiddenVideo.currentTime : nowMs * 0.001) * 9.0) + 1);
-    const animChanged = !state.isImage && videoPlaying && animStep !== state.lastAnimStep;
-    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || animChanged;
+    const introActive = Boolean(state.intro && state.intro.active);
+    const flashDue = state.settings.visionMode && (nowMs - state.lastFlashMs >= PERF.flashStepMs);
+    const needDraw = renderQueued || state.lastHighResForce || introActive || videoAdvanced || flashDue;
     if (!needDraw) return;
 
     renderQueued = false;
@@ -1353,16 +1563,26 @@
         })()
       : baseFit;
 
-    if (state.mediaCacheDirty || animChanged || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h) {
-      rebuildMediaCache(fit, cw, ch, fw, fh, animStep);
+    const fullRebuildNeeded = state.mediaCacheDirty || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h;
+    if (fullRebuildNeeded) {
+      rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
+    } else if (flashDue && state.settings.visionMode) {
+      if (!updateVisionFlashOnly(fit, nowMs)) {
+        rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
+      }
     }
 
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
-    if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+
+    if (introActive) {
+      const stillRunning = drawSlowMoExplosion(vctx, fit, cw, ch, nowMs);
+      if (!stillRunning && mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+        vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+      }
+    } else if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
       vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
     }
-    state.lastIdleBorderMs = nowMs;
 
     // Subtle adaptive frame-time monitor for thermal protection
     const dt = performance.now() - tStart;
@@ -1593,7 +1813,7 @@
 
     if (state.settings.visionMode) {
       const hqFont = Math.max(16, Math.min(32, Math.round(state.settings.visionFontSize * 2.5)));
-      const { canvas: vis, outW, outH } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols);
+      const { canvas: vis, outW, outH } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols, false);
       targetCanvas.width = outW;
       targetCanvas.height = outH;
       const tctx = targetCanvas.getContext("2d");
@@ -2339,6 +2559,9 @@
         origCanvas.height = state.srcHeight;
         origCanvas.getContext("2d", { willReadFrequently: true }).drawImage(el.hiddenVideo, 0, 0, state.srcWidth, state.srcHeight);
         refreshRotatedCanvas();
+        if (state.intro && !state.intro.hasPixels) {
+          populateExplosionColors(state.intro);
+        }
         state.lastVideoTime = el.hiddenVideo.currentTime;
         state.mediaCacheDirty = true;
         requestRender(true);

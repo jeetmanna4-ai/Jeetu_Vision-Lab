@@ -370,6 +370,28 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
     return font_cache[font_size]
 
 
+def compute_letter_flash_grid(cols, rows, t_sec):
+    """Compute ongoing forked electric lightning wave intensities across the glyph grid."""
+    u = ((np.arange(cols, dtype=np.float32) + 0.5) / max(1, cols))[None, :]
+    v = ((np.arange(rows, dtype=np.float32) + 0.5) / max(1, rows))[:, None]
+
+    jag1 = 0.068 * np.sin(v * 23.0 - t_sec * 4.2) + 0.032 * np.cos(u * 37.0 + t_sec * 5.6)
+    p1 = (u * 0.78 + v * 0.58 - t_sec * 0.32 + jag1) % 1.0
+    d1 = np.abs(p1 - 0.5)
+    k1 = np.clip(1.0 - d1 / 0.048, 0.0, 1.0)
+    surge1 = 0.45 + 0.55 * np.maximum(0.0, np.sin(t_sec * 2.1 + u * 2.0))
+    bolt1 = (k1 * k1 * k1) * surge1
+
+    jag2 = 0.055 * np.cos(u * 29.0 - t_sec * 4.8) - 0.028 * np.sin(v * 33.0 + t_sec * 3.9)
+    p2 = (u * 0.62 - v * 0.82 + t_sec * 0.24 + jag2) % 1.0
+    d2 = np.abs(p2 - 0.5)
+    k2 = np.clip(1.0 - d2 / 0.038, 0.0, 1.0)
+    surge2 = max(0.0, math.sin(t_sec * 2.7 + 1.1)) ** 1.4
+    bolt2 = (k2 * k2 * k2) * (0.85 * surge2)
+
+    return np.minimum(1.0, bolt1 + bolt2).astype(np.float32)
+
+
 def render_vision_frame(
     frame,
     surface,
@@ -383,52 +405,102 @@ def render_vision_frame(
     pan_y=0.0,
     base_font_size=FONT_SIZE,
     boost_params=None,
+    anim_time=0.0,
+    apply_flash=True,
+    view_cache=None,
 ):
-    """Render a BGR OpenCV frame as vectorized crisp VISION art at 160+ FPS."""
-    fh, fw = frame.shape[:2]
+    """Render a BGR OpenCV frame as vectorized crisp VISION art with ongoing lightning letter flash."""
     win_w, win_h = surface.get_size()
     _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size)
+    cols = max(8, win_w // cell_w) if (zoom <= 1.001 and base_cols <= 0) else (base_cols if zoom <= 1.001 else max(1, win_w // cell_w))
+    rows = max(8, win_h // cell_h) if (zoom <= 1.001 and base_rows <= 0) else (base_rows if zoom <= 1.001 else max(1, win_h // cell_h))
 
-    if zoom <= 1.001:
-        cols = max(8, win_w // cell_w) if base_cols <= 0 else base_cols
-        rows = max(8, win_h // cell_h) if base_rows <= 0 else base_rows
-        view = frame
-        at_pixel_limit = False
-    else:
-        cols = max(1, win_w // cell_w)
-        rows = max(1, win_h // cell_h)
-        vw = fw / zoom
-        vh = fh / zoom
-        at_pixel_limit = vw < 1.0 or vh < 1.0
-        x1 = max(0, min(fw - 1, int(round(pan_x))))
-        y1 = max(0, min(fh - 1, int(round(pan_y))))
-        x2 = min(fw, max(x1 + 1, int(round(pan_x + vw))))
-        y2 = min(fh, max(y1 + 1, int(round(pan_y + vh))))
-        view = frame[y1:y2, x1:x2]
-
-    interp = (
-        cv2.INTER_LANCZOS4
-        if (view.shape[1] < cols or view.shape[0] < rows)
-        else cv2.INTER_AREA
+    bkey = (
+        id(frame),
+        bool(color_mode),
+        round(zoom, 4),
+        round(pan_x, 2),
+        round(pan_y, 2),
+        cols,
+        rows,
+        cell_w,
+        cell_h,
+        tuple(boost_params) if boost_params else None,
     )
-    small = cv2.resize(view, (cols, rows), interpolation=interp)
 
-    if color_mode:
-        b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
-        rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
-        color_grid = rgb.astype(np.uint16)
+    cached_base = view_cache.get("vision_base") if view_cache is not None else None
+    if cached_base is not None and cached_base["key"] == bkey:
+        color_grid = cached_base["color_grid"]
+        idx_grid = cached_base["idx_grid"]
+        base_img = cached_base["base_img"]
+        at_pixel_limit = cached_base["limit"]
     else:
-        raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-        color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+        fh, fw = frame.shape[:2]
+        if zoom <= 1.001:
+            view = frame
+            at_pixel_limit = False
+        else:
+            vw = fw / zoom
+            vh = fh / zoom
+            at_pixel_limit = vw < 1.0 or vh < 1.0
+            x1 = max(0, min(fw - 1, int(round(pan_x))))
+            y1 = max(0, min(fh - 1, int(round(pan_y))))
+            x2 = min(fw, max(x1 + 1, int(round(pan_x + vw))))
+            y2 = min(fh, max(y1 + 1, int(round(pan_y + vh))))
+            view = frame[y1:y2, x1:x2]
 
-    max_index = len(vision_chars) - 1
-    idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+        interp = (
+            cv2.INTER_LANCZOS4
+            if (view.shape[1] < cols or view.shape[0] < rows)
+            else cv2.INTER_AREA
+        )
+        small = cv2.resize(view, (cols, rows), interpolation=interp)
 
-    # Vectorized composite of all (rows x cols) colored anti-aliased glyphs in one pass
-    cell_masks = glyph_masks[idx_grid]                                  # (rows, cols, cell_h, cell_w)
-    lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
-    out_img = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+        if color_mode:
+            b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
+            rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
+            color_grid = rgb.astype(np.uint16)
+        else:
+            raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+            color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+
+        max_index = len(vision_chars) - 1
+        idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+        cell_masks = glyph_masks[idx_grid]
+        lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :]) >> 8
+        base_img = lit.transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+        if view_cache is not None:
+            view_cache["vision_base"] = {
+                "key": bkey,
+                "color_grid": color_grid,
+                "idx_grid": idx_grid,
+                "base_img": base_img,
+                "limit": at_pixel_limit,
+            }
+
+    if apply_flash:
+        out_img = base_img.copy()
+        flash_map = compute_letter_flash_grid(cols, rows, float(anim_time))
+        ar, ac = np.nonzero((flash_map > 0.015) & (idx_grid > 0))
+        if ar.size > 0:
+            fl = flash_map[ar, ac][:, None]
+            base_c = color_grid[ar, ac].astype(np.float32)
+            if color_mode:
+                mix = fl * 0.68
+                gain = 1.0 + fl * 0.58
+                target = np.array([232.0, 247.0, 255.0], dtype=np.float32)[None, :]
+                fc = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255).astype(np.uint16)
+            else:
+                mix = fl * 0.65
+                gain = 1.0 + fl * 0.55
+                fc = np.clip(base_c * gain * (1.0 - mix) + 255.0 * mix, 0, 255).astype(np.uint16)
+            act_masks = glyph_masks[idx_grid[ar, ac]]
+            lit_cells = ((act_masks[:, :, :, None] * fc[:, None, None, :]) >> 8).astype(np.uint8)
+            out_tiles = out_img.reshape(rows, cell_h, cols, cell_w, 3)
+            out_tiles[ar, :, ac, :, :] = lit_cells
+    else:
+        out_img = base_img
 
     surface.fill((6, 8, 12))
     ox = max(0, (win_w - cols * cell_w) // 2)
@@ -1146,147 +1218,110 @@ def compute_fit_rect(fw, fh, box_rect):
     return pygame.Rect(box_rect.x + (box_rect.w - dw) // 2, box_rect.y + (box_rect.h - dh) // 2, dw, dh)
 
 
-_GLITCH_GRID_CACHE = {}
+class SlowMoExplosionTransition:
+    """Cinematic slow-motion explosion & magnetic reconstruction transition for upload/replace."""
 
+    def __init__(self, frame_bgr, vision_mode=True, duration_s=3.5):
+        h, w = frame_bgr.shape[:2]
+        aspect = w / max(1, h)
+        cols = max(28, min(78, int(round(math.sqrt(2800 * aspect)))))
+        rows = max(18, min(58, int(round(cols / max(0.25, aspect)))))
+        small = cv2.resize(frame_bgr, (cols, rows), interpolation=cv2.INTER_AREA)
+        if vision_mode:
+            rgb_grid, _ = boost_color_frame(small)
+        else:
+            rgb_grid = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        u_g, v_g = np.meshgrid((np.arange(cols) + 0.5) / cols, (np.arange(rows) + 0.5) / rows)
+        u = u_g.reshape(-1).astype(np.float32)
+        v = v_g.reshape(-1).astype(np.float32)
+        rgb = np.maximum(rgb_grid.reshape(-1, 3), 20).astype(np.uint8)
 
-def _hash_border_cell(gx, gy, seed):
-    h = ((gx * 374761393) ^ (gy * 668265263) ^ seed) & 0xFFFFFFFF
-    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
-    return ((h ^ (h >> 16)) & 0xFFFFFFFF) / 4294967296.0
+        rng = np.random.default_rng(0x51A7C3)
+        dx = u - 0.5
+        dy = v - 0.5
+        ang = np.arctan2(dy, dx) + (rng.random(u.size, dtype=np.float32) - 0.5) * 0.90
+        dist = np.hypot(dx, dy)
+        mag = 0.45 + rng.random(u.size, dtype=np.float32) * 0.95 + dist * 0.48
+        self.u = u
+        self.v = v
+        self.cols = cols
+        self.rows = rows
+        self.rgb = rgb
+        self.vx = (np.cos(ang) * mag).astype(np.float32)
+        self.vy = (np.sin(ang) * mag).astype(np.float32)
+        self.vz = ((rng.random(u.size, dtype=np.float32) - 0.35) * 1.55).astype(np.float32)
+        self.curl = ((rng.random(u.size, dtype=np.float32) - 0.5) * 0.65).astype(np.float32)
+        self.is_glyph = (rng.random(u.size) < 0.25)
+        self.start_t = time.perf_counter()
+        self.duration_s = float(duration_s)
+        self.vision_mode = bool(vision_mode)
+        self.active = True
 
+    def draw(self, screen, ws_rect, fit_rect, full_surface):
+        now = time.perf_counter()
+        p = min(1.0, max(0.0, (now - self.start_t) / max(0.1, self.duration_s)))
+        if p < 0.38:
+            t1 = p / 0.38
+            amp = 1.0 - (1.0 - t1) ** 4
+        elif p < 0.50:
+            t2 = (p - 0.38) / 0.12
+            amp = 1.0 + 0.04 * math.sin(t2 * math.pi)
+        else:
+            t3 = (p - 0.50) / 0.50
+            ease = 8 * (t3 ** 4) if t3 < 0.5 else 1.0 - ((-2 * t3 + 2) ** 4) / 2.0
+            amp = max(0.0, 1.0 - ease)
 
-def _get_internal_glitch_grid(fw, fh):
-    aspect = fw / max(1, fh)
-    base = 76
-    grid_w = max(24, min(180, int(round(base * aspect)) if aspect >= 1.0 else base))
-    grid_h = max(24, min(180, base if aspect >= 1.0 else int(round(base / aspect))))
-    key = (grid_w, grid_h)
-    cached = _GLITCH_GRID_CACHE.get(key)
-    if cached is not None:
-        return cached
-    if len(_GLITCH_GRID_CACHE) > 24:
-        _GLITCH_GRID_CACHE.clear()
+        if p >= 0.80 and full_surface is not None:
+            rev = (p - 0.80) / 0.20
+            temp = full_surface.copy()
+            temp.set_alpha(int(min(255, max(0, (rev * rev) * 255))))
+            screen.blit(temp, fit_rect.topleft)
 
-    seed = ((grid_w * 73856093) ^ (grid_h * 19349663) ^ 0x9E3779B9) & 0xFFFFFFFF
+        spread = min(ws_rect.w, ws_rect.h) * 0.58 * amp
+        swirl = math.sin(p * math.pi) * 0.42
+        ang_off = self.curl * swirl
+        ca = np.cos(ang_off)
+        sa = np.sin(ang_off)
+        px = np.rint(fit_rect.x + self.u * fit_rect.w + (self.vx * ca - self.vy * sa) * spread).astype(np.int32)
+        py = np.rint(fit_rect.y + self.v * fit_rect.h + (self.vx * sa + self.vy * ca) * spread).astype(np.int32)
 
-    def wave_at(norm_pos, phase_shift):
-        a = math.sin(norm_pos * math.pi * 6.0 + phase_shift)
-        b = math.sin(norm_pos * math.pi * 14.0 + phase_shift * 1.7 + 1.1)
-        c = math.cos(norm_pos * math.pi * 24.0 - phase_shift * 0.9)
-        return a * 0.55 + b * 0.30 + c * 0.15
+        buf = np.zeros((ws_rect.h, ws_rect.w, 3), dtype=np.uint8)
+        lx = px - ws_rect.x
+        ly = py - ws_rect.y
+        mask = (lx >= 1) & (lx < ws_rect.w - 3) & (ly >= 1) & (ly < ws_rect.h - 3)
+        lx = lx[mask]
+        ly = ly[mask]
+        cols_m = self.rgb[mask].astype(np.float32)
 
-    cells = []
-    for gy in range(grid_h):
-        for gx in range(grid_w):
-            dx_edge = min(gx, grid_w - 1 - gx)
-            dy_edge = min(gy, grid_h - 1 - gy)
-            d_in = min(dx_edge, dy_edge)
-            if d_in >= 4:
-                continue
+        if self.vision_mode:
+            fg = compute_letter_flash_grid(self.cols, self.rows, now).reshape(-1)[mask]
+            gm = self.is_glyph[mask] & (fg > 0.04)
+            if np.any(gm):
+                mx = (fg[gm] * 0.65)[:, None]
+                target = np.array([235.0, 248.0, 255.0], dtype=np.float32)[None, :]
+                cols_m[gm] = cols_m[gm] * (1.0 - mx) + target * mx
 
-            u_raw = (gx + 0.5) / grid_w
-            v_raw = (gy + 0.5) / grid_h
-            on_horiz = abs(u_raw - 0.5) <= abs(v_raw - 0.5)
-            side_wave = (
-                wave_at(u_raw, 0.4 if v_raw < 0.5 else 2.9)
-                if on_horiz
-                else wave_at(v_raw, 1.5 if u_raw < 0.5 else 4.1)
-            )
+        fade = 1.0 if p <= 0.88 else max(0.0, 1.0 - (p - 0.88) * 6.0)
+        cols_u8 = np.clip(np.rint(cols_m * fade), 0, 255).astype(np.uint8)
 
-            h1 = _hash_border_cell(gx, gy, seed)
-            h2 = _hash_border_cell(gx + 17, gy - 31, seed ^ 0x51F29A)
-            h3 = _hash_border_cell(gx * 2 - 5, gy * 3 + 7, seed ^ 0x2C1B3C)
+        for dy_p in (0, 1, 2):
+            for dx_p in (0, 1, 2):
+                buf[ly + dy_p, lx + dx_p] = cols_u8
+        psurf = pygame.image.frombuffer(buf.tobytes(), (ws_rect.w, ws_rect.h), "RGB")
+        psurf.set_colorkey((0, 0, 0))
+        screen.blit(psurf, ws_rect.topleft)
 
-            corner_bump = 0.65 if (dx_edge < 2 and dy_edge < 2) else 0.0
-            eat_depth = max(0.85, min(3.45, 2.05 + side_wave * 0.85 + (h2 - 0.5) * 0.85 + corner_bump))
-
-            eaten = False
-            toggle = False
-            if d_in < eat_depth:
-                if d_in >= 0.75 and d_in > eat_depth - 0.75 and h2 > 0.72:
-                    eaten = False
-                    toggle = h1 < 0.45
-                else:
-                    eaten = True
-                    toggle = d_in > eat_depth - 0.9 and h1 < 0.35
-            elif d_in <= eat_depth + 1.0 and h1 < 0.145:
-                eaten = True
-                toggle = True
-
-            if not eaten and not toggle:
-                continue
-
-            cells.append((
-                gx / grid_w,
-                gy / grid_h,
-                (gx + 1) / grid_w,
-                (gy + 1) / grid_h,
-                eaten,
-                toggle,
-                int(h3 * 24) % 24,
-                0.0 if on_horiz else ((1.0 if gx < grid_w / 2.0 else -1.0) / grid_w),
-                ((1.0 if gy < grid_h / 2.0 else -1.0) / grid_h) if on_horiz else 0.0,
-            ))
-
-    _GLITCH_GRID_CACHE[key] = (grid_w, grid_h, cells)
-    return _GLITCH_GRID_CACHE[key]
-
-
-def apply_internal_glitch_cutout(surf_alpha, sx, sy, sw, sh, fit_w, fit_h, fw, fh, anim_step):
-    """Erase irregular blocky glitch cutouts directly from the media surface in source image coordinates."""
-    grid_w, grid_h, cells = _get_internal_glitch_grid(fw, fh)
-    pad_u = 2.0 / grid_w
-    pad_v = 2.0 / grid_h
-    vsx0 = sx / fw - pad_u
-    vsx1 = (sx + sw) / fw + pad_u
-    vsy0 = sy / fh - pad_v
-    vsy1 = (sy + sh) / fh + pad_v
-
-    if vsx0 > 4.2 / grid_w and vsx1 < 1.0 - 4.2 / grid_w and vsy0 > 4.2 / grid_h and vsy1 < 1.0 - 4.2 / grid_h:
-        return
-
-    animate = anim_step > 0
-    g_a = (anim_step * 7 + 3) % 24
-    g_b = (anim_step * 13 + 11) % 24
-    g_c = (anim_step * 19 + 5) % 24
-    scale_x = fit_w / max(1e-6, sw)
-    scale_y = fit_h / max(1e-6, sh)
-
-    for u0, v0, u1, v1, base_eaten, toggle, slot, sh_x, sh_y in cells:
-        if u1 < vsx0 or u0 > vsx1 or v1 < vsy0 or v0 > vsy1:
-            continue
-        eaten = base_eaten
-        if animate and toggle and (slot == g_a or slot == g_b or slot == g_c):
-            if slot == g_b:
-                eaten = not eaten
-            elif eaten:
-                u0 += sh_x
-                u1 += sh_x
-                v0 += sh_y
-                v1 += sh_y
-        if not eaten:
-            continue
-
-        rx0 = int(math.floor((u0 * fw - sx) * scale_x))
-        ry0 = int(math.floor((v0 * fh - sy) * scale_y))
-        rx1 = int(math.ceil((u1 * fw - sx) * scale_x))
-        ry1 = int(math.ceil((v1 * fh - sy) * scale_y))
-        if rx1 <= 0 or ry1 <= 0 or rx0 >= fit_w or ry0 >= fit_h:
-            continue
-        x0_c = max(0, rx0)
-        y0_c = max(0, ry0)
-        rw_c = min(fit_w, rx1) - x0_c
-        rh_c = min(fit_h, ry1) - y0_c
-        if rw_c > 0 and rh_c > 0:
-            surf_alpha.fill((0, 0, 0, 0), (x0_c, y0_c, rw_c, rh_c))
+        if p >= 1.0:
+            self.active = False
+        return self.active
 
 
 def render_workspace_media(
     screen, ui, workspace_rect, raw_bgr, proc_bgr, settings,
     zoom, pan_x, pan_y, vision_surf, vision_font_cache, vision_dirty,
-    view_cache=None, fast_mode=False, is_image=True, anim_time=0.0
+    view_cache=None, fast_mode=False, intro_anim=None, anim_time=0.0
 ):
-    """Render processed image/video (or VISION Engine) smoothly with zoom-locked internal glitch cutouts."""
+    """Render processed image/video (or VISION Engine with lightning letter flash) smoothly cleanly."""
     fh, fw = proc_bgr.shape[:2]
     base_fit = compute_fit_rect(fw, fh, workspace_rect.inflate(-28, -28))
     if zoom < 0.999:
@@ -1302,21 +1337,11 @@ def render_workspace_media(
         fit_rect = base_fit
     at_pixel_limit = False
 
-    if zoom <= 1.001:
-        sx, sy, sw, sh = 0.0, 0.0, float(fw), float(fh)
-    else:
-        sw = max(1.0, fw / zoom)
-        sh = max(1.0, fh / zoom)
-        sx = max(0.0, min(float(fw - 1), float(pan_x)))
-        sy = max(0.0, min(float(fh - 1), float(pan_y)))
-        sw = min(float(fw) - sx, sw)
-        sh = min(float(fh) - sy, sh)
-
     if settings.vision_mode:
         if vision_surf is None or vision_surf.get_size() != fit_rect.size:
             vision_surf = pygame.Surface(fit_rect.size)
             vision_dirty = True
-        if vision_dirty:
+        if vision_dirty or True:
             base_cols = min(settings.vision_cols, max(20, fit_rect.w // max(1, settings.vision_font_size)))
             _, base_rows = fit_cols_to_screen(proc_bgr, base_cols, 7, 13)
             at_pixel_limit = render_vision_frame(
@@ -1332,6 +1357,9 @@ def render_workspace_media(
                 pan_y=pan_y,
                 base_font_size=settings.vision_font_size,
                 boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
+                anim_time=anim_time,
+                apply_flash=True,
+                view_cache=view_cache,
             )
         active_surface = vision_surf
     else:
@@ -1359,33 +1387,11 @@ def render_workspace_media(
                 view_cache["limit"] = at_pixel_limit
         active_surface = proc_surf
 
-    anim_step = 0 if is_image else max(1, int(anim_time * 9.0) + 1)
-    cut_key = (
-        id(active_surface),
-        id(proc_bgr),
-        bool(settings.vision_mode),
-        bool(vision_dirty),
-        round(zoom, 4),
-        round(pan_x, 2),
-        round(pan_y, 2),
-        fit_rect.size,
-        anim_step,
-    )
-    if view_cache is not None and view_cache.get("cut_key") == cut_key and view_cache.get("cut_surf") is not None:
-        cut_surf = view_cache["cut_surf"]
+    if intro_anim is not None and intro_anim.active:
+        intro_anim.draw(screen, workspace_rect, fit_rect, active_surface)
     else:
-        cut_surf = None
-        if view_cache is not None and view_cache.get("cut_surf") is not None and view_cache.get("cut_surf").get_size() == fit_rect.size:
-            cut_surf = view_cache["cut_surf"]
-        if cut_surf is None:
-            cut_surf = pygame.Surface(fit_rect.size, pygame.SRCALPHA)
-        cut_surf.blit(active_surface, (0, 0))
-        apply_internal_glitch_cutout(cut_surf, sx, sy, sw, sh, fit_rect.w, fit_rect.h, fw, fh, anim_step)
-        if view_cache is not None:
-            view_cache["cut_key"] = cut_key
-            view_cache["cut_surf"] = cut_surf
+        screen.blit(active_surface, fit_rect.topleft)
 
-    screen.blit(cut_surf, fit_rect.topleft)
     return fit_rect, at_pixel_limit, vision_surf
 
 
@@ -1413,6 +1419,7 @@ def run_viewer(color_mode=True):
     media_path = None
     is_image = True
     is_paused = False
+    intro_anim = None
     cap = None
     prefetcher = None
     fps = float(TARGET_VIDEO_FPS)
@@ -1541,7 +1548,7 @@ def run_viewer(color_mode=True):
         vision_dirty = True
 
     def unload_media():
-        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused
+        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused, intro_anim
         if prefetcher is not None:
             prefetcher.stop()
             prefetcher = None
@@ -1554,6 +1561,7 @@ def run_viewer(color_mode=True):
         proc_frame = None
         analysis_data = None
         is_paused = False
+        intro_anim = None
         video_anim_time = 0.0
         view_cache.clear()
         upload_preview_cache.clear()
@@ -1562,7 +1570,7 @@ def run_viewer(color_mode=True):
         status_msg = "File removed — upload a new image or video"
 
     def load_uploaded_file(path, enter_workspace=False):
-        nonlocal media_path, is_image, is_paused, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
+        nonlocal media_path, is_image, is_paused, intro_anim, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
         if not path or not os.path.exists(path):
             set_error("Selected file does not exist.")
             return
@@ -1600,6 +1608,7 @@ def run_viewer(color_mode=True):
         kind = "IMAGE" if is_image else f"VIDEO ({total_frames} FRAMES @ 1x)"
         status_msg = f"LOADED {kind}: {os.path.basename(path).upper()}"
         if enter_workspace:
+            intro_anim = SlowMoExplosionTransition(proc_frame if proc_frame is not None else raw_frame, vision_mode=settings.vision_mode, duration_s=3.5)
             screen_mode = "workspace"
 
     def start_video_export(out_path=None):
@@ -2040,6 +2049,8 @@ def run_viewer(color_mode=True):
                         screen_mode = "workspace"
                         reset_zoom()
                         reprocess_current()
+                        if raw_frame is not None:
+                            intro_anim = SlowMoExplosionTransition(proc_frame if proc_frame is not None else raw_frame, vision_mode=settings.vision_mode, duration_s=3.5)
                 else:
                     # Check per-slider mini reset buttons first, then slider tracks
                     hit_mini_reset = None
@@ -2609,9 +2620,10 @@ def run_viewer(color_mode=True):
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
-                    view_cache=view_cache, fast_mode=fast_draw,
-                    is_image=is_image, anim_time=(0.0 if is_image else video_anim_time),
+                    view_cache=view_cache, fast_mode=fast_draw, intro_anim=intro_anim, anim_time=time.perf_counter(),
                 )
+                if intro_anim is not None and not intro_anim.active:
+                    intro_anim = None
                 vision_dirty = False
 
             # Floating Frosted Glass Bottom Workspace Control Dock
@@ -2690,8 +2702,8 @@ def run_viewer(color_mode=True):
         active_window = pygame.display.get_active()
         if not active_window:
             clock.tick(15)
-        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
-            clock.tick(24)
+        elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0 and intro_anim is None:
+            clock.tick(30 if settings.vision_mode else 24)
         else:
             clock.tick(TARGET_VIDEO_FPS)
 
