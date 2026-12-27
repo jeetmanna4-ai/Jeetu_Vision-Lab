@@ -68,7 +68,6 @@
     clarity: 0.20,
     rotationSteps: 0,
     visionMode: true,
-    waveEnabled: true,
     customPixelChars: "",
     visionCols: 120,
     visionFontSize: 4,
@@ -130,36 +129,18 @@
     videoUserPaused: false,
     wasPlayingBeforeHidden: false,
     mediaCacheDirty: true,
-    mediaCacheVersion: 0,
     cachedFit: null,
     frameEmaMs: 8.0,
   };
 
-  // Offscreen canvases for fast proxy processing, Vision engine & interactive Wave Effect
+  // Offscreen canvases for fast proxy processing & Vision engine
   const origCanvas = document.createElement("canvas");
   const rotCanvas = document.createElement("canvas");
   const workCanvas = document.createElement("canvas");
   const outCanvas = document.createElement("canvas");
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
-  const waveSrcCanvas = document.createElement("canvas");
-  const waveOutCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
-  const waveState = {
-    hoverTarget: { active: false, u: 0.5, v: 0.5 },
-    hoverAmount: 0.0,
-    hoverU: 0.5,
-    hoverV: 0.5,
-    lastAnimMs: 0,
-    activeWaves: [],
-    lastFit: { x: 0, y: 0, w: 0, h: 0 },
-    srcVersion: -1,
-    srcW: 0,
-    srcH: 0,
-    srcPixels: null,
-    outImg: null,
-    redrawQueued: false,
-  };
 
   // DOM Refs
   const el = {
@@ -199,7 +180,6 @@
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
     chkVision: document.getElementById("chk-vision"),
-    chkWave: document.getElementById("chk-wave"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
     customShapeBadge: document.getElementById("custom-shape-badge"),
@@ -249,7 +229,6 @@
   function hasToolsModified() {
     return (
       state.settings.visionMode !== DEFAULTS.visionMode ||
-      state.settings.waveEnabled !== DEFAULTS.waveEnabled ||
       state.settings.customPixelChars !== DEFAULTS.customPixelChars
     );
   }
@@ -393,7 +372,6 @@
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
-    if (el.chkWave) el.chkWave.checked = state.settings.waveEnabled;
     if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
     if (el.btnMaximize) {
       el.btnMaximize.classList.toggle("active", state.isMaximized);
@@ -628,11 +606,6 @@
     state.videoUserPaused = false;
     state.wasPlayingBeforeHidden = false;
     state.mediaCacheDirty = true;
-    waveState.hoverTarget.active = false;
-    waveState.hoverAmount = 0;
-    waveState.activeWaves.length = 0;
-    waveState.srcVersion = -1;
-    waveState.srcPixels = null;
     procCache.key = "";
     procCache.data = null;
     _procScratch = null;
@@ -674,10 +647,6 @@
     state.videoUserPaused = false;
     state.lastVideoTime = -1;
     state.mediaCacheDirty = true;
-    waveState.hoverTarget.active = false;
-    waveState.hoverAmount = 0;
-    waveState.activeWaves.length = 0;
-    waveState.srcVersion = -1;
 
     if (!state.isImage && state.objectUrl) {
       el.hiddenVideo.src = state.objectUrl;
@@ -2340,217 +2309,9 @@
 
     state.mediaCacheDirty = false;
     state.cachedFit = { w: fit.w, h: fit.h };
-    state.mediaCacheVersion++;
   }
 
-  function ensureWaveSourceBuffer() {
-    const mw = mediaCacheCanvas.width;
-    const mh = mediaCacheCanvas.height;
-    if (mw < 4 || mh < 4) return false;
-    if (waveState.srcVersion === state.mediaCacheVersion && waveState.srcPixels) return true;
-    const maxDim = Math.max(mw, mh);
-    const sc = maxDim > 720 ? (720 / maxDim) : 1.0;
-    const sw = Math.max(16, Math.round(mw * sc));
-    const sh = Math.max(16, Math.round(mh * sc));
-    if (waveSrcCanvas.width !== sw || waveSrcCanvas.height !== sh) {
-      waveSrcCanvas.width = sw;
-      waveSrcCanvas.height = sh;
-    }
-    const sctx = waveSrcCanvas.getContext("2d", { willReadFrequently: true });
-    sctx.imageSmoothingEnabled = true;
-    sctx.imageSmoothingQuality = "high";
-    sctx.drawImage(mediaCacheCanvas, 0, 0, mw, mh, 0, 0, sw, sh);
-    waveState.srcPixels = sctx.getImageData(0, 0, sw, sh).data;
-    waveState.srcW = sw;
-    waveState.srcH = sh;
-    waveState.srcVersion = state.mediaCacheVersion;
-    if (waveOutCanvas.width !== sw || waveOutCanvas.height !== sh || !waveState.outImg) {
-      waveOutCanvas.width = sw;
-      waveOutCanvas.height = sh;
-      waveState.outImg = waveOutCanvas.getContext("2d").createImageData(sw, sh);
-    }
-    return true;
-  }
-
-  function spawnClickWave(clientX, clientY) {
-    if (!state.settings.waveEnabled || state.mode !== "workspace") return;
-    const fit = waveState.lastFit;
-    if (!fit || fit.w < 10 || fit.h < 10) return;
-    const rect = el.viewerCanvas.getBoundingClientRect();
-    const scaleX = el.viewerCanvas.width / Math.max(1, rect.width);
-    const scaleY = el.viewerCanvas.height / Math.max(1, rect.height);
-    const px = (clientX - rect.left) * scaleX;
-    const py = (clientY - rect.top) * scaleY;
-    if (px < fit.x || px > fit.x + fit.w || py < fit.y || py > fit.y + fit.h) return;
-
-    const u = Math.max(0, Math.min(1, (px - fit.x) / fit.w));
-    const v = Math.max(0, Math.min(1, (py - fit.y) / fit.h));
-    if (waveState.activeWaves.length >= 8) waveState.activeWaves.shift();
-    waveState.activeWaves.push({ u, v, startMs: performance.now(), durationMs: 1450 });
-    waveState.redrawQueued = true;
-  }
-
-  function updateHoverFromClientPos(clientX, clientY) {
-    if (!state.settings.waveEnabled || state.mode !== "workspace") {
-      if (waveState.hoverTarget.active) {
-        waveState.hoverTarget.active = false;
-        waveState.redrawQueued = true;
-      }
-      return;
-    }
-    const fit = waveState.lastFit;
-    if (!fit || fit.w < 10 || fit.h < 10) {
-      if (waveState.hoverTarget.active) {
-        waveState.hoverTarget.active = false;
-        waveState.redrawQueued = true;
-      }
-      return;
-    }
-    const rect = el.viewerCanvas.getBoundingClientRect();
-    const scaleX = el.viewerCanvas.width / Math.max(1, rect.width);
-    const scaleY = el.viewerCanvas.height / Math.max(1, rect.height);
-    const px = (clientX - rect.left) * scaleX;
-    const py = (clientY - rect.top) * scaleY;
-    const inside = px >= fit.x && px <= fit.x + fit.w && py >= fit.y && py <= fit.y + fit.h;
-    if (inside) {
-      const nu = Math.max(0, Math.min(1, (px - fit.x) / fit.w));
-      const nv = Math.max(0, Math.min(1, (py - fit.y) / fit.h));
-      if (!waveState.hoverTarget.active || Math.abs(nu - waveState.hoverTarget.u) > 0.002 || Math.abs(nv - waveState.hoverTarget.v) > 0.002) {
-        waveState.hoverTarget.active = true;
-        waveState.hoverTarget.u = nu;
-        waveState.hoverTarget.v = nv;
-        waveState.redrawQueued = true;
-      }
-    } else if (waveState.hoverTarget.active) {
-      waveState.hoverTarget.active = false;
-      waveState.redrawQueued = true;
-    }
-  }
-
-  function buildActiveWaveLayer(nowMs) {
-    if (!state.settings.waveEnabled || !waveState.activeWaves.length) return false;
-    if (!ensureWaveSourceBuffer()) return false;
-    const w = waveState.srcW;
-    const h = waveState.srcH;
-    const src = waveState.srcPixels;
-    const outImg = waveState.outImg;
-    const dst = outImg.data;
-    new Uint32Array(dst.buffer).fill(0);
-
-    const minDim = Math.min(w, h);
-    const diag = Math.hypot(w, h);
-    const speedPx = diag * 0.54;
-    const bandW = Math.max(26, minDim * 0.145);
-    const envSpan = bandW * 1.48;
-    const kFreq = (2.75 * Math.PI * 2.0) / bandW;
-    const invSig2 = 1.0 / (2.0 * (bandW * 0.48) * (bandW * 0.48));
-    const baseAmp = Math.max(5.5, minDim * 0.028);
-
-    const prep = [];
-    let bx0 = w, by0 = h, bx1 = -1, by1 = -1;
-    for (let i = 0; i < waveState.activeWaves.length; i++) {
-      const wv = waveState.activeWaves[i];
-      const age = (nowMs - wv.startMs) * 0.001;
-      const dur = wv.durationMs * 0.001;
-      const progress = age / dur;
-      if (progress >= 1.0) continue;
-      const attack = Math.min(1.0, age / 0.055);
-      const decay = 1.0 - progress;
-      const fade = attack * decay * decay * (1.0 + 0.5 * progress);
-      const fadeSmooth = attack * (1.0 - progress * progress * (3.0 - 2.0 * progress));
-      const radius = speedPx * age;
-      const cx = wv.u * w;
-      const cy = wv.v * h;
-      const rInner = Math.max(0, radius - envSpan);
-      const rOuter = radius + envSpan;
-      bx0 = Math.min(bx0, Math.max(0, Math.floor(cx - rOuter)));
-      by0 = Math.min(by0, Math.max(0, Math.floor(cy - rOuter)));
-      bx1 = Math.max(bx1, Math.min(w - 1, Math.ceil(cx + rOuter)));
-      by1 = Math.max(by1, Math.min(h - 1, Math.ceil(cy + rOuter)));
-      prep.push({ cx, cy, radius, rInner, rOuter, fade: Math.max(fade, fadeSmooth) * 0.5 + fadeSmooth * 0.5 });
-    }
-    if (!prep.length || bx1 < bx0 || by1 < by0) return false;
-
-    const wMax = w - 1;
-    const hMax = h - 1;
-    const nw = prep.length;
-    for (let y = by0; y <= by1; y++) {
-      const rowOff = y * w * 4;
-      for (let x = bx0; x <= bx1; x++) {
-        let dispX = 0.0;
-        let dispY = 0.0;
-        let caustic = 0.0;
-        let maskAcc = 0.0;
-
-        for (let i = 0; i < nw; i++) {
-          const pw = prep[i];
-          const dx = x - pw.cx;
-          const dy = y - pw.cy;
-          const dSq = dx * dx + dy * dy;
-          if (dSq > pw.rOuter * pw.rOuter || dSq < pw.rInner * pw.rInner) continue;
-          const d = Math.sqrt(dSq);
-          const diff = d - pw.radius;
-          const env = Math.exp(-diff * diff * invSig2) * pw.fade;
-          if (env < 0.015) continue;
-          const phase = diff * kFreq;
-          const amp = baseAmp * env * Math.cos(phase);
-          const slope = -Math.sin(phase) * env;
-          const invD = d > 0.75 ? (1.0 / d) : 0.0;
-          dispX += dx * invD * amp;
-          dispY += dy * invD * amp;
-          caustic += slope;
-          maskAcc = Math.max(maskAcc, Math.min(1.0, env * 1.65));
-        }
-
-        if (maskAcc <= 0.015) continue;
-        const sx = Math.max(0.0, Math.min(wMax, x - dispX));
-        const sy = Math.max(0.0, Math.min(hMax, y - dispY));
-        const x0 = sx | 0;
-        const y0 = sy | 0;
-        const x1 = x0 < wMax ? x0 + 1 : x0;
-        const y1 = y0 < hMax ? y0 + 1 : y0;
-        const fx = sx - x0;
-        const fy = sy - y0;
-        const invFx = 1.0 - fx;
-        const invFy = 1.0 - fy;
-        const w00 = invFx * invFy;
-        const w10 = fx * invFy;
-        const w01 = invFx * fy;
-        const w11 = fx * fy;
-
-        const p00 = (y0 * w + x0) * 4;
-        const p10 = (y0 * w + x1) * 4;
-        const p01 = (y1 * w + x0) * 4;
-        const p11 = (y1 * w + x1) * 4;
-
-        let r = src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11;
-        let g = src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11;
-        let b = src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11;
-
-        if (caustic > 0.0) {
-          r += caustic * 32.0;
-          g += caustic * 44.0;
-          b += caustic * 54.0;
-        } else {
-          r += caustic * 18.0;
-          g += caustic * 16.0;
-          b += caustic * 12.0;
-        }
-
-        const di = rowOff + x * 4;
-        dst[di] = r < 0 ? 0 : (r > 255 ? 255 : Math.round(r));
-        dst[di + 1] = g < 0 ? 0 : (g > 255 ? 255 : Math.round(g));
-        dst[di + 2] = b < 0 ? 0 : (b > 255 ? 255 : Math.round(b));
-        dst[di + 3] = Math.min(255, Math.round(maskAcc * 255));
-      }
-    }
-
-    const octx = waveOutCanvas.getContext("2d");
-    octx.putImageData(outImg, 0, 0, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
-    return true;
-  }
-
-  function renderFrame(nowMs = performance.now()) {
+  function renderFrame() {
     if (state.mode !== "workspace" || document.hidden) return;
     const tStart = performance.now();
     const cw = el.viewerCanvas.width;
@@ -2608,48 +2369,10 @@
       }
     }
 
-    // Smoothly animate Interactive Hover Effect (gentle pop-up + cursor soft glow) & active Click Ripples
-    const dtWave = waveState.lastAnimMs > 0 ? Math.min(0.05, Math.max(0.001, (nowMs - waveState.lastAnimMs) * 0.001)) : 0.016;
-    waveState.lastAnimMs = nowMs;
-    const hTarget = (state.settings.waveEnabled && waveState.hoverTarget.active) ? 1.0 : 0.0;
-    const hEase = 1.0 - Math.exp(-dtWave * 11.0);
-    let waveAnimating = false;
-    if (Math.abs(waveState.hoverAmount - hTarget) > 0.002) {
-      waveState.hoverAmount += (hTarget - waveState.hoverAmount) * hEase;
-      if (Math.abs(waveState.hoverAmount - hTarget) <= 0.002) waveState.hoverAmount = hTarget;
-      waveAnimating = true;
-    } else if (waveState.hoverAmount !== hTarget) {
-      waveState.hoverAmount = hTarget;
-      waveAnimating = true;
-    }
-    if (waveState.hoverTarget.active) {
-      const pEase = 1.0 - Math.exp(-dtWave * 16.0);
-      if (Math.abs(waveState.hoverU - waveState.hoverTarget.u) > 0.0005 || Math.abs(waveState.hoverV - waveState.hoverTarget.v) > 0.0005) {
-        waveState.hoverU += (waveState.hoverTarget.u - waveState.hoverU) * pEase;
-        waveState.hoverV += (waveState.hoverTarget.v - waveState.hoverV) * pEase;
-        waveAnimating = true;
-      }
-    }
-
-    if (waveState.activeWaves.length > 0) {
-      if (!state.settings.waveEnabled) {
-        waveState.activeWaves.length = 0;
-        waveAnimating = true;
-      } else {
-        for (let i = waveState.activeWaves.length - 1; i >= 0; i--) {
-          if (nowMs - waveState.activeWaves[i].startMs >= waveState.activeWaves[i].durationMs) {
-            waveState.activeWaves.splice(i, 1);
-          }
-        }
-        waveAnimating = true;
-      }
-    }
-
-    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || waveAnimating || waveState.redrawQueued;
+    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced;
     if (!needDraw) return;
 
     renderQueued = false;
-    waveState.redrawQueued = false;
     state.lastHighResForce = false;
 
     const fw = rotCanvas.width || state.srcWidth;
@@ -2664,7 +2387,6 @@
           return { x: Math.floor((cw - dw) / 2), y: Math.floor((ch - dh) / 2), w: dw, h: dh };
         })()
       : baseFit;
-    waveState.lastFit = fit;
 
     const fullRebuildNeeded = state.mediaCacheDirty || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h;
     if (fullRebuildNeeded) {
@@ -2675,57 +2397,7 @@
     vctx.clearRect(0, 0, cw, ch);
 
     if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-      const hAmt = state.settings.waveEnabled ? waveState.hoverAmount : 0.0;
-      const popScale = 1.0 + 0.015 * hAmt;
-      const pw = Math.round(fit.w * popScale);
-      const ph = Math.round(fit.h * popScale);
-      const px = Math.round(fit.x - (pw - fit.w) * 0.5);
-      const py = Math.round(fit.y - (ph - fit.h) * 0.5 - 2.2 * hAmt);
-
-      vctx.save();
-      if (hAmt > 0.004) {
-        vctx.shadowColor = `rgba(56, 189, 248, ${(0.24 * hAmt).toFixed(3)})`;
-        vctx.shadowBlur = 22 * hAmt;
-        vctx.shadowOffsetY = 6 * hAmt;
-      }
-      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, px, py, pw, ph);
-      vctx.restore();
-
-      const hasWave = state.settings.waveEnabled && waveState.activeWaves.length > 0 && buildActiveWaveLayer(nowMs);
-      if (hasWave || hAmt > 0.004) {
-        vctx.save();
-        vctx.beginPath();
-        vctx.rect(px, py, pw, ph);
-        vctx.clip();
-
-        if (hasWave) {
-          vctx.imageSmoothingEnabled = true;
-          vctx.imageSmoothingQuality = "high";
-          vctx.drawImage(waveOutCanvas, 0, 0, waveState.srcW, waveState.srcH, px, py, pw, ph);
-        }
-
-        if (hAmt > 0.004) {
-          const gx = px + waveState.hoverU * pw;
-          const gy = py + waveState.hoverV * ph;
-          const gr = Math.max(48, Math.min(pw, ph) * 0.28);
-          const grad = vctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
-          grad.addColorStop(0.0, `rgba(224, 242, 254, ${(0.14 * hAmt).toFixed(3)})`);
-          grad.addColorStop(0.45, `rgba(56, 189, 248, ${(0.065 * hAmt).toFixed(3)})`);
-          grad.addColorStop(1.0, "rgba(56, 189, 248, 0)");
-          vctx.globalCompositeOperation = "screen";
-          vctx.fillStyle = grad;
-          vctx.fillRect(px, py, pw, ph);
-        }
-        vctx.restore();
-
-        if (hAmt > 0.004) {
-          vctx.save();
-          vctx.strokeStyle = `rgba(125, 211, 252, ${(0.28 * hAmt).toFixed(3)})`;
-          vctx.lineWidth = 1;
-          vctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
-          vctx.restore();
-        }
-      }
+      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
     }
 
     // Subtle adaptive frame-time monitor for thermal protection
@@ -2740,44 +2412,32 @@
         state.rafId = null;
         return;
       }
-      renderFrame(performance.now());
+      renderFrame();
       state.rafId = requestAnimationFrame(tick);
     };
     state.rafId = requestAnimationFrame(tick);
   }
 
-  // ---------------- Pointer Pinch-Zoom, Hover Glow, Click Ripple & Pan ----------------
+  // ---------------- Pointer Pinch-Zoom & Pan + Mouse Wheel ----------------
   const activePointers = new Map();
   let lastSinglePos = null;
   let lastPinchDist = null;
-  let clickDownOrigin = null;
-  let clickDownMoved = false;
 
   el.viewerCanvas.addEventListener("pointerdown", e => {
     try { el.viewerCanvas.setPointerCapture(e.pointerId); } catch (_) {}
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    updateHoverFromClientPos(e.clientX, e.clientY);
     if (activePointers.size === 1) {
       lastSinglePos = { x: e.clientX, y: e.clientY };
-      clickDownOrigin = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      clickDownMoved = false;
       lastPinchDist = null;
     } else if (activePointers.size === 2) {
       const pts = [...activePointers.values()];
       lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      clickDownMoved = true;
     }
   });
 
   el.viewerCanvas.addEventListener("pointermove", e => {
-    updateHoverFromClientPos(e.clientX, e.clientY);
     if (!activePointers.has(e.pointerId)) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (clickDownOrigin && clickDownOrigin.id === e.pointerId && !clickDownMoved) {
-      if (Math.hypot(e.clientX - clickDownOrigin.x, e.clientY - clickDownOrigin.y) > 5) {
-        clickDownMoved = true;
-      }
-    }
     const dw = rotCanvas.width || state.srcWidth;
     const dh = rotCanvas.height || state.srcHeight;
     if (!dw || !dh) return;
@@ -2813,39 +2473,17 @@
   });
 
   const endPointer = e => {
-    if (
-      e.type === "pointerup" &&
-      clickDownOrigin &&
-      clickDownOrigin.id === e.pointerId &&
-      !clickDownMoved &&
-      activePointers.size === 1 &&
-      (e.button === 0 || e.pointerType !== "mouse")
-    ) {
-      spawnClickWave(e.clientX, e.clientY);
-    }
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) lastPinchDist = null;
     if (activePointers.size === 1) {
       const [remaining] = activePointers.values();
       lastSinglePos = { x: remaining.x, y: remaining.y };
-      clickDownOrigin = null;
     } else {
       lastSinglePos = null;
-      clickDownOrigin = null;
     }
   };
   el.viewerCanvas.addEventListener("pointerup", endPointer);
-  el.viewerCanvas.addEventListener("pointercancel", e => {
-    waveState.hoverTarget.active = false;
-    waveState.redrawQueued = true;
-    endPointer(e);
-  });
-  el.viewerCanvas.addEventListener("pointerleave", () => {
-    if (waveState.hoverTarget.active) {
-      waveState.hoverTarget.active = false;
-      waveState.redrawQueued = true;
-    }
-  });
+  el.viewerCanvas.addEventListener("pointercancel", endPointer);
 
   el.viewerCanvas.addEventListener("wheel", e => {
     e.preventDefault();
@@ -2926,19 +2564,6 @@
     syncUIState();
     requestRender(true);
   });
-
-  if (el.chkWave) {
-    el.chkWave.addEventListener("change", () => {
-      state.settings.waveEnabled = el.chkWave.checked;
-      if (!state.settings.waveEnabled) {
-        waveState.activeWaves.length = 0;
-        waveState.hoverTarget.active = false;
-      }
-      waveState.redrawQueued = true;
-      state.statusText = `Wave Effect ${state.settings.waveEnabled ? "Enabled" : "Disabled"}`;
-      syncUIState();
-    });
-  }
 
   function applyCustomPixelShape() {
     const raw = el.inputCustomShape ? el.inputCustomShape.value : "";
@@ -3193,7 +2818,6 @@
   el.btnResetTools.addEventListener("click", () => {
     const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     state.settings.visionMode = DEFAULTS.visionMode;
-    state.settings.waveEnabled = DEFAULTS.waveEnabled;
     state.settings.customPixelChars = DEFAULTS.customPixelChars;
     if (prevHadEmoji) {
       state.settings.visionFontSize = DEFAULTS.visionFontSize;
@@ -3204,7 +2828,6 @@
     }
     if (el.inputCustomShape) el.inputCustomShape.value = "";
     state.mediaCacheDirty = true;
-    waveState.redrawQueued = true;
     state.statusText = "Processing tools reset to default";
     syncUIState();
     requestRender(true);

@@ -38,7 +38,6 @@ DEFAULT_SHARPNESS = 0.20
 DEFAULT_CLARITY = 0.20
 DEFAULT_PLAYBACK_SPEED = 1.0
 DEFAULT_VISION_MODE = True
-DEFAULT_WAVE_ENABLED = True
 DEFAULT_CUSTOM_PIXEL_CHARS = ""
 
 # Zoom limits
@@ -1421,7 +1420,6 @@ class ProcessingSettings:
 
     def reset_tools(self):
         self.vision_mode = DEFAULT_VISION_MODE
-        self.wave_enabled = DEFAULT_WAVE_ENABLED
         self.custom_pixel_chars = DEFAULT_CUSTOM_PIXEL_CHARS
 
     def reset_engine_settings(self):
@@ -1450,7 +1448,6 @@ class ProcessingSettings:
     def has_tools_modified(self):
         return any([
             self.vision_mode != DEFAULT_VISION_MODE,
-            self.wave_enabled != DEFAULT_WAVE_ENABLED,
             self.custom_pixel_chars != DEFAULT_CUSTOM_PIXEL_CHARS,
         ])
 
@@ -1671,12 +1668,6 @@ def _make_icon(kind, size, color):
             else:
                 d.rounded_rectangle([x0, y0, x1, y1], radius=rad, outline=255, width=sw)
 
-    elif kind == "wave":
-        cx_i, cy_i = S * 0.5, S * 0.5
-        d.ellipse([cx_i - S * 0.10, cy_i - S * 0.10, cx_i + S * 0.10, cy_i + S * 0.10], fill=255)
-        d.ellipse([cx_i - S * 0.25, cy_i - S * 0.25, cx_i + S * 0.25, cy_i + S * 0.25], outline=255, width=max(1, sw - 1))
-        d.ellipse([cx_i - S * 0.40, cy_i - S * 0.40, cx_i + S * 0.40, cy_i + S * 0.40], outline=255, width=max(1, sw - 1))
-
     elif kind == "analysis":
         _round_line(d, (S * 0.17, S * 0.83), (S * 0.83, S * 0.83), 255, sw)
         bars = ((0.21, 0.48, 0.74), (0.435, 0.21, 0.74), (0.66, 0.35, 0.74))
@@ -1878,7 +1869,7 @@ class UIKit:
             (True, True): _make_mini_reset_button(24, modified=True, hovered=True),
         }
         self.icons = {}
-        for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play", "maximize", "restore", "shape", "wave"):
+        for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play", "maximize", "restore", "shape"):
             self.icons[(name, COL_TEXT)] = _make_icon(name, 16, COL_TEXT)
             self.icons[(name, COL_TEXT_MUTED)] = _make_icon(name, 16, COL_TEXT_MUTED)
             self.icons[(name, COL_ACCENT_HOVER)] = _make_icon(name, 16, COL_ACCENT_HOVER)
@@ -2111,142 +2102,12 @@ def compute_fit_rect(fw, fh, box_rect):
     return pygame.Rect(box_rect.x + (box_rect.w - dw) // 2, box_rect.y + (box_rect.h - dh) // 2, dw, dh)
 
 
-_HOVER_GLOW_SPRITE = None
-
-
-def _get_hover_glow_sprite():
-    """Pre-render smooth 256x256 radial cursor glow texture once for zero-lag hover illumination."""
-    global _HOVER_GLOW_SPRITE
-    if _HOVER_GLOW_SPRITE is not None:
-        return _HOVER_GLOW_SPRITE
-    sz = 256
-    yy, xx = np.mgrid[0:sz, 0:sz].astype(np.float32)
-    c = (sz - 1) * 0.5
-    rr = np.sqrt((xx - c) ** 2 + (yy - c) ** 2) / c
-    fall = np.clip(1.0 - rr, 0.0, 1.0)
-    glow = (fall * fall * (3.0 - 2.0 * fall)) ** 1.35
-    rgb = np.zeros((sz, sz, 3), dtype=np.uint8)
-    # Soft natural highlight core fading into subtle cool cyan outer halo
-    rgb[:, :, 0] = np.clip(np.round(glow * 30.0 + (glow ** 2) * 14.0), 0, 255).astype(np.uint8)
-    rgb[:, :, 1] = np.clip(np.round(glow * 38.0 + (glow ** 2) * 16.0), 0, 255).astype(np.uint8)
-    rgb[:, :, 2] = np.clip(np.round(glow * 48.0 + (glow ** 2) * 14.0), 0, 255).astype(np.uint8)
-    _HOVER_GLOW_SPRITE = pygame.image.frombuffer(rgb.tobytes(), (sz, sz), "RGB")
-    return _HOVER_GLOW_SPRITE
-
-
-def _apply_interactive_wave_to_surface(src_surf, active_waves, now_t):
-    """Apply optical circular water-ripple displacement & crest highlights on a non-mutating copy."""
-    if not active_waves:
-        return src_surf
-    dw, dh = src_surf.get_size()
-    if dw < 12 or dh < 12:
-        return src_surf
-
-    min_dim = float(min(dw, dh))
-    diag = math.hypot(dw, dh)
-    speed_px = diag * 0.54
-    band_w = max(26.0, min_dim * 0.145)
-    env_span = band_w * 1.48
-    k_freq = (2.75 * math.pi * 2.0) / band_w
-    inv_sig2 = 1.0 / (2.0 * (band_w * 0.48) * (band_w * 0.48))
-    base_amp = max(5.5, min_dim * 0.028)
-
-    prep = []
-    bx0, by0, bx1, by1 = dw, dh, -1, -1
-    for wv in active_waves:
-        age = float(now_t - wv["start_t"])
-        dur = float(wv["duration"])
-        prog = age / max(1e-4, dur)
-        if prog >= 1.0 or age < 0.0:
-            continue
-        attack = min(1.0, age / 0.055)
-        fade_smooth = attack * (1.0 - prog * prog * (3.0 - 2.0 * prog))
-        radius = speed_px * age
-        cx = wv["u"] * dw
-        cy = wv["v"] * dh
-        r_inner = max(0.0, radius - env_span)
-        r_outer = radius + env_span
-        bx0 = min(bx0, max(0, int(math.floor(cx - r_outer))))
-        by0 = min(by0, max(0, int(math.floor(cy - r_outer))))
-        bx1 = max(bx1, min(dw - 1, int(math.ceil(cx + r_outer))))
-        by1 = max(by1, min(dh - 1, int(math.ceil(cy + r_outer))))
-        prep.append((cx, cy, radius, r_inner, r_outer, fade_smooth))
-
-    if not prep or bx1 <= bx0 or by1 <= by0:
-        return src_surf
-
-    arr = pygame.surfarray.array3d(src_surf).transpose(1, 0, 2).copy()
-    roi = arr[by0 : by1 + 1, bx0 : bx1 + 1]
-    rh, rw = roi.shape[:2]
-
-    # Cap internal wave field resolution cleanly at ~640px for silky 60+ FPS even on fullscreen 4K
-    work_scale = min(1.0, 640.0 / max(1, rh, rw))
-    ww = max(8, int(round(rw * work_scale)))
-    wh = max(8, int(round(rh * work_scale)))
-    inv_sc = 1.0 / work_scale
-
-    gy, gx = np.mgrid[0:wh, 0:ww].astype(np.float32)
-    gx_full = gx * inv_sc
-    gy_full = gy * inv_sc
-    gx_abs = gx_full + bx0
-    gy_abs = gy_full + by0
-
-    disp_x = np.zeros((wh, ww), dtype=np.float32)
-    disp_y = np.zeros((wh, ww), dtype=np.float32)
-    caustic = np.zeros((wh, ww), dtype=np.float32)
-    mask_acc = np.zeros((wh, ww), dtype=np.float32)
-
-    for cx, cy, radius, r_inner, r_outer, fade in prep:
-        dx = gx_abs - cx
-        dy = gy_abs - cy
-        d = np.sqrt(dx * dx + dy * dy)
-        band = (d >= r_inner) & (d <= r_outer)
-        if not np.any(band):
-            continue
-        diff = d - radius
-        env = np.where(band, np.exp(-(diff * diff) * inv_sig2) * fade, 0.0)
-        act = env > 0.015
-        if not np.any(act):
-            continue
-        phase = diff * k_freq
-        amp = base_amp * env * np.cos(phase)
-        slope = -np.sin(phase) * env
-        inv_d = np.where(d > 0.75, 1.0 / np.maximum(0.75, d), 0.0)
-        disp_x += np.where(act, dx * inv_d * amp, 0.0)
-        disp_y += np.where(act, dy * inv_d * amp, 0.0)
-        caustic += np.where(act, slope, 0.0)
-        mask_acc = np.maximum(mask_acc, np.clip(env * 1.65, 0.0, 1.0))
-
-    if work_scale < 0.999:
-        disp_x = cv2.resize(disp_x, (rw, rh), interpolation=cv2.INTER_LINEAR)
-        disp_y = cv2.resize(disp_y, (rw, rh), interpolation=cv2.INTER_LINEAR)
-        caustic = cv2.resize(caustic, (rw, rh), interpolation=cv2.INTER_LINEAR)
-        mask_acc = cv2.resize(mask_acc, (rw, rh), interpolation=cv2.INTER_LINEAR)
-
-    ry_idx, rx_idx = np.mgrid[0:rh, 0:rw].astype(np.float32)
-    map_x = np.clip(rx_idx - disp_x, 0.0, float(rw - 1))
-    map_y = np.clip(ry_idx - disp_y, 0.0, float(rh - 1))
-    warped = cv2.remap(roi, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101).astype(np.float32)
-
-    pos_c = np.maximum(0.0, caustic)[:, :, None]
-    neg_c = np.minimum(0.0, caustic)[:, :, None]
-    crest_tint = np.array([32.0, 44.0, 54.0], dtype=np.float32)[None, None, :]
-    trough_tint = np.array([18.0, 16.0, 12.0], dtype=np.float32)[None, None, :]
-    warped = np.clip(warped + pos_c * crest_tint + neg_c * trough_tint, 0.0, 255.0)
-
-    alpha = mask_acc[:, :, None]
-    blended = roi.astype(np.float32) * (1.0 - alpha) + warped * alpha
-    arr[by0 : by1 + 1, bx0 : bx1 + 1] = np.clip(np.round(blended), 0, 255).astype(np.uint8)
-    return pygame.image.frombuffer(arr.tobytes(), (dw, dh), "RGB")
-
-
 def render_workspace_media(
     screen, ui, workspace_rect, raw_bgr, proc_bgr, settings,
     zoom, pan_x, pan_y, vision_surf, vision_font_cache, vision_dirty,
-    view_cache=None, fast_mode=False, maximized=False, anim_time=0.0,
-    hover_amount=0.0, hover_uv=(0.5, 0.5), active_waves=None,
+    view_cache=None, fast_mode=False, maximized=False,
 ):
-    """Render processed image/video (or VISION Engine with custom shapes, hover glow & click wave ripple) cleanly."""
+    """Render processed image/video (or VISION Engine with custom shapes) cleanly."""
     fh, fw = proc_bgr.shape[:2]
     target_box = workspace_rect if maximized else workspace_rect.inflate(-28, -28)
     base_fit = compute_fit_rect(fw, fh, target_box)
@@ -2328,47 +2189,7 @@ def render_workspace_media(
                 view_cache["limit"] = at_pixel_limit
         active_surface = proc_surf
 
-    draw_surf = active_surface
-    if settings.wave_enabled and active_waves:
-        draw_surf = _apply_interactive_wave_to_surface(active_surface, active_waves, anim_time)
-
-    h_amt = max(0.0, min(1.0, float(hover_amount))) if settings.wave_enabled else 0.0
-    if h_amt > 0.004:
-        pop_scale = 1.0 + 0.015 * h_amt
-        pw = max(16, int(round(fit_rect.w * pop_scale)))
-        ph = max(16, int(round(fit_rect.h * pop_scale)))
-        px = int(round(fit_rect.x - (pw - fit_rect.w) * 0.5))
-        py = int(round(fit_rect.y - (ph - fit_rect.h) * 0.5 - 2.2 * h_amt))
-        pop_rect = pygame.Rect(px, py, pw, ph)
-
-        # Soft elevation glow backdrop behind gently popped media
-        halo = pygame.Surface((pw + 24, ph + 24), pygame.SRCALPHA)
-        pygame.draw.rect(halo, (56, 189, 248, int(round(36 * h_amt))), (6, 8, pw + 12, ph + 12), border_radius=12)
-        pygame.draw.rect(halo, (56, 189, 248, int(round(58 * h_amt))), (10, 11, pw + 4, ph + 4), border_radius=10)
-        screen.blit(halo, (px - 12, py - 11))
-
-        scaled_surf = pygame.transform.smoothscale(draw_surf, (pw, ph)) if (pw, ph) != draw_surf.get_size() else draw_surf
-        screen.blit(scaled_surf, pop_rect.topleft)
-
-        # Subtle soft radial glow following cursor over popped image
-        hu, hv = hover_uv
-        gr = max(56, int(round(min(pw, ph) * 0.42)))
-        glow_base = _get_hover_glow_sprite()
-        glow_scaled = pygame.transform.smoothscale(glow_base, (gr, gr))
-        if h_amt < 0.995:
-            glow_scaled = glow_scaled.copy()
-            glow_scaled.fill((int(round(255 * h_amt)), int(round(255 * h_amt)), int(round(255 * h_amt))), special_flags=pygame.BLEND_RGB_MULT)
-        prev_clip = screen.get_clip()
-        screen.set_clip(pop_rect.clip(workspace_rect))
-        screen.blit(
-            glow_scaled,
-            (int(round(px + hu * pw - gr * 0.5)), int(round(py + hv * ph - gr * 0.5))),
-            special_flags=pygame.BLEND_RGB_ADD,
-        )
-        screen.set_clip(prev_clip)
-        pygame.draw.rect(screen, (92, 198, 245), pop_rect, 1)
-    else:
-        screen.blit(draw_surf, fit_rect.topleft)
+    screen.blit(active_surface, fit_rect.topleft)
 
     return fit_rect, at_pixel_limit, vision_surf
 
@@ -2426,15 +2247,6 @@ def run_viewer(color_mode=True):
     panning = False
     last_mouse_pos = (0, 0)
     last_fit_rect = pygame.Rect(0, 0, 100, 100)
-    hover_amount = 0.0
-    hover_u = 0.5
-    hover_v = 0.5
-    hover_target_active = False
-    hover_target_u = 0.5
-    hover_target_v = 0.5
-    active_waves = []
-    click_down_origin = None
-    click_down_moved = False
 
     # Surface caches for lag-free 120 FPS rendering
     vision_font_cache = {}
@@ -2540,7 +2352,7 @@ def run_viewer(color_mode=True):
         vision_dirty = True
 
     def unload_media():
-        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused, is_maximized, shape_input_text, shape_input_focused, tools_scroll_y, hover_amount, hover_target_active, click_down_origin
+        nonlocal media_path, cap, prefetcher, raw_frame, preview_proxy, proc_frame, analysis_data, screen_mode, status_msg, is_paused, is_maximized, shape_input_text, shape_input_focused, tools_scroll_y
         if prefetcher is not None:
             prefetcher.stop()
             prefetcher = None
@@ -2554,10 +2366,6 @@ def run_viewer(color_mode=True):
         analysis_data = None
         is_paused = False
         is_maximized = False
-        hover_amount = 0.0
-        hover_target_active = False
-        active_waves.clear()
-        click_down_origin = None
         shape_input_text = ""
         shape_input_focused = False
         try:
@@ -2573,7 +2381,7 @@ def run_viewer(color_mode=True):
         status_msg = "File removed — upload a new image or video"
 
     def load_uploaded_file(path, enter_workspace=False):
-        nonlocal media_path, is_image, is_paused, is_maximized, shape_input_text, shape_input_focused, tools_scroll_y, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg, hover_amount, hover_target_active, click_down_origin
+        nonlocal media_path, is_image, is_paused, is_maximized, shape_input_text, shape_input_focused, tools_scroll_y, cap, prefetcher, fps, total_frames, current_frame_idx, raw_frame, preview_proxy, screen_mode, status_msg
         if not path or not os.path.exists(path):
             set_error("Selected file does not exist.")
             return
@@ -2596,10 +2404,6 @@ def run_viewer(color_mode=True):
         fps = float(TARGET_VIDEO_FPS)
         is_paused = False
         is_maximized = False
-        hover_amount = 0.0
-        hover_target_active = False
-        active_waves.clear()
-        click_down_origin = None
         shape_input_text = ""
         shape_input_focused = False
         try:
@@ -3240,12 +3044,6 @@ def run_viewer(color_mode=True):
                             view_cache.clear()
                             vision_dirty = True
                         status_msg = "CUSTOM PIXEL SHAPE RESTORED TO DEFAULT"
-                    elif clickable_rects.get("tog_wave") and clickable_rects["tog_wave"].collidepoint(event.pos):
-                        settings.wave_enabled = not settings.wave_enabled
-                        if not settings.wave_enabled:
-                            active_waves.clear()
-                            hover_target_active = False
-                        status_msg = f"Wave Effect {'Enabled' if settings.wave_enabled else 'Disabled'}"
                     elif clickable_rects.get("nav_upload") and clickable_rects["nav_upload"].collidepoint(event.pos):
                         picked = choose_media_file(os.path.dirname(media_path) if media_path else None)
                         if picked:
@@ -3366,9 +3164,6 @@ def run_viewer(color_mode=True):
                     elif clickable_rects.get("zoom_100") and clickable_rects["zoom_100"].collidepoint(event.pos):
                         zoom_to_original_100()
                     elif clickable_rects.get("workspace") and clickable_rects["workspace"].collidepoint(event.pos):
-                        if last_fit_rect.w > 8 and last_fit_rect.h > 8 and last_fit_rect.collidepoint(event.pos):
-                            click_down_origin = event.pos
-                            click_down_moved = False
                         if target_zoom > 1.001:
                             panning = True
                             last_mouse_pos = event.pos
@@ -3384,26 +3179,9 @@ def run_viewer(color_mode=True):
                     dragging_zoom_slider = False
                     last_zoom_slider_x = None
                     vision_dirty = True
-                if (
-                    click_down_origin is not None
-                    and not click_down_moved
-                    and settings.wave_enabled
-                    and screen_mode == "workspace"
-                    and last_fit_rect.w > 8
-                    and last_fit_rect.h > 8
-                ):
-                    wx = max(0.0, min(1.0, (event.pos[0] - last_fit_rect.x) / float(last_fit_rect.w)))
-                    wy = max(0.0, min(1.0, (event.pos[1] - last_fit_rect.y) / float(last_fit_rect.h)))
-                    if len(active_waves) >= 8:
-                        active_waves.pop(0)
-                    active_waves.append({"u": wx, "v": wy, "start_t": time.perf_counter(), "duration": 1.45})
-                click_down_origin = None
                 held_zoom_dir = 0
                 panning = False
             elif event.type == pygame.MOUSEMOTION:
-                if click_down_origin is not None and not click_down_moved:
-                    if math.hypot(event.pos[0] - click_down_origin[0], event.pos[1] - click_down_origin[1]) > 5.0:
-                        click_down_moved = True
                 if active_slider:
                     pending_slider_x = event.pos[0]
                 elif dragging_zoom_slider:
@@ -3543,47 +3321,6 @@ def run_viewer(color_mode=True):
         dt_loop = min(0.08, max(0.0, now_t - last_loop_t))
         last_loop_t = now_t
 
-        # Update Interactive Wave Effect hover easing & active click ripples
-        hover_animating = False
-        if screen_mode == "workspace" and proc_frame is not None and settings.wave_enabled:
-            in_ws_ui = bool(
-                (clickable_rects.get("btn_maximize") and clickable_rects["btn_maximize"].collidepoint(mouse_pos))
-            )
-            in_media_hov = (
-                active_slider is None
-                and not dragging_zoom_slider
-                and not in_ws_ui
-                and last_fit_rect.w > 8
-                and last_fit_rect.h > 8
-                and last_fit_rect.collidepoint(mouse_pos)
-            )
-            hover_target_active = in_media_hov
-            if in_media_hov:
-                hover_target_u = max(0.0, min(1.0, (mouse_pos[0] - last_fit_rect.x) / float(last_fit_rect.w)))
-                hover_target_v = max(0.0, min(1.0, (mouse_pos[1] - last_fit_rect.y) / float(last_fit_rect.h)))
-            h_target = 1.0 if hover_target_active else 0.0
-            h_ease = 1.0 - math.exp(-dt_loop * 11.0)
-            if abs(hover_amount - h_target) > 0.002:
-                hover_amount += (h_target - hover_amount) * h_ease
-                if abs(hover_amount - h_target) <= 0.002:
-                    hover_amount = h_target
-                hover_animating = True
-            else:
-                hover_amount = h_target
-            if hover_target_active:
-                p_ease = 1.0 - math.exp(-dt_loop * 16.0)
-                if abs(hover_u - hover_target_u) > 0.0005 or abs(hover_v - hover_target_v) > 0.0005:
-                    hover_u += (hover_target_u - hover_u) * p_ease
-                    hover_v += (hover_target_v - hover_v) * p_ease
-                    hover_animating = True
-            if active_waves:
-                active_waves[:] = [wv for wv in active_waves if (now_t - wv["start_t"]) < wv["duration"]]
-                if active_waves:
-                    hover_animating = True
-        else:
-            hover_amount = 0.0
-            active_waves.clear()
-
         if screen_mode == "workspace" and not is_image and not is_paused and prefetcher is not None and raw_frame is not None:
             video_anim_time += dt_loop * max(0.5, settings.playback_speed)
             item = prefetcher.get_frame()
@@ -3679,8 +3416,7 @@ def run_viewer(color_mode=True):
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
-                    view_cache=view_cache, fast_mode=fast_draw, maximized=True, anim_time=now_t,
-                    hover_amount=hover_amount, hover_uv=(hover_u, hover_v), active_waves=active_waves,
+                    view_cache=view_cache, fast_mode=fast_draw, maximized=True,
                 )
                 vision_dirty = False
 
@@ -3875,19 +3611,6 @@ def run_viewer(color_mode=True):
                 clickable_rects["btn_reset_shape"] = b_sh_rst.clip(tools_panel_body)
                 cy += 134
 
-                # --- Interactive Wave Effect Section (ON by default) ---
-                wave_card_h = 64
-                wave_card = pygame.Rect(rx, cy, rw_t, wave_card_h)
-                ui.glass_rect(screen, wave_card, 10, (14, 14, 18, 220), (255, 255, 255, 34), 1)
-                fx, fw_in = wave_card.x + 10, wave_card.w - 20
-                fy = wave_card.y + 8
-                t_wave = pygame.Rect(fx, fy, fw_in, 34)
-                draw_toggle_row(screen, ui, t_wave, "Wave Effect", settings.wave_enabled, t_wave.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), icon_name="wave")
-                clickable_rects["tog_wave"] = t_wave.clip(tools_panel_body)
-                w_hint = ui.text("Hover: glow & lift • Click: water ripple", "small", COL_TEXT_DIM)
-                screen.blit(w_hint, (fx + 4, fy + 37))
-                cy += wave_card_h + 10
-
                 b_auto = pygame.Rect(rx, cy, rw_t - 82, 36)
                 b_auto_rst = pygame.Rect(b_auto.right + 8, cy, 74, 36)
                 draw_button(screen, ui, b_auto, "Auto Clarity Preset", "changes", "default", b_auto.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
@@ -3982,8 +3705,7 @@ def run_viewer(color_mode=True):
                 last_fit_rect, at_limit, vision_surf = render_workspace_media(
                     screen, ui, ws_rect, raw_frame, proc_frame, settings,
                     current_zoom, current_pan_x, current_pan_y, vision_surf, vision_font_cache, vision_dirty,
-                    view_cache=view_cache, fast_mode=fast_draw, maximized=False, anim_time=now_t,
-                    hover_amount=hover_amount, hover_uv=(hover_u, hover_v), active_waves=active_waves,
+                    view_cache=view_cache, fast_mode=fast_draw, maximized=False,
                 )
                 vision_dirty = False
 
@@ -4071,7 +3793,7 @@ def run_viewer(color_mode=True):
         if not active_window:
             clock.tick(15)
         elif screen_mode == "workspace" and is_image and not zoom_animating and active_slider is None and not dragging_zoom_slider and held_zoom_dir == 0:
-            clock.tick(60 if (hover_animating or active_waves) else 24)
+            clock.tick(24)
         else:
             clock.tick(TARGET_VIDEO_FPS)
 
