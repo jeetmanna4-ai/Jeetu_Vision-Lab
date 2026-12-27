@@ -453,6 +453,218 @@ def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
     return res
 
 
+def _normalize_custom_phrase(raw):
+    """Collapse surrounding/repeated whitespace cleanly while keeping multi-word spaces intact."""
+    return " ".join(str(raw or "").strip().split())[:64]
+
+
+def _is_word_custom_input(raw):
+    """True when custom input is a multi-character text word/phrase without emojis."""
+    if not isinstance(raw, str):
+        return False
+    toks = parse_custom_glyph_tokens(raw)
+    return len(toks) >= 2 and not any(_is_emoji_token(t) for t in toks)
+
+
+_WORD_STRIP_CACHE = {}
+_HI_WORD_CACHE = {}
+
+
+def _rasterize_proportional_word_base(phrase, hi_font=96):
+    """Render a full text word cleanly in bold proportional typography with aligned baseline & kerning."""
+    word_str = _normalize_custom_phrase(phrase)
+    if not word_str:
+        return None
+    font_candidates = ("segoeuib.ttf", "seguisb.ttf", "arialbd.ttf", "seguisym.ttf")
+    chosen_fn = None
+    chosen_font = None
+    for fn in font_candidates:
+        f = _get_pillow_font(fn, hi_font)
+        if f is None:
+            continue
+        tofu = _FONT_TOFU_CACHE.get((fn, hi_font), b"")
+        try:
+            ok_all = True
+            for ch in word_str:
+                if ch == " ":
+                    continue
+                mb = bytes(f.getmask(ch))
+                if not mb or mb == tofu or mb == (b"\x00" * len(mb)):
+                    ok_all = False
+                    break
+            if ok_all:
+                chosen_fn, chosen_font = fn, f
+                break
+        except Exception:
+            pass
+
+    if chosen_font is not None:
+        tmp_w = max(256, int(round(len(word_str) * hi_font * 1.4)) + hi_font * 2)
+        tmp_h = max(128, int(round(hi_font * 2.2)))
+        im = Image.new("RGBA", (tmp_w, tmp_h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        try:
+            d.text((tmp_w // 2, tmp_h // 2), word_str, font=chosen_font, fill=(255, 255, 255, 255), anchor="mm")
+        except Exception:
+            d.text((hi_font // 2, hi_font // 2), word_str, font=chosen_font, fill=(255, 255, 255, 255))
+        arr = np.array(im, dtype=np.uint8)
+        ys, xs = np.nonzero(arr[:, :, 3] > 12)
+        if xs.size > 0 and ys.size > 0:
+            x0, x1 = int(xs.min()), int(xs.max()) + 1
+            y0, y1 = int(ys.min()), int(ys.max()) + 1
+            return im.crop((x0, y0, x1, y1))
+
+    # Fallback: per-token render aligned strictly along a shared horizontal baseline
+    tmp_w = max(256, int(round(len(word_str) * hi_font * 1.5)) + hi_font * 2)
+    tmp_h = max(128, int(round(hi_font * 2.2)))
+    im = Image.new("RGBA", (tmp_w, tmp_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    base_y = int(round(tmp_h * 0.68))
+    cur_x = hi_font // 2
+    space_adv = max(8, int(round(hi_font * 0.30)))
+    for ch in word_str:
+        if ch == " ":
+            cur_x += space_adv
+            continue
+        _, fobj, draw_tok = _pick_font_for_token(ch, hi_font)
+        try:
+            d.text((cur_x, base_y), draw_tok, font=fobj, fill=(255, 255, 255, 255), anchor="ls")
+            adv = max(4.0, float(fobj.getlength(draw_tok)))
+        except Exception:
+            d.text((cur_x, base_y - int(hi_font * 0.75)), draw_tok, font=fobj, fill=(255, 255, 255, 255))
+            adv = float(hi_font * 0.60)
+        cur_x += int(math.ceil(adv))
+    arr = np.array(im, dtype=np.uint8)
+    ys, xs = np.nonzero(arr[:, :, 3] > 12)
+    if xs.size == 0 or ys.size == 0:
+        return None
+    return im.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
+
+
+def _build_word_strip_slices(phrase, cell_w, cell_h):
+    """Build tightly kerned proportional word strip sliced cleanly into `(slices, cell_h, cell_w)` uint16 masks."""
+    word_str = _normalize_custom_phrase(phrase)
+    key = (cell_w, cell_h, word_str)
+    cached = _WORD_STRIP_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    hi_font = max(72, int(round(cell_h * 6.0)))
+    crop = _rasterize_proportional_word_base(word_str, hi_font=hi_font)
+    if crop is None:
+        masks = np.zeros((1, cell_h, cell_w), dtype=np.uint16)
+        _WORD_STRIP_CACHE[key] = masks
+        return masks
+
+    bw, bh = crop.size
+    pad_y = 0.0 if cell_h <= 5 else max(0.3, cell_h * 0.08)
+    scale_y = max(0.01, (cell_h - pad_y * 2.0) / max(1, bh))
+    nat_word_w = bw * scale_y
+    min_gap = max(2, int(round(cell_h * 0.36)))
+
+    slices = max(2, int(round((nat_word_w + min_gap) / max(1, cell_w))))
+    block_w = slices * cell_w
+    req_gap = max(2, int(round(min_gap * 0.72)))
+    if block_w - req_gap < nat_word_w * 0.88:
+        slices += 1
+        block_w = slices * cell_w
+
+    gap_w = max(2, min(int(round(block_w * 0.32)), max(req_gap, int(round(block_w - nat_word_w)))))
+    draw_w = max(2, int(round(block_w - gap_w)))
+    draw_h = max(1, int(round(bh * scale_y)))
+    dx = max(0, int(gap_w * 0.4))
+    dy = max(0, (cell_h - draw_h) // 2)
+
+    hi_arr = np.array(crop, dtype=np.float32)[:, :, 3]
+    sum_alpha = float(hi_arr.sum())
+    ref_crop_fill = (sum_alpha / (255.0 * max(1, bw * bh))) * ((draw_w * draw_h) / max(1, block_w * cell_h))
+
+    resized = crop.resize((draw_w, draw_h), Image.LANCZOS)
+    strip_img = Image.new("RGBA", (block_w, cell_h), (0, 0, 0, 0))
+    strip_img.paste(resized, (dx, dy))
+    alpha_u16 = np.array(strip_img, dtype=np.uint16)[:, :, 3]
+    alpha_u16 = _calibrate_glyph_mask_u16(alpha_u16, max(0.26, ref_crop_fill))
+
+    slices_arr = np.stack([alpha_u16[:, s * cell_w:(s + 1) * cell_w] for s in range(slices)], axis=0)
+    if len(_WORD_STRIP_CACHE) > 80:
+        _WORD_STRIP_CACHE.clear()
+    _WORD_STRIP_CACHE[key] = slices_arr
+    return slices_arr
+
+
+def _get_hi_res_word_block(phrase, slices, cell_w, cell_h):
+    """Build 512px high-resolution proportional word strip aligned across `slices` for >=64x deep zoom."""
+    word_str = _normalize_custom_phrase(phrase)
+    key = (slices, cell_w, cell_h, word_str)
+    cached = _HI_WORD_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    tex_h = 512
+    slice_w = max(64, int(round(tex_h * (cell_w / max(1, cell_h)))))
+    block_w = max(slice_w, slices * slice_w)
+    crop = _rasterize_proportional_word_base(word_str, hi_font=int(round(tex_h * 0.90)))
+    mask_u8 = np.zeros((tex_h, block_w), dtype=np.uint8)
+    if crop is not None:
+        bw, bh = crop.size
+        pad_y = int(round(tex_h * 0.08))
+        scale_y = (tex_h - pad_y * 2) / max(1, bh)
+        nat_w = bw * scale_y
+        min_gap = max(16, int(round(tex_h * 0.36)))
+        req_gap = max(12, int(round(min_gap * 0.72)))
+        gap_w = max(12, min(int(round(block_w * 0.32)), max(req_gap, int(round(block_w - nat_w)))))
+        draw_w = max(16, int(round(block_w - gap_w)))
+        draw_h = max(16, int(round(bh * scale_y)))
+        dx = max(0, int(gap_w * 0.4))
+        dy = max(0, (tex_h - draw_h) // 2)
+        resized = crop.resize((draw_w, draw_h), Image.LANCZOS)
+        block_im = Image.new("RGBA", (block_w, tex_h), (0, 0, 0, 0))
+        block_im.paste(resized, (dx, dy))
+        mask_u8 = np.array(block_im, dtype=np.uint8)[:, :, 3]
+
+    res = (slices, slice_w, tex_h, block_w, mask_u8)
+    if len(_HI_WORD_CACHE) > 32:
+        _HI_WORD_CACHE.clear()
+    _HI_WORD_CACHE[key] = res
+    return res
+
+
+def _compute_vision_grid_spec(win_w, win_h, font_pt, vision_cols, zoom, custom_raw="", direct_eff=None):
+    """Compute grid cols/rows & cell_w/cell_h driven cleanly by VISION Grid Columns, Font Size, and zoom."""
+    toks = parse_custom_glyph_tokens(custom_raw)
+    is_custom = len(toks) > 0
+    has_wide = any((_is_emoji_token(t) or any(ord(c) >= 0x2000 for c in t)) for t in toks) if is_custom else False
+    word_mode = _is_word_custom_input(custom_raw)
+    eff_base = float(direct_eff) if direct_eff is not None else _vision_font_to_effective_pt(font_pt)
+    v_cols = max(40, min(200, int(round(vision_cols or DEFAULT_COLS))))
+    max_1x = min(320, max(24, int(win_w) // 2))
+    cols_1x = max(12, min(max_1x, int(round(v_cols * (6.0 / max(1.0, eff_base))))))
+    z_scale = max(1.0, float(zoom)) ** 0.42
+    cols = max(6, int(round(cols_1x / z_scale)))
+    cw = max(2, min(96, int(round(win_w / max(1, cols)))))
+    ch = cw if has_wide else max(4 if word_mode else 2, int(round(cw * 1.45)))
+    rows = max(4, int(round(cols * (max(1, win_h) / max(1, win_w)) * (cw / max(1, ch)))))
+    return cols_1x, cols, rows, cw, ch, toks, is_custom, has_wide, word_mode
+
+
+def _compute_deep_world_grid(ref_w, fw, fh, font_pt, vision_cols, custom_raw=""):
+    """Compute >=64x deep zoom world grid aligned seamlessly with VISION Grid Columns & Font Size."""
+    toks = parse_custom_glyph_tokens(custom_raw)
+    is_custom = len(toks) > 0
+    has_wide = any((_is_emoji_token(t) or any(ord(c) >= 0x2000 for c in t)) for t in toks) if is_custom else False
+    word_mode = _is_word_custom_input(custom_raw)
+    eff_base = _vision_font_to_effective_pt(font_pt)
+    v_cols = max(40, min(200, int(round(vision_cols or DEFAULT_COLS))))
+    max_1x = min(320, max(24, int(ref_w) // 2))
+    cols_1x = max(12, min(max_1x, int(round(v_cols * (6.0 / max(1.0, eff_base))))))
+    cols_at_tex = max(6, int(round(cols_1x / (Z_TEX_START ** 0.42))))
+    ref_cw = max(4, int(round(ref_w / max(1, cols_at_tex))))
+    ref_ch = ref_cw if has_wide else max(6 if word_mode else 4, int(round(ref_cw * 1.45)))
+    world_cols = max(64, int(round(Z_TEX_START * cols_at_tex)))
+    world_rows = max(64, int(round(world_cols * (fh / max(1, fw)) * (ref_cw / max(1, ref_ch)))))
+    return ref_cw, ref_ch, world_cols, world_rows, toks, is_custom, has_wide, word_mode
+
+
 def parse_custom_glyph_tokens(raw):
     """Split user input into visual grapheme tokens (preserving emojis, VS16, skin tones & ZWJ)."""
     clean = str(raw or "").strip()
@@ -642,8 +854,8 @@ def _vision_font_to_effective_pt(font_pt):
     return 1.68 + ((f + 10.0) / 14.0) * 2.32
 
 
-def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, direct_eff=None):
-    """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized VISION rendering (default or custom glyphs)."""
+def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, direct_eff=None, cell_wh=None):
+    """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized VISION rendering (default, word strip, or custom glyphs)."""
     if direct_eff is not None:
         scaled_eff = min(96.0, max(1.5, float(direct_eff)))
     else:
@@ -652,27 +864,35 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, 
     is_custom = not (isinstance(vision_chars, str) and vision_chars == VISION_CHARS)
     tokens = parse_custom_glyph_tokens(vision_chars) if isinstance(vision_chars, str) else list(vision_chars)
     has_wide = any(_is_emoji_token(tok) or any(ord(c) >= 0x2000 for c in tok) for tok in tokens) if is_custom else False
+    word_mode = is_custom and isinstance(vision_chars, str) and _is_word_custom_input(vision_chars)
 
     if not is_custom:
-        use_hi_ds = scaled_eff < 5.0
+        use_hi_ds = scaled_eff < 5.0 or cell_wh is not None
         font_px = max(2, int(round(scaled_eff)))
-        cache_key = ("def_sm", round(scaled_eff, 1)) if use_hi_ds else font_px
+        if cell_wh is not None:
+            cell_w = max(2, int(cell_wh[0]))
+            cell_h = max(2, int(cell_wh[1]))
+            cache_key = ("def_wh", cell_w, cell_h)
+        else:
+            cache_key = ("def_sm", round(scaled_eff, 1)) if use_hi_ds else font_px
         cached = font_cache.get(cache_key)
         if cached is not None:
             return cached
 
         ref_fills = _get_default_ref_fills()
         if use_hi_ds:
-            cell_h = max(2, int(round(scaled_eff * 1.18)))
-            cell_w = max(2, int(round(cell_h * 0.65)))
-            hi_font = pygame.font.SysFont("Courier New", 12, bold=True)
+            if cell_wh is None:
+                cell_h = max(2, int(round(scaled_eff * 1.18)))
+                cell_w = max(2, int(round(cell_h * 0.65)))
+            hi_font = pygame.font.SysFont("Courier New", 16, bold=True)
             masks = np.zeros((len(vision_chars), cell_h, cell_w), dtype=np.uint16)
             for idx, ch in enumerate(vision_chars):
                 if ch == " ":
                     continue
                 gsurf = hi_font.render(ch, True, (255, 255, 255), (0, 0, 0))
                 arr = pygame.surfarray.array3d(gsurf)[:, :, 0].T
-                ds = cv2.resize(arr, (cell_w, cell_h), interpolation=cv2.INTER_AREA).astype(np.uint16)
+                interp_d = cv2.INTER_AREA if cell_w <= arr.shape[1] else cv2.INTER_CUBIC
+                ds = cv2.resize(arr, (cell_w, cell_h), interpolation=interp_d).astype(np.uint16)
                 masks[idx] = _calibrate_glyph_mask_u16(ds, ref_fills[idx])
             font_cache[cache_key] = (hi_font, cell_w, cell_h, masks)
             return font_cache[cache_key]
@@ -695,8 +915,32 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE, 
         font_cache[cache_key] = (font, cell_w, cell_h, masks)
         return font_cache[cache_key]
 
-    cell_h = max(5, int(round(scaled_eff * 1.18))) if scaled_eff >= 4.0 else max(2, int(round(scaled_eff * 1.18)))
-    cell_w = cell_h if has_wide else (max(4, int(round(scaled_eff * 0.80))) if scaled_eff >= 4.0 else max(2, int(round(scaled_eff * 0.80))))
+    if cell_wh is not None:
+        cell_w = max(2, int(cell_wh[0]))
+        cell_h = max(2, int(cell_wh[1]))
+    else:
+        cell_h = max(5, int(round(scaled_eff * 1.18))) if scaled_eff >= 4.0 else max(2, int(round(scaled_eff * 1.18)))
+        cell_w = cell_h if has_wide else (max(4, int(round(scaled_eff * 0.80))) if scaled_eff >= 4.0 else max(2, int(round(scaled_eff * 0.80))))
+
+    if word_mode:
+        norm_p = _normalize_custom_phrase(vision_chars)
+        cache_key = ("word", cell_w, cell_h, norm_p)
+        cached = font_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        masks = _build_word_strip_slices(norm_p, cell_w, cell_h)
+        k_len = int(masks.shape[0])
+        if len(font_cache) > 96:
+            font_cache.clear()
+            _CELL_EMOJI_CACHE.clear()
+        _CELL_EMOJI_CACHE[id(masks)] = {
+            "has_any": False,
+            "is_color": np.zeros(k_len, dtype=bool),
+            "rgba": np.zeros((k_len, cell_h, cell_w, 4), dtype=np.uint8),
+        }
+        font_cache[cache_key] = (None, cell_w, cell_h, masks)
+        return font_cache[cache_key]
+
     cache_key = ("custom", cell_w, cell_h, int(has_wide), tuple(tokens))
     cached = font_cache.get(cache_key)
     if cached is not None:
@@ -794,18 +1038,27 @@ def _render_deep_vision_texture(
     flash_params,
     custom_tokens,
     ref_win_w=None,
+    vision_cols=DEFAULT_COLS,
+    custom_raw="",
 ):
-    """Smooth ultra-deep renderer (>=64x..5000x): progressive reveal of exact high-res emoji texture beyond ~100x."""
+    """Smooth ultra-deep renderer (>=64x..5000x): progressive reveal of exact high-res emoji & seamless word texture."""
     win_w, win_h = surface.get_size()
-    is_custom = len(custom_tokens) > 0
-    wide_mode = any((_is_emoji_token(t) or any(ord(c) >= 0x2000 for c in t)) for t in custom_tokens) if is_custom else False
-    active_chars = tuple(custom_tokens) if is_custom else vision_chars
-    _, ref_cw, ref_ch, _ = get_font_for_zoom(Z_TEX_START, font_cache, active_chars, base_font_size)
     fh, fw = frame.shape[:2]
-
     grid_ref_w = max(1, int(ref_win_w)) if ref_win_w else win_w
-    world_cols = max(64, int(round(Z_TEX_START * (grid_ref_w / max(1, ref_cw)))))
-    world_rows = max(64, int(round(world_cols * (fh / max(1, fw)) * (ref_cw / max(1, ref_ch)))))
+    raw_phrase = custom_raw if custom_raw else ("".join(custom_tokens) if custom_tokens else "")
+    ref_cw, ref_ch, world_cols, world_rows, _, is_custom, wide_mode, word_mode = _compute_deep_world_grid(
+        grid_ref_w, fw, fh, base_font_size, vision_cols, raw_phrase
+    )
+    hi_word_block = None
+    if word_mode:
+        eff_base = _vision_font_to_effective_pt(base_font_size)
+        v_c = max(40, min(200, int(round(vision_cols or DEFAULT_COLS))))
+        c1x = max(12, min(min(320, max(24, grid_ref_w // 2)), int(round(v_c * (6.0 / max(1.0, eff_base))))))
+        cw1x = max(2, min(96, int(round(grid_ref_w / max(1, c1x)))))
+        ch1x = max(4, int(round(cw1x * 1.45)))
+        m_1x = _build_word_strip_slices(raw_phrase, cw1x, ch1x)
+        hi_word_block = _get_hi_res_word_block(raw_phrase, int(m_1x.shape[0]), cw1x, ch1x)
+
     vis_cols = world_cols / max(1.0, zoom)
     vis_rows = world_rows / max(1.0, zoom)
     tx0 = (max(0.0, pan_x) / max(1, fw)) * world_cols
@@ -834,8 +1087,8 @@ def _render_deep_vision_texture(
         tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.float32)
 
     if is_custom:
-        k_len = len(custom_tokens)
-        col_pat = (tx_rng % k_len)[None, :]
+        k_len = int(hi_word_block[0]) if hi_word_block is not None else len(custom_tokens)
+        col_pat = (tx_rng % max(1, k_len))[None, :]
         tile_idx = np.broadcast_to(col_pat, (len(ty_rng), len(tx_rng))).copy()
         tile_idx[gray <= 6] = -1
     else:
@@ -885,6 +1138,19 @@ def _render_deep_vision_texture(
             ix1 = min(win_w, int(math.ceil(dx + tile_w)))
             cw_dst = ix1 - ix0
             if cw_dst <= 0:
+                continue
+
+            if hi_word_block is not None:
+                _slices, sl_w, w_th, _bw, hi_block_u8 = hi_word_block
+                sx_sc = tile_w / max(1, sl_w)
+                sy_sc = tile_h / max(1, w_th)
+                m_aff = np.array([[sx_sc, 0.0, (dx - ix0) - sx_sc * (c_slot * sl_w)], [0.0, sy_sc, dy - iy0]], dtype=np.float32)
+                interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_CUBIC
+                w_sil = cv2.warpAffine(hi_block_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                a_s = (w_sil.astype(np.float32) / 255.0)[:, :, None]
+                fg_c = tile_rgb[r_i, c_i][None, None, :]
+                roi = out_rgb[iy0:iy1, ix0:ix1]
+                out_rgb[iy0:iy1, ix0:ix1] = (1.0 - a_s) * roi + a_s * fg_c
                 continue
 
             tok_str = custom_tokens[c_slot] if is_custom else vision_chars[c_slot]
@@ -943,8 +1209,9 @@ def render_vision_frame(
     flash_params=None,
     custom_chars="",
     direct_eff=None,
+    vision_cols=DEFAULT_COLS,
 ):
-    """Render a BGR OpenCV frame as vectorized crisp VISION art (supports custom shapes, extreme deep zoom & Flash Effect)."""
+    """Render a BGR OpenCV frame as vectorized crisp VISION art (supports custom shapes/words, grid columns, extreme zoom & Flash Effect)."""
     win_w, win_h = surface.get_size()
     custom_tokens = parse_custom_glyph_tokens(custom_chars)
     is_custom = len(custom_tokens) > 0
@@ -964,12 +1231,26 @@ def render_vision_frame(
             apply_flash,
             flash_params,
             custom_tokens,
+            vision_cols=vision_cols,
+            custom_raw=custom_chars,
         )
 
-    active_chars = tuple(custom_tokens) if is_custom else vision_chars
-    _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size, direct_eff=direct_eff)
-    cols = max(8, win_w // cell_w) if (zoom <= 1.001 and base_cols <= 0) else (base_cols if zoom <= 1.001 else max(1, win_w // cell_w))
-    rows = max(8, win_h // cell_h) if (zoom <= 1.001 and base_rows <= 0) else (base_rows if zoom <= 1.001 else max(1, win_h // cell_h))
+    active_chars = _normalize_custom_phrase(custom_chars) if is_custom else vision_chars
+    if base_cols > 0 and base_rows > 0 and zoom <= 1.001:
+        _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size, direct_eff=direct_eff)
+        cols = int(base_cols)
+        rows = int(base_rows)
+    elif base_cols <= 0:
+        _, cols, rows, cell_w, cell_h, _, _, _, _ = _compute_vision_grid_spec(
+            win_w, win_h, base_font_size, vision_cols, zoom, custom_chars, direct_eff=direct_eff
+        )
+        _, cell_w, cell_h, glyph_masks = get_font_for_zoom(
+            zoom, font_cache, active_chars, base_font_size, direct_eff=direct_eff, cell_wh=(cell_w, cell_h)
+        )
+    else:
+        _, cell_w, cell_h, glyph_masks = get_font_for_zoom(zoom, font_cache, active_chars, base_font_size, direct_eff=direct_eff)
+        cols = max(1, win_w // cell_w)
+        rows = max(1, win_h // cell_h)
 
     bkey = (
         id(frame),
@@ -982,7 +1263,7 @@ def render_vision_frame(
         cell_w,
         cell_h,
         tuple(boost_params) if boost_params else None,
-        tuple(custom_tokens),
+        _normalize_custom_phrase(custom_chars) if is_custom else (),
     )
 
     cached_base = view_cache.get("vision_base") if view_cache is not None else None
@@ -1024,7 +1305,7 @@ def render_vision_frame(
 
         bg_vec = np.zeros((1, 1, 1, 1, 3), dtype=np.float32)
         if is_custom:
-            k_len = len(custom_tokens)
+            k_len = max(1, int(glyph_masks.shape[0]))
             col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
             idx_grid = np.broadcast_to(col_pattern, (rows, cols)).copy()
             idx_grid[gray <= 6] = -1
@@ -1092,9 +1373,20 @@ def render_vision_frame(
         out_img = base_img
 
     surface.fill((0, 0, 0))
-    ox = max(0, (win_w - cols * cell_w) // 2)
-    oy = max(0, (win_h - rows * cell_h) // 2)
-    vision_pg = pygame.image.frombuffer(out_img.tobytes(), (cols * cell_w, rows * cell_h), "RGB")
+    out_w = cols * cell_w
+    out_h = rows * cell_h
+    vision_pg = pygame.image.frombuffer(out_img.tobytes(), (out_w, out_h), "RGB")
+    if base_cols <= 0 and (out_w, out_h) != (win_w, win_h):
+        fit_sc = min(win_w / max(1, out_w), win_h / max(1, out_h))
+        dst_w = win_w if abs(out_w * fit_sc - win_w) <= max(6, cell_w) else max(1, int(round(out_w * fit_sc)))
+        dst_h = win_h if abs(out_h * fit_sc - win_h) <= max(6, cell_h) else max(1, int(round(out_h * fit_sc)))
+        if (dst_w, dst_h) != (out_w, out_h):
+            vision_pg = pygame.transform.smoothscale(vision_pg, (dst_w, dst_h))
+        ox = max(0, (win_w - dst_w) // 2)
+        oy = max(0, (win_h - dst_h) // 2)
+    else:
+        ox = max(0, (win_w - out_w) // 2)
+        oy = max(0, (win_h - out_h) // 2)
     surface.blit(vision_pg, (ox, oy))
 
     return at_pixel_limit
@@ -1126,8 +1418,8 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
 
     c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
     c_tokens = parse_custom_glyph_tokens(c_str)
-    if c_tokens and len(glyph_masks) == len(c_tokens):
-        k_len = len(c_tokens)
+    if c_tokens and len(glyph_masks) > 0:
+        k_len = len(glyph_masks)
         col_pat = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
         idx_grid = np.broadcast_to(col_pat, (rows, cols)).copy()
         idx_grid[gray <= 6] = k_len
@@ -1961,9 +2253,6 @@ def render_workspace_media(
             vision_surf = pygame.Surface(fit_rect.size)
             vision_dirty = True
         if vision_dirty or True:
-            eff_pt = _vision_font_to_effective_pt(settings.vision_font_size)
-            base_cols = min(settings.vision_cols, max(20, fit_rect.w // max(2, int(round(eff_pt)))))
-            _, base_rows = fit_cols_to_screen(proc_bgr, base_cols, 7, 13)
             at_pixel_limit = render_vision_frame(
                 proc_bgr,
                 vision_surf,
@@ -1982,6 +2271,7 @@ def render_workspace_media(
                 view_cache=view_cache,
                 flash_params=settings.flash_tuple(),
                 custom_chars=settings.custom_pixel_chars,
+                vision_cols=settings.vision_cols,
             )
         active_surface = vision_surf
     else:
@@ -2526,11 +2816,12 @@ def run_viewer(color_mode=True):
 
             if current_zoom <= 1.001:
                 if settings.vision_mode:
-                    eff_pt = _vision_font_to_effective_pt(settings.vision_font_size)
-                    hq_pt = max(6, min(32, int(round(eff_pt * 2.5))))
                     hq_tokens = parse_custom_glyph_tokens(settings.custom_pixel_chars)
-                    hq_chars = tuple(hq_tokens) if hq_tokens else VISION_CHARS
-                    glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, hq_pt)
+                    hq_chars = _normalize_custom_phrase(settings.custom_pixel_chars) if hq_tokens else VISION_CHARS
+                    _, hq_cols, _hq_rows, hq_cw, hq_ch, _, _, _, _ = _compute_vision_grid_spec(
+                        ew, eh, settings.vision_font_size, settings.vision_cols, 1.0, settings.custom_pixel_chars
+                    )
+                    glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, settings.vision_font_size, cell_wh=(hq_cw, hq_ch))
                     export_bgr = render_hq_vision_bgr(proc_full, settings, glyph_data, exact_size=(ew, eh))
                 else:
                     export_bgr = proc_full
@@ -2544,7 +2835,7 @@ def run_viewer(color_mode=True):
                     settings.vision_font_size,
                     (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
                     time.perf_counter(), bool(settings.flash_enabled), settings.flash_tuple(),
-                    custom_toks, ref_win_w=ref_w,
+                    custom_toks, ref_win_w=ref_w, vision_cols=settings.vision_cols, custom_raw=settings.custom_pixel_chars,
                 )
                 rgb_arr = pygame.surfarray.array3d(exp_surf).transpose(1, 0, 2)
                 export_bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
@@ -2557,19 +2848,19 @@ def run_viewer(color_mode=True):
                 y2 = min(fh, max(y1 + 1, int(round(current_pan_y + vh))))
                 crop_bgr = proc_full[y1:y2, x1:x2]
                 ref_w = last_fit_rect.w if last_fit_rect.w > 16 else max(320, int(round(ew * 0.45)))
-                exp_eff = _vision_font_to_effective_pt(settings.vision_font_size) * (current_zoom ** 0.42) * (ew / max(1, ref_w))
-                exp_surf = pygame.Surface((ew, eh))
-                render_vision_frame(
-                    crop_bgr, exp_surf, vision_font_cache, 0, 0, VISION_CHARS,
-                    color_mode=not settings.grayscale, zoom=1.0, pan_x=0.0, pan_y=0.0,
-                    base_font_size=settings.vision_font_size,
-                    boost_params=(settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
-                    anim_time=time.perf_counter(), apply_flash=bool(settings.flash_enabled),
-                    view_cache=None, flash_params=settings.flash_tuple(),
-                    custom_chars=settings.custom_pixel_chars, direct_eff=exp_eff,
+                ref_h = last_fit_rect.h if last_fit_rect.h > 16 else max(100, int(round(ref_w * (eh / max(1, ew)))))
+                _, z_cols, _z_rows, _z_cw, _z_ch, _, _, has_wide, word_mode = _compute_vision_grid_spec(
+                    ref_w, ref_h, settings.vision_font_size, settings.vision_cols, current_zoom, settings.custom_pixel_chars
                 )
-                rgb_arr = pygame.surfarray.array3d(exp_surf).transpose(1, 0, 2)
-                export_bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
+                exp_cw = max(2, min(192, int(round(ew / max(1, z_cols)))))
+                exp_ch = exp_cw if has_wide else max(4 if word_mode else 2, int(round(exp_cw * 1.45)))
+                exp_cols = max(4, z_cols)
+                exp_rows = max(4, int(round(exp_cols * (eh / max(1, ew)) * (exp_cw / max(1, exp_ch)))))
+                hq_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
+                hq_ch_in = _normalize_custom_phrase(settings.custom_pixel_chars) if hq_toks else VISION_CHARS
+                exp_glyph = get_font_for_zoom(1.0, vision_font_cache, hq_ch_in, settings.vision_font_size, cell_wh=(exp_cw, exp_ch))
+                exp_bgr_raw = render_hq_vision_bgr(crop_bgr, settings, exp_glyph, exact_size=(exp_cols * exp_cw, exp_rows * exp_ch))
+                export_bgr = cv2.resize(exp_bgr_raw, (ew, eh), interpolation=cv2.INTER_AREA if (exp_bgr_raw.shape[1] >= ew and exp_bgr_raw.shape[0] >= eh) else cv2.INTER_CUBIC)
             else:
                 vw = fw / max(1.0, current_zoom)
                 vh = fh / max(1.0, current_zoom)
@@ -2775,8 +3066,9 @@ def run_viewer(color_mode=True):
         nonlocal shape_input_text, status_msg, vision_dirty
         prev_had_emoji = any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars))
         toks = parse_custom_glyph_tokens(raw_text)
-        if toks:
-            settings.custom_pixel_chars = "".join(toks)
+        phrase = _normalize_custom_phrase(raw_text)
+        if toks and phrase:
+            settings.custom_pixel_chars = "".join(toks) if any(_is_emoji_token(t) for t in toks) else phrase
             settings.vision_mode = True
             if any(_is_emoji_token(t) for t in toks):
                 settings.vision_font_size = EMOJI_FONT_SIZE

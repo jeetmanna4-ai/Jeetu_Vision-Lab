@@ -935,8 +935,12 @@
     ];
   }
 
+  function normalizeCustomPhrase(raw) {
+    return String(raw || "").trim().replace(/\s+/g, " ").slice(0, 64);
+  }
+
   function parseCustomGlyphTokens(raw) {
-    const clean = String(raw || "").trim();
+    const clean = normalizeCustomPhrase(raw);
     if (!clean) return [];
     let segs;
     if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
@@ -946,6 +950,11 @@
       segs = Array.from(clean);
     }
     return segs.filter(t => t.trim().length > 0).slice(0, 48);
+  }
+
+  function isWordCustomInput(raw) {
+    const tokens = parseCustomGlyphTokens(raw);
+    return tokens.length >= 2 && !hasAnyEmojiToken(tokens);
   }
 
   function isEmojiToken(tok) {
@@ -1192,28 +1201,260 @@
     return 1.68 + ((f + 10.0) / 14.0) * 2.32;
   }
 
-  function getGlyphAtlas(fontSize, customTokens = null) {
+  function computeVisionGridSpec(targetW, targetH, fontPt, visionCols, zoom, customRaw, forceCols = null, forceFontPt = null) {
+    const tokens = parseCustomGlyphTokens(customRaw);
+    const isCustom = tokens.length > 0;
+    const wideMode = isCustom ? hasWideOrEmojiToken(tokens) : false;
+    const wordMode = isWordCustomInput(customRaw);
+    const effBase = forceFontPt != null
+      ? Math.max(1.5, Number(forceFontPt))
+      : visionFontToEffectivePt(fontPt);
+    const vCols = Math.max(40, Math.min(200, Math.round(visionCols || DEFAULTS.visionCols)));
+    const z = Math.max(1.0, Number(zoom || 1.0));
+    const max1xCols = Math.min(320, Math.max(24, Math.floor(targetW / 2)));
+
+    let cols1x;
+    if (forceCols != null && Number(forceCols) > 0) {
+      cols1x = Math.max(16, Math.min(320, Math.round(forceCols)));
+    } else {
+      cols1x = Math.max(12, Math.min(max1xCols, Math.round(vCols * (6.0 / Math.max(1.0, effBase)))));
+    }
+
+    const zScale = Math.pow(z, 0.42);
+    const cols = Math.max(6, Math.round(cols1x / zScale));
+    const cw = Math.max(2, Math.min(96, Math.round(targetW / Math.max(1, cols))));
+    const ch = wideMode
+      ? cw
+      : Math.max(wordMode ? 4 : 2, Math.round(cw * 1.45));
+    const rows = Math.max(4, Math.round(cols * (Math.max(1, targetH) / Math.max(1, targetW)) * (cw / Math.max(1, ch))));
+    return { cols1x, cols, rows, cw, ch, tokens, isCustom, wideMode, wordMode };
+  }
+
+  function computeDeepWorldGrid(refW, fw, fh, fontPt, visionCols, customRaw) {
+    const tokens = parseCustomGlyphTokens(customRaw);
+    const isCustom = tokens.length > 0;
+    const wideMode = isCustom ? hasWideOrEmojiToken(tokens) : false;
+    const wordMode = isWordCustomInput(customRaw);
+    const effBase = visionFontToEffectivePt(fontPt);
+    const vCols = Math.max(40, Math.min(200, Math.round(visionCols || DEFAULTS.visionCols)));
+    const max1xCols = Math.min(320, Math.max(24, Math.floor(refW / 2)));
+    const cols1x = Math.max(12, Math.min(max1xCols, Math.round(vCols * (6.0 / Math.max(1.0, effBase)))));
+    const zTexScale = Math.pow(Z_TEX_START, 0.42);
+    const colsAtTex = Math.max(6, Math.round(cols1x / zTexScale));
+    const refCw = Math.max(4, Math.round(refW / Math.max(1, colsAtTex)));
+    const refCh = wideMode ? refCw : Math.max(wordMode ? 6 : 4, Math.round(refCw * 1.45));
+    const worldCols = Math.max(64, Math.round(Z_TEX_START * colsAtTex));
+    const worldRows = Math.max(64, Math.round(worldCols * (fh / Math.max(1, fw)) * (refCw / Math.max(1, refCh))));
+    return { refCw, refCh, worldCols, worldRows, tokens, isCustom, wideMode, wordMode };
+  }
+
+  const wordStripCache = new Map();
+
+  function buildProportionalWordStrip(phrase, cw, ch) {
+    const wordStr = normalizeCustomPhrase(phrase);
+    const cacheKey = `w:${cw}x${ch}:${wordStr}`;
+    if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
+
+    const hiFont = Math.max(72, Math.round(ch * 6.0));
+    const hiCanvas = document.createElement("canvas");
+    const mctx = hiCanvas.getContext("2d", { willReadFrequently: true });
+    const fontStr = `bold ${hiFont}px "Segoe UI", "Helvetica Neue", Arial, "Segoe UI Symbol", sans-serif`;
+    mctx.font = fontStr;
+    const measW = Math.ceil(mctx.measureText(wordStr).width);
+    const tmpW = Math.max(128, measW + hiFont * 2);
+    const tmpH = Math.max(128, Math.round(hiFont * 2.2));
+    hiCanvas.width = tmpW;
+    hiCanvas.height = tmpH;
+    const tctx = hiCanvas.getContext("2d", { willReadFrequently: true });
+    tctx.clearRect(0, 0, tmpW, tmpH);
+    tctx.font = fontStr;
+    tctx.textAlign = "center";
+    tctx.textBaseline = "middle";
+    tctx.fillStyle = "#ffffff";
+    tctx.fillText(wordStr, tmpW * 0.5, tmpH * 0.5);
+
+    const td = tctx.getImageData(0, 0, tmpW, tmpH).data;
+    let minX = tmpW, minY = tmpH, maxX = -1, maxY = -1;
+    let sumAlpha = 0;
+    for (let y = 0; y < tmpH; y++) {
+      for (let x = 0; x < tmpW; x++) {
+        const a = td[(y * tmpW + x) * 4 + 3];
+        if (a > 12) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          sumAlpha += a;
+        }
+      }
+    }
+
+    if (maxX < minX || maxY < minY) {
+      const empty = new Uint8Array(cw * ch);
+      const entry = { cw, ch, masks: [empty], sprites: [{ isEmoji: false, alpha: empty, colorRgba: null }] };
+      glyphAtlasCache.set(cacheKey, entry);
+      return entry;
+    }
+
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const padY = ch <= 5 ? 0.0 : Math.max(0.3, ch * 0.08);
+    const scaleY = Math.max(0.01, (ch - padY * 2) / bh);
+    const naturalWordW = bw * scaleY;
+    const minGap = Math.max(2, Math.round(ch * 0.36));
+
+    let slices = Math.max(2, Math.round((naturalWordW + minGap) / Math.max(1, cw)));
+    let blockW = slices * cw;
+    const reqGap = Math.max(2, Math.round(minGap * 0.72));
+    if (blockW - reqGap < naturalWordW * 0.88) {
+      slices += 1;
+      blockW = slices * cw;
+    }
+    const gapW = Math.max(2, Math.min(Math.round(blockW * 0.32), Math.max(reqGap, Math.round(blockW - naturalWordW))));
+    const drawW = Math.max(2, blockW - gapW);
+    const drawH = Math.max(1, bh * scaleY);
+    const dx = Math.max(0, Math.floor(gapW * 0.4));
+    const dy = (ch - drawH) * 0.5;
+
+    const stripCanvas = document.createElement("canvas");
+    stripCanvas.width = blockW;
+    stripCanvas.height = ch;
+    const sctx = stripCanvas.getContext("2d", { willReadFrequently: true });
+    sctx.clearRect(0, 0, blockW, ch);
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = "high";
+    sctx.drawImage(hiCanvas, minX, minY, bw, bh, dx, dy, drawW, drawH);
+
+    const sd = sctx.getImageData(0, 0, blockW, ch).data;
+    const fullAlpha = new Uint8Array(blockW * ch);
+    for (let p = 0; p < blockW * ch; p++) {
+      fullAlpha[p] = sd[p * 4 + 3];
+    }
+
+    const refCropFill = (sumAlpha / (255.0 * bw * bh)) * ((drawW * drawH) / Math.max(1, blockW * ch));
+    calibrateGlyphMaskAlpha(fullAlpha, Math.max(0.26, refCropFill));
+
+    const masks = [];
+    const sprites = [];
+    for (let sIdx = 0; sIdx < slices; sIdx++) {
+      const m = new Uint8Array(cw * ch);
+      const sxOff = sIdx * cw;
+      for (let yy = 0; yy < ch; yy++) {
+        const srcRow = yy * blockW + sxOff;
+        const dstRow = yy * cw;
+        for (let xx = 0; xx < cw; xx++) {
+          m[dstRow + xx] = fullAlpha[srcRow + xx];
+        }
+      }
+      masks.push(m);
+      sprites.push({ isEmoji: false, alpha: m, colorRgba: null });
+    }
+
+    const entry = { cw, ch, masks, sprites, isWordStrip: true, slices };
+    if (glyphAtlasCache.size > 80) glyphAtlasCache.clear();
+    glyphAtlasCache.set(cacheKey, entry);
+    return entry;
+  }
+
+  function getHighResWordStrip(phrase, slices, cw, ch) {
+    const wordStr = normalizeCustomPhrase(phrase);
+    const cacheKey = `hiword:${slices}:${cw}x${ch}:${wordStr}`;
+    if (wordStripCache.has(cacheKey)) return wordStripCache.get(cacheKey);
+
+    const texH = 768;
+    const sliceW = Math.max(64, Math.round(texH * (cw / Math.max(1, ch))));
+    const blockW = Math.max(sliceW, slices * sliceW);
+
+    const tmpH = Math.round(texH * 1.6);
+    const hiFont = Math.round(texH * 0.90);
+    const fontStr = `bold ${hiFont}px "Segoe UI", "Helvetica Neue", Arial, "Segoe UI Symbol", sans-serif`;
+    const hiCanvas = document.createElement("canvas");
+    const mctx = hiCanvas.getContext("2d", { willReadFrequently: true });
+    mctx.font = fontStr;
+    const measW = Math.ceil(mctx.measureText(wordStr).width);
+    const tmpW = Math.max(256, measW + hiFont * 2);
+    hiCanvas.width = tmpW;
+    hiCanvas.height = tmpH;
+    const tctx = hiCanvas.getContext("2d", { willReadFrequently: true });
+    tctx.clearRect(0, 0, tmpW, tmpH);
+    tctx.font = fontStr;
+    tctx.textAlign = "center";
+    tctx.textBaseline = "middle";
+    tctx.fillStyle = "#ffffff";
+    tctx.fillText(wordStr, tmpW * 0.5, tmpH * 0.5);
+
+    const td = tctx.getImageData(0, 0, tmpW, tmpH).data;
+    let minX = tmpW, minY = tmpH, maxX = -1, maxY = -1;
+    for (let y = 0; y < tmpH; y++) {
+      for (let x = 0; x < tmpW; x++) {
+        if (td[(y * tmpW + x) * 4 + 3] > 16) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    const hiWordCanvas = document.createElement("canvas");
+    hiWordCanvas.width = blockW;
+    hiWordCanvas.height = texH;
+    const hctx = hiWordCanvas.getContext("2d");
+    hctx.clearRect(0, 0, blockW, texH);
+
+    if (maxX >= minX && maxY >= minY) {
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const padY = Math.round(texH * 0.08);
+      const scaleY = (texH - padY * 2) / Math.max(1, bh);
+      const natW = bw * scaleY;
+      const minGap = Math.max(16, Math.round(texH * 0.36));
+      const reqGap = Math.max(12, Math.round(minGap * 0.72));
+      const gapW = Math.max(12, Math.min(Math.round(blockW * 0.32), Math.max(reqGap, Math.round(blockW - natW))));
+      const drawW = Math.max(16, blockW - gapW);
+      const drawH = Math.max(16, bh * scaleY);
+      const dx = Math.max(0, Math.floor(gapW * 0.4));
+      const dy = (texH - drawH) * 0.5;
+      hctx.imageSmoothingEnabled = true;
+      hctx.imageSmoothingQuality = "high";
+      hctx.drawImage(hiCanvas, minX, minY, bw, bh, dx, dy, drawW, drawH);
+    }
+
+    const res = { slices, sliceW, texH, blockW, hiWordCanvas };
+    if (wordStripCache.size > 32) wordStripCache.clear();
+    wordStripCache.set(cacheKey, res);
+    return res;
+  }
+
+  function getGlyphAtlas(fontSize, customTokens = null, reqCw = null, reqCh = null, rawPhrase = "") {
     const hasCustom = Boolean(customTokens && customTokens.length > 0);
     const wideMode = hasCustom ? hasWideOrEmojiToken(customTokens) : false;
 
+    if (hasCustom && rawPhrase && isWordCustomInput(rawPhrase) && reqCw && reqCh) {
+      return buildProportionalWordStrip(rawPhrase, reqCw, reqCh);
+    }
+
     if (!hasCustom) {
       const effSize = Math.max(1.5, Number(fontSize));
-      const useHiDownsample = effSize < 5.0;
-      const cacheKey = useHiDownsample
-        ? `default_sm:${Math.round(effSize * 10)}`
-        : `default:${Math.round(effSize)}`;
-      if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
-
+      const useHiDownsample = effSize < 5.0 || reqCw != null;
       const probe = document.createElement("canvas").getContext("2d");
-      const cw = useHiDownsample
-        ? Math.max(2, Math.round(effSize * 0.80))
-        : (() => {
-            probe.font = `bold ${Math.round(effSize)}px Consolas, "Courier New", monospace`;
-            return Math.max(3, Math.ceil(probe.measureText("A").width));
-          })();
-      const ch = useHiDownsample
-        ? Math.max(2, Math.round(effSize * 1.15))
-        : Math.max(4, Math.ceil(Math.round(effSize) * 1.15));
+      const cw = reqCw != null
+        ? Math.max(2, Math.round(reqCw))
+        : (useHiDownsample
+            ? Math.max(2, Math.round(effSize * 0.80))
+            : (() => {
+                probe.font = `bold ${Math.round(effSize)}px Consolas, "Courier New", monospace`;
+                return Math.max(3, Math.ceil(probe.measureText("A").width));
+              })());
+      const ch = reqCh != null
+        ? Math.max(2, Math.round(reqCh))
+        : (useHiDownsample
+            ? Math.max(2, Math.round(effSize * 1.15))
+            : Math.max(4, Math.ceil(Math.round(effSize) * 1.15)));
+      const cacheKey = reqCw != null
+        ? `default_sz:${cw}x${ch}`
+        : (useHiDownsample ? `default_sm:${Math.round(effSize * 10)}` : `default:${Math.round(effSize)}`);
+      if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
 
       const masks = [];
       const sprites = [];
@@ -1275,10 +1516,14 @@
 
     // Custom characters, numbers, symbols, or emojis: crisp tight-bounded proportional silhouette masks + aligned emoji texture
     const effSize = Math.max(1.5, Number(fontSize));
-    const ch = effSize >= 4.0 ? Math.max(5, Math.ceil(effSize * 1.18)) : Math.max(2, Math.round(effSize * 1.18));
-    const cw = wideMode
-      ? ch
-      : (effSize >= 4.0 ? Math.max(4, Math.ceil(effSize * 0.80)) : Math.max(2, Math.round(effSize * 0.80)));
+    const ch = reqCh != null
+      ? Math.max(2, Math.round(reqCh))
+      : (effSize >= 4.0 ? Math.max(5, Math.ceil(effSize * 1.18)) : Math.max(2, Math.round(effSize * 1.18)));
+    const cw = reqCw != null
+      ? Math.max(2, Math.round(reqCw))
+      : (wideMode
+          ? ch
+          : (effSize >= 4.0 ? Math.max(4, Math.ceil(effSize * 0.80)) : Math.max(2, Math.round(effSize * 0.80))));
     const cacheKey = `${cw}x${ch}:${wideMode ? 1 : 0}:${customTokens.join("\u0001")}`;
     if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
 
@@ -1517,21 +1762,30 @@
   function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null, applyFlash = null, nowMs = performance.now()) {
     const s = state.settings;
     const liveFlash = applyFlash !== null ? Boolean(applyFlash) : Boolean(s.flashEnabled && forceCols == null);
-    const fontSize = forceFontSize != null
-      ? Math.min(72, Math.max(2, Number(forceFontSize)))
-      : Math.min(72, Math.max(1.5, visionFontToEffectivePt(s.visionFontSize) * Math.pow(Math.max(1.0, state.zoom), 0.42)));
-    const customTokens = parseCustomGlyphTokens(s.customPixelChars);
-    const isCustom = customTokens.length > 0;
-    const { cw, ch, masks, sprites } = getGlyphAtlas(fontSize, customTokens);
-    const revealZoom = forceCols != null ? 1.0 : state.zoom;
+    const activeZoom = forceCols != null ? 1.0 : state.zoom;
+    const spec = computeVisionGridSpec(
+      targetW,
+      targetH,
+      s.visionFontSize,
+      s.visionCols,
+      activeZoom,
+      s.customPixelChars,
+      forceCols,
+      forceFontSize
+    );
+    const customTokens = spec.tokens;
+    const isCustom = spec.isCustom;
+    const { cw, ch, cols, rows } = spec;
+    const { masks, sprites } = getGlyphAtlas(
+      forceFontSize != null ? Number(forceFontSize) : visionFontToEffectivePt(s.visionFontSize),
+      customTokens,
+      cw,
+      ch,
+      s.customPixelChars
+    );
+    const revealZoom = forceCols != null ? (state.zoom > 1.001 ? state.zoom : 1.0) : state.zoom;
     const revealAlpha = computeEmojiRevealAlpha(revealZoom);
     const silWeight = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
-    const cols = forceCols != null
-      ? Math.max(16, Math.min(240, Math.round(forceCols)))
-      : Math.max(8, Math.floor(targetW / cw));
-    const rows = forceCols != null
-      ? Math.max(8, Math.round((cols * procImageData.height * cw) / Math.max(1, procImageData.width * ch)))
-      : Math.max(8, Math.floor(targetH / ch));
 
     const gridW = cols;
     const gridH = rows;
@@ -1555,7 +1809,7 @@
     const dst = destImg.data;
 
     const maxIdx = VISION_CHARS.length - 1;
-    const tokenLen = customTokens.length;
+    const tokenLen = Math.max(1, masks.length);
     const isColor = !s.grayscale;
     const cellCount = rows * cols;
     const charIdxArr = liveFlash ? new Uint8Array(cellCount) : null;
@@ -1864,15 +2118,21 @@
 
   function renderDeepVisionTexture(fit, fw, fh, nowMs, dstCanvas = mediaCacheCanvas, refFitW = null) {
     const s = state.settings;
-    const customTokens = parseCustomGlyphTokens(s.customPixelChars);
-    const isCustom = customTokens.length > 0;
-    const refFontSize = Math.min(72, Math.max(8, visionFontToEffectivePt(s.visionFontSize) * Math.pow(Z_TEX_START, 0.42)));
-    const wideMode = isCustom ? hasWideOrEmojiToken(customTokens) : false;
-    const { cw: texCw, ch: texCh } = getGlyphAtlas(refFontSize, customTokens);
-
     const gridRefW = Math.max(1, refFitW || fit.w);
-    const worldCols = Math.max(64, Math.round(Z_TEX_START * (gridRefW / Math.max(1, texCw))));
-    const worldRows = Math.max(64, Math.round(worldCols * (fh / Math.max(1, fw)) * (texCw / Math.max(1, texCh))));
+    const deepGrid = computeDeepWorldGrid(gridRefW, fw, fh, s.visionFontSize, s.visionCols, s.customPixelChars);
+    const { refCw, refCh, worldCols, worldRows, tokens: customTokens, isCustom, wideMode, wordMode } = deepGrid;
+    const hiWordSp = wordMode
+      ? (() => {
+          const effBase = visionFontToEffectivePt(s.visionFontSize);
+          const vCols = Math.max(40, Math.min(200, Math.round(s.visionCols || DEFAULTS.visionCols)));
+          const max1xCols = Math.min(320, Math.max(24, Math.floor(gridRefW / 2)));
+          const c1x = Math.max(12, Math.min(max1xCols, Math.round(vCols * (6.0 / Math.max(1.0, effBase)))));
+          const cw1x = Math.max(2, Math.min(96, Math.round(gridRefW / Math.max(1, c1x))));
+          const ch1x = Math.max(4, Math.round(cw1x * 1.45));
+          const atlas1x = buildProportionalWordStrip(s.customPixelChars, cw1x, ch1x);
+          return getHighResWordStrip(s.customPixelChars, atlas1x.slices, cw1x, ch1x);
+        })()
+      : null;
     const visCols = worldCols / Math.max(1.0, state.zoom);
     const visRows = worldRows / Math.max(1.0, state.zoom);
     const tx0 = (Math.max(0, state.panX) / Math.max(1, fw)) * worldCols;
@@ -1916,7 +2176,7 @@
     const tR = isColor ? 232 : 255;
     const tG = isColor ? 247 : 255;
     const maxIdx = VISION_CHARS.length - 1;
-    const tokenLen = customTokens.length;
+    const tokenLen = hiWordSp ? hiWordSp.slices : customTokens.length;
     const revealAlpha = computeEmojiRevealAlpha(state.zoom);
     const silFadeAlpha = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
 
@@ -1933,10 +2193,15 @@
         const pIdx = (sy * spanW + sxPx) * 4;
         let [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
 
-        let tokStr;
+        let tokStr = null;
+        let wordSlot = -1;
         if (isCustom) {
           if (gray <= 6) continue;
-          tokStr = customTokens[tx % tokenLen];
+          if (hiWordSp) {
+            wordSlot = ((tx % tokenLen) + tokenLen) % tokenLen;
+          } else {
+            tokStr = customTokens[tx % tokenLen];
+          }
         } else {
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
           if (dIdx === 0) continue;
@@ -1961,6 +2226,31 @@
         const vx1 = Math.min(outW, dx + tileW);
         const vw = vx1 - vx0;
         if (vw <= 0.01) continue;
+
+        if (hiWordSp) {
+          const sxTex = wordSlot * hiWordSp.sliceW + Math.max(0, ((vx0 - dx) / tileW) * hiWordSp.sliceW);
+          const syTex = Math.max(0, ((vy0 - dy) / tileH) * hiWordSp.texH);
+          const swTex = Math.min(hiWordSp.blockW - sxTex, Math.max(0.01, (vw / tileW) * hiWordSp.sliceW));
+          const shTex = Math.min(hiWordSp.texH - syTex, Math.max(0.01, (vh / tileH) * hiWordSp.texH));
+          const cwT = Math.min(768, Math.max(1, Math.ceil(vw)));
+          const chT = Math.min(768, Math.max(1, Math.ceil(vh)));
+          if (tileTintCanvas.width !== cwT || tileTintCanvas.height !== chT) {
+            tileTintCanvas.width = cwT;
+            tileTintCanvas.height = chT;
+          }
+          ttctx.globalCompositeOperation = "copy";
+          ttctx.imageSmoothingEnabled = true;
+          ttctx.imageSmoothingQuality = "high";
+          ttctx.drawImage(hiWordSp.hiWordCanvas, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
+          ttctx.globalCompositeOperation = "source-in";
+          ttctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+          ttctx.fillRect(0, 0, cwT, chT);
+          ttctx.globalCompositeOperation = "source-over";
+
+          mctx.globalAlpha = 1.0;
+          mctx.drawImage(tileTintCanvas, 0, 0, cwT, chT, vx0, vy0, vw, vh);
+          continue;
+        }
 
         const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale);
         const sxTex = Math.max(0, ((vx0 - dx) / tileW) * sp.texW);
@@ -2440,7 +2730,8 @@
     const raw = el.inputCustomShape ? el.inputCustomShape.value : "";
     const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     const tokens = parseCustomGlyphTokens(raw);
-    if (!tokens.length) {
+    const phrase = normalizeCustomPhrase(raw);
+    if (!tokens.length || !phrase) {
       state.settings.customPixelChars = "";
       if (el.inputCustomShape) el.inputCustomShape.value = "";
       if (prevHadEmoji) {
@@ -2448,7 +2739,7 @@
       }
       state.statusText = "Custom Pixel Shape restored to Default";
     } else {
-      state.settings.customPixelChars = tokens.join("");
+      state.settings.customPixelChars = hasAnyEmojiToken(tokens) ? tokens.join("") : phrase;
       state.settings.visionMode = true;
       if (hasAnyEmojiToken(tokens)) {
         state.settings.visionFontSize = EMOJI_FONT_SIZE;
@@ -2603,13 +2894,9 @@
 
     if (state.settings.visionMode) {
       const refW = (state.cachedFit && state.cachedFit.w > 16) ? state.cachedFit.w : Math.max(320, Math.round(ew * 0.45));
-      const effPt = visionFontToEffectivePt(state.settings.visionFontSize);
-      const exportEff = state.zoom > 1.001
-        ? effPt * Math.pow(state.zoom, 0.42) * (ew / refW)
-        : Math.max(6, Math.min(32, Math.round(effPt * 2.5)));
-      const cols = state.zoom > 1.001 ? null : state.settings.visionCols;
+      const specLive = computeVisionGridSpec(refW, Math.max(100, Math.round(refW * (eh / Math.max(1, ew)))), state.settings.visionFontSize, state.settings.visionCols, state.zoom, state.settings.customPixelChars);
       const { canvas: vis, outW, outH } = renderVisionSurface(
-        procData, ew, eh, exportEff, cols, Boolean(state.settings.flashEnabled), performance.now()
+        procData, ew, eh, null, specLive.cols, Boolean(state.settings.flashEnabled), performance.now()
       );
       targetCanvas.width = ew;
       targetCanvas.height = eh;
