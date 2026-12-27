@@ -4,7 +4,7 @@
 
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
-  const EMOJI_FONT_SIZE = 4;
+  const EMOJI_FONT_SIZE = -6;
   const DEFAULT_ZOOM = 1.00;
   const MIN_ZOOM = 1.00;
   const MAX_ZOOM = 5000.0;
@@ -113,7 +113,7 @@
 
   const SETTINGS_SLIDERS = [
     { key: "visionCols", label: "Vision Grid Columns", min: 40, max: 200, step: 1, fmt: v => `${Math.round(v)}` },
-    { key: "visionFontSize", label: "Vision Font Size", min: 4, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
+    { key: "visionFontSize", label: "Vision Font Size", min: -10, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
     { key: "brightnessBoost", label: "Vision Color Boost", min: 0.6, max: 2.0, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
     { key: "colorGamma", label: "Vision Gamma", min: 0.4, max: 1.4, step: 0.01, fmt: v => `${v.toFixed(2)}` },
     { key: "saturationBoost", label: "Vision Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
@@ -296,6 +296,13 @@
     return hasChangesModified() || hasToolsModified() || hasSettingsModified() || Math.abs(state.zoom - DEFAULT_ZOOM) > 0.005;
   }
 
+  function setSliderFill(inp, val, min, max) {
+    if (!inp) return;
+    const span = Math.max(1e-6, Number(max) - Number(min));
+    const pct = Math.max(0, Math.min(100, ((Number(val) - Number(min)) / span) * 100));
+    inp.style.setProperty("--range-pct", `${pct.toFixed(2)}%`);
+  }
+
   function buildSlidersUI(container, specs) {
     container.innerHTML = "";
     for (const s of specs) {
@@ -326,11 +333,13 @@
       input.max = s.max;
       input.step = s.step;
       input.value = state.settings[s.key];
+      setSliderFill(input, state.settings[s.key], s.min, s.max);
 
       input.addEventListener("pointerdown", () => { state.activeSlider = s.key; });
       input.addEventListener("input", () => {
         if (s.videoOnly && state.isImage) return;
         state.settings[s.key] = parseFloat(input.value);
+        setSliderFill(input, state.settings[s.key], s.min, s.max);
         if (s.key === "speed") {
           if (!state.isImage) {
             el.hiddenVideo.playbackRate = state.settings.speed;
@@ -461,6 +470,7 @@
         if (Number(inp.value) !== Number(state.settings[s.key])) {
           inp.value = state.settings[s.key];
         }
+        setSliderFill(inp, state.settings[s.key], s.min, s.max);
       }
       if (val) val.textContent = s.fmt(state.settings[s.key]);
       if (rbtn) {
@@ -481,7 +491,9 @@
     if (el.zoomOut) el.zoomOut.disabled = state.targetZoom <= MIN_ZOOM + 1e-4;
     el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
     if (el.zoomSlider && state.activeSlider !== "zoom") {
-      el.zoomSlider.value = String(Math.round(zoomToSliderT(state.targetZoom) * 1000));
+      const zv = Math.round(zoomToSliderT(state.targetZoom) * 1000);
+      el.zoomSlider.value = String(zv);
+      setSliderFill(el.zoomSlider, zv, 0, 1000);
     }
     el.statusText.textContent = state.statusText;
     if (el.topSave && !el.topSave.disabled) {
@@ -1091,16 +1103,35 @@
     return sp;
   }
 
+  function visionFontToEffectivePt(fontPt) {
+    const f = Math.max(-10, Number(fontPt));
+    if (f >= 4) return f;
+    // Smooth scale below 4pt down to -10pt: 4pt -> 4.00, 0pt -> 3.34, -6pt -> 2.34 (3px fine emoji), -10pt -> 1.68 (2px ultra-fine)
+    return 1.68 + ((f + 10.0) / 14.0) * 2.32;
+  }
+
   function getGlyphAtlas(fontSize, customTokens = null) {
     const hasCustom = Boolean(customTokens && customTokens.length > 0);
-    const cacheKey = hasCustom ? `${fontSize}:${customTokens.join("\u0001")}` : `default:${fontSize}`;
-    if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
+    const wideMode = hasCustom ? hasWideOrEmojiToken(customTokens) : false;
 
     if (!hasCustom) {
+      const effSize = Math.max(1.5, Number(fontSize));
+      const useHiDownsample = effSize < 5.0;
+      const cacheKey = useHiDownsample
+        ? `default_sm:${Math.round(effSize * 10)}`
+        : `default:${Math.round(effSize)}`;
+      if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
+
       const probe = document.createElement("canvas").getContext("2d");
-      probe.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
-      const cw = Math.max(3, Math.ceil(probe.measureText("A").width));
-      const ch = Math.max(4, Math.ceil(fontSize * 1.15));
+      const cw = useHiDownsample
+        ? Math.max(2, Math.round(effSize * 0.80))
+        : (() => {
+            probe.font = `bold ${Math.round(effSize)}px Consolas, "Courier New", monospace`;
+            return Math.max(3, Math.ceil(probe.measureText("A").width));
+          })();
+      const ch = useHiDownsample
+        ? Math.max(2, Math.round(effSize * 1.15))
+        : Math.max(4, Math.ceil(Math.round(effSize) * 1.15));
 
       const masks = [];
       const sprites = [];
@@ -1108,21 +1139,48 @@
       gc.width = cw;
       gc.height = ch;
       const gctx = gc.getContext("2d", { willReadFrequently: true });
-      gctx.font = `bold ${fontSize}px Consolas, "Courier New", monospace`;
-      gctx.textBaseline = "top";
 
-      for (let i = 0; i < VISION_CHARS.length; i++) {
-        gctx.fillStyle = "#000";
-        gctx.fillRect(0, 0, cw, ch);
-        if (VISION_CHARS[i] !== " ") {
-          gctx.fillStyle = "#fff";
-          gctx.fillText(VISION_CHARS[i], 0, 0);
+      if (useHiDownsample) {
+        const hiSrc = document.createElement("canvas");
+        hiSrc.width = 10;
+        hiSrc.height = 14;
+        const hctx = hiSrc.getContext("2d", { willReadFrequently: true });
+        hctx.font = 'bold 12px Consolas, "Courier New", monospace';
+        hctx.textBaseline = "top";
+        gctx.imageSmoothingEnabled = true;
+        gctx.imageSmoothingQuality = "high";
+        for (let i = 0; i < VISION_CHARS.length; i++) {
+          hctx.fillStyle = "#000";
+          hctx.fillRect(0, 0, 10, 14);
+          if (VISION_CHARS[i] !== " ") {
+            hctx.fillStyle = "#fff";
+            hctx.fillText(VISION_CHARS[i], 0, 1);
+          }
+          gctx.fillStyle = "#000";
+          gctx.fillRect(0, 0, cw, ch);
+          gctx.drawImage(hiSrc, 0, 0, 10, 14, 0, 0, cw, ch);
+          const d = gctx.getImageData(0, 0, cw, ch).data;
+          const alpha = new Uint8Array(cw * ch);
+          for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+          masks.push(alpha);
+          sprites.push(null);
         }
-        const d = gctx.getImageData(0, 0, cw, ch).data;
-        const alpha = new Uint8Array(cw * ch);
-        for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
-        masks.push(alpha);
-        sprites.push(null);
+      } else {
+        gctx.font = `bold ${Math.round(effSize)}px Consolas, "Courier New", monospace`;
+        gctx.textBaseline = "top";
+        for (let i = 0; i < VISION_CHARS.length; i++) {
+          gctx.fillStyle = "#000";
+          gctx.fillRect(0, 0, cw, ch);
+          if (VISION_CHARS[i] !== " ") {
+            gctx.fillStyle = "#fff";
+            gctx.fillText(VISION_CHARS[i], 0, 0);
+          }
+          const d = gctx.getImageData(0, 0, cw, ch).data;
+          const alpha = new Uint8Array(cw * ch);
+          for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
+          masks.push(alpha);
+          sprites.push(null);
+        }
       }
 
       const entry = { cw, ch, masks, sprites };
@@ -1131,9 +1189,14 @@
     }
 
     // Custom characters, numbers, symbols, or emojis: crisp tight-bounded proportional silhouette masks + aligned emoji texture
-    const ch = Math.max(6, Math.ceil(fontSize * 1.18));
-    const wideMode = hasWideOrEmojiToken(customTokens);
-    const cw = wideMode ? ch : Math.max(5, Math.ceil(fontSize * 0.80));
+    const effSize = Math.max(1.5, Number(fontSize));
+    const ch = effSize >= 4.0 ? Math.max(5, Math.ceil(effSize * 1.18)) : Math.max(2, Math.round(effSize * 1.18));
+    const cw = wideMode
+      ? ch
+      : (effSize >= 4.0 ? Math.max(4, Math.ceil(effSize * 0.80)) : Math.max(2, Math.round(effSize * 0.80)));
+    const cacheKey = `${cw}x${ch}:${wideMode ? 1 : 0}:${customTokens.join("\u0001")}`;
+    if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
+
     const hiFont = Math.max(48, Math.round(ch * 3.0));
     const tmpSize = Math.max(96, hiFont * 2);
     const tmpCanvas = document.createElement("canvas");
@@ -1344,8 +1407,8 @@
     const s = state.settings;
     const liveFlash = applyFlash !== null ? Boolean(applyFlash) : Boolean(s.flashEnabled && forceCols == null);
     const fontSize = forceFontSize != null
-      ? Math.min(72, Math.max(4, Math.round(forceFontSize)))
-      : Math.min(72, Math.max(4, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
+      ? Math.min(72, Math.max(2, Number(forceFontSize)))
+      : Math.min(72, Math.max(1.5, visionFontToEffectivePt(s.visionFontSize) * Math.pow(Math.max(1.0, state.zoom), 0.42)));
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const isCustom = customTokens.length > 0;
     const { cw, ch, masks, sprites } = getGlyphAtlas(fontSize, customTokens);
@@ -1692,7 +1755,7 @@
     const s = state.settings;
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const isCustom = customTokens.length > 0;
-    const refFontSize = Math.min(72, Math.max(8, Math.round(s.visionFontSize * Math.pow(Z_TEX_START, 0.42))));
+    const refFontSize = Math.min(72, Math.max(8, visionFontToEffectivePt(s.visionFontSize) * Math.pow(Z_TEX_START, 0.42)));
     const wideMode = isCustom ? hasWideOrEmojiToken(customTokens) : false;
     const { cw: texCw, ch: texCh } = getGlyphAtlas(refFontSize, customTokens);
 
@@ -2040,7 +2103,9 @@
       renderQueued = true;
       el.zoomPct.textContent = `${Math.round(state.zoom * 100).toLocaleString()}%`;
       if (el.zoomSlider && state.activeSlider !== "zoom") {
-        el.zoomSlider.value = String(Math.round(zoomToSliderT(state.zoom) * 1000));
+        const zv = Math.round(zoomToSliderT(state.zoom) * 1000);
+        el.zoomSlider.value = String(zv);
+        setSliderFill(el.zoomSlider, zv, 0, 1000);
       }
     }
 
@@ -2401,7 +2466,8 @@
     const procData = processPixels(wctx.getImageData(0, 0, pw, ph));
 
     if (state.settings.visionMode) {
-      const hqFont = Math.max(16, Math.min(32, Math.round(state.settings.visionFontSize * 2.5)));
+      const effPt = visionFontToEffectivePt(state.settings.visionFontSize);
+      const hqFont = Math.max(6, Math.min(32, Math.round(effPt * 2.5)));
       const { canvas: vis, outW, outH } = renderVisionSurface(procData, pw, ph, hqFont, state.settings.visionCols, false);
       targetCanvas.width = outW;
       targetCanvas.height = outH;
@@ -2509,11 +2575,12 @@
     const s = state.settings;
     // Choose crisp glyph size preserving exact full resolution (1080p/4K) and small character detail
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
-    const minCols = Math.max(s.visionCols, Math.min(340, Math.floor(ew / Math.max(5, s.visionFontSize))));
+    const effPt = visionFontToEffectivePt(s.visionFontSize);
+    const minCols = Math.max(s.visionCols, Math.min(340, Math.floor(ew / Math.max(4, effPt))));
     const targetCw = Math.max(4, Math.floor(ew / minCols));
-    let fontSize = Math.max(6, Math.min(36, Math.round(targetCw / 0.58)));
+    let fontSize = Math.max(4, Math.min(36, Math.round(targetCw / 0.58)));
     let atlas = getGlyphAtlas(fontSize, customTokens);
-    while (fontSize > 6 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
+    while (fontSize > 4 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
       fontSize--;
       atlas = getGlyphAtlas(fontSize, customTokens);
     }
@@ -3117,6 +3184,7 @@
   if (el.zoomSlider) {
     el.zoomSlider.addEventListener("input", () => {
       state.activeSlider = "zoom";
+      setSliderFill(el.zoomSlider, el.zoomSlider.value, 0, 1000);
       setZoomCentered(sliderTToZoom(Number(el.zoomSlider.value) / 1000), true);
     });
     const finishZoomSlide = () => {

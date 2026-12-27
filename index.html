@@ -24,10 +24,25 @@
       <path d="M12 15V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
     <symbol id="icon-tools" viewBox="0 0 24 24">
-      <path d="M4 6h5m5 0h6M4 12h11m5 0h0M4 18h6m5 0h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M4 6h5M14 6h6M4 12h11M20 12h0M4 18h6M15 18h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
       <circle cx="11.5" cy="6" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/>
       <circle cx="17.5" cy="12" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/>
       <circle cx="12.5" cy="18" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/>
+    </symbol>
+    <symbol id="icon-shape" viewBox="0 0 24 24">
+      <rect x="4" y="4" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/>
+      <rect x="13" y="4" width="7" height="7" rx="1.8" fill="currentColor" opacity="0.9"/>
+      <rect x="4" y="13" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/>
+      <rect x="13" y="13" width="7" height="7" rx="1.8" fill="none" stroke="currentColor" stroke-width="2"/>
+    </symbol>
+    <symbol id="icon-bolt" viewBox="0 0 24 24">
+      <path d="M13 2 4.5 13.5h6.2L9.5 22l10-12h-6.2z" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-zoom-out" viewBox="0 0 24 24">
+      <path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="icon-zoom-in" viewBox="0 0 24 24">
+      <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
     </symbol>
     <symbol id="icon-analysis" viewBox="0 0 24 24">
       <path d="M4 20h16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
@@ -191,9 +206,13 @@
 
         <div class="control-bar">
           <div class="zoom-controls">
-            <button id="btn-zoom-out" class="btn btn-icon" type="button" aria-label="Zoom out">-</button>
+            <button id="btn-zoom-out" class="btn btn-icon" type="button" aria-label="Zoom out">
+              <svg class="ic"><use href="#icon-zoom-out"/></svg>
+            </button>
             <span id="zoom-pct" class="zoom-pct">100%</span>
-            <button id="btn-zoom-in" class="btn btn-icon" type="button" aria-label="Zoom in">+</button>
+            <button id="btn-zoom-in" class="btn btn-icon" type="button" aria-label="Zoom in">
+              <svg class="ic"><use href="#icon-zoom-in"/></svg>
+            </button>
             <div class="zoom-slider-wrap">
               <input id="zoom-slider" class="slider-range zoom-slider" type="range" min="0" max="1000" step="1" value="0" aria-label="Zoom level slider">
             </div>
@@ -255,20 +274,30 @@
             <!-- Custom Pixel Shape Section -->
             <div class="tool-section-card" id="custom-shape-section">
               <div class="tool-section-head">
-                <span class="tool-section-title">Custom Pixel Shape</span>
+                <span class="tool-title-group">
+                  <svg class="ic ic-accent"><use href="#icon-shape"/></svg>
+                  <span class="tool-section-title">Custom Pixel Shape</span>
+                </span>
                 <span id="custom-shape-badge" class="shape-status-pill">Default</span>
               </div>
               <input id="input-custom-shape" class="shape-input" type="text" maxlength="48" placeholder="Letter, word, symbol or emoji (e.g. A, LOVE, ❤️, ⭐)" aria-label="Custom pixel character or emoji">
               <div class="btn-row-auto">
-                <button id="btn-apply-custom-shape" class="btn btn-primary btn-sm" type="button">Process</button>
-                <button id="btn-reset-custom-shape" class="btn btn-danger btn-sm" type="button" disabled>Reset to Default</button>
+                <button id="btn-apply-custom-shape" class="btn btn-primary btn-sm" type="button">
+                  <svg class="ic"><use href="#icon-changes"/></svg><span>Process</span>
+                </button>
+                <button id="btn-reset-custom-shape" class="btn btn-danger btn-sm" type="button" disabled>
+                  <svg class="ic"><use href="#icon-reset"/></svg><span>Reset to Default</span>
+                </button>
               </div>
             </div>
 
             <!-- Flash Effect Section (OFF by default) -->
             <div class="tool-section-card" id="flash-effect-section">
               <label class="toggle-row toggle-row-compact" for="chk-flash">
-                <span>Flash Effect</span>
+                <span class="tool-title-group">
+                  <svg class="ic ic-accent"><use href="#icon-bolt"/></svg>
+                  <span>Flash Effect</span>
+                </span>
                 <span class="switch">
                   <input id="chk-flash" type="checkbox">
                   <span class="switch-pill"></span>

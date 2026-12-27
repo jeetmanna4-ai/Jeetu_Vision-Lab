@@ -26,7 +26,7 @@ TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
 FONT_SIZE = 6
-EMOJI_FONT_SIZE = 4
+EMOJI_FONT_SIZE = -6
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -573,18 +573,45 @@ def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
     return alpha.astype(np.uint16)
 
 
+def _vision_font_to_effective_pt(font_pt):
+    """Map display Vision font setting (-10..18) smoothly into effective scale (>=1.68)."""
+    f = max(-10.0, float(font_pt))
+    if f >= 4.0:
+        return f
+    return 1.68 + ((f + 10.0) / 14.0) * 2.32
+
+
 def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
     """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized VISION rendering (default or custom glyphs)."""
-    font_size = min(96, max(4, int(round(base_font_size * (max(1.0, zoom) ** 0.42)))))
+    eff_base = _vision_font_to_effective_pt(base_font_size)
+    scaled_eff = min(96.0, max(1.5, eff_base * (max(1.0, float(zoom)) ** 0.42)))
     is_custom = not (isinstance(vision_chars, str) and vision_chars == VISION_CHARS)
     tokens = parse_custom_glyph_tokens(vision_chars) if isinstance(vision_chars, str) else list(vision_chars)
-    cache_key = ("custom", font_size, tuple(tokens)) if is_custom else font_size
-    cached = font_cache.get(cache_key)
-    if cached is not None:
-        return cached
+    has_wide = any(_is_emoji_token(tok) or any(ord(c) >= 0x2000 for c in tok) for tok in tokens) if is_custom else False
 
     if not is_custom:
-        font = pygame.font.SysFont("Courier New", font_size, bold=True)
+        use_hi_ds = scaled_eff < 5.0
+        font_px = max(2, int(round(scaled_eff)))
+        cache_key = ("def_sm", round(scaled_eff, 1)) if use_hi_ds else font_px
+        cached = font_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        if use_hi_ds:
+            cell_h = max(2, int(round(scaled_eff * 1.18)))
+            cell_w = max(2, int(round(cell_h * 0.65)))
+            hi_font = pygame.font.SysFont("Courier New", 12, bold=True)
+            masks = np.zeros((len(vision_chars), cell_h, cell_w), dtype=np.uint16)
+            for idx, ch in enumerate(vision_chars):
+                if ch == " ":
+                    continue
+                gsurf = hi_font.render(ch, True, (255, 255, 255), (0, 0, 0))
+                arr = pygame.surfarray.array3d(gsurf)[:, :, 0].T
+                masks[idx] = cv2.resize(arr, (cell_w, cell_h), interpolation=cv2.INTER_AREA).astype(np.uint16)
+            font_cache[cache_key] = (hi_font, cell_w, cell_h, masks)
+            return font_cache[cache_key]
+
+        font = pygame.font.SysFont("Courier New", font_px, bold=True)
         cell_w = max(1, font.size("A")[0])
         cell_h = max(1, font.get_linesize())
 
@@ -601,9 +628,12 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
         font_cache[cache_key] = (font, cell_w, cell_h, masks)
         return font_cache[cache_key]
 
-    cell_h = max(6, int(round(font_size * 1.18)))
-    has_wide = any(_is_emoji_token(tok) or any(ord(c) >= 0x2000 for c in tok) for tok in tokens)
-    cell_w = cell_h if has_wide else max(5, int(round(font_size * 0.80)))
+    cell_h = max(5, int(round(scaled_eff * 1.18))) if scaled_eff >= 4.0 else max(2, int(round(scaled_eff * 1.18)))
+    cell_w = cell_h if has_wide else (max(4, int(round(scaled_eff * 0.80))) if scaled_eff >= 4.0 else max(2, int(round(scaled_eff * 0.80))))
+    cache_key = ("custom", cell_w, cell_h, int(has_wide), tuple(tokens))
+    cached = font_cache.get(cache_key)
+    if cached is not None:
+        return cached
     if not tokens:
         return get_font_for_zoom(zoom, font_cache, VISION_CHARS, base_font_size)
 
@@ -1352,14 +1382,36 @@ def _make_icon(kind, size, color):
         _round_line(d, (S * 0.80, S * 0.80), (S * 0.80, S * 0.62), col, sw)
 
     elif kind == "tools":
-        # Clean mixer sliders with hollow rings
-        for y_r, x_r in ((0.27, 0.34), (0.50, 0.68), (0.73, 0.42)):
+        # Clean mixer sliders with hollow dark-punched rings so slider bars never cross through ring interiors
+        for y_r, x_r in ((0.26, 0.34), (0.50, 0.68), (0.74, 0.42)):
             y = S * y_r
             kx = S * x_r
             kr = S * 0.095
             _round_line(d, (S * 0.16, y), (kx - kr, y), col, sw)
             _round_line(d, (kx + kr, y), (S * 0.84, y), col, sw)
-            d.ellipse([kx - kr, y - kr, kx + kr, y + kr], outline=col, width=sw)
+            d.ellipse([kx - kr, y - kr, kx + kr, y + kr], fill=(0, 0, 0, 0), outline=col, width=sw)
+
+    elif kind == "shape":
+        r0 = int(round(S * 0.17))
+        r1 = int(round(S * 0.45))
+        r2 = int(round(S * 0.55))
+        r3 = int(round(S * 0.83))
+        rad = max(2, int(round(S * 0.07)))
+        for x0, y0, x1, y1, filled in ((r0, r0, r1, r1, False), (r2, r0, r3, r1, True), (r0, r2, r1, r3, False), (r2, r2, r3, r3, False)):
+            if filled:
+                d.rounded_rectangle([x0, y0, x1, y1], radius=rad, fill=col)
+            else:
+                d.rounded_rectangle([x0, y0, x1, y1], radius=rad, outline=col, width=sw)
+
+    elif kind == "flash":
+        d.polygon([
+            (S * 0.54, S * 0.11),
+            (S * 0.21, S * 0.55),
+            (S * 0.46, S * 0.55),
+            (S * 0.40, S * 0.89),
+            (S * 0.79, S * 0.43),
+            (S * 0.53, S * 0.43),
+        ], fill=col)
 
     elif kind == "analysis":
         # Crisp rounded bar chart + baseline
@@ -1419,9 +1471,13 @@ def _make_icon(kind, size, color):
         _round_line(d, (ex, ey), (ex - arm, ey), col, sw_r)
 
     elif kind == "save":
-        d.rounded_rectangle([S * 0.18, S * 0.18, S * 0.82, S * 0.82], radius=S * 0.09, outline=col, width=sw)
-        d.rectangle([S * 0.32, S * 0.18, S * 0.64, S * 0.42], fill=col)
-        d.rectangle([S * 0.32, S * 0.56, S * 0.68, S * 0.82], outline=col, width=max(2, sw - 1))
+        # Crisp modern download tray + arrow matching Web studio Save icon
+        _round_line(d, (c, S * 0.16), (c, S * 0.60), col, sw)
+        _round_line(d, (c, S * 0.60), (S * 0.34, S * 0.43), col, sw)
+        _round_line(d, (c, S * 0.60), (S * 0.66, S * 0.43), col, sw)
+        _round_line(d, (S * 0.18, S * 0.68), (S * 0.18, S * 0.82), col, sw)
+        _round_line(d, (S * 0.18, S * 0.82), (S * 0.82, S * 0.82), col, sw)
+        _round_line(d, (S * 0.82, S * 0.82), (S * 0.82, S * 0.68), col, sw)
 
     elif kind == "trash":
         _round_line(d, (S * 0.20, S * 0.28), (S * 0.80, S * 0.28), col, sw)
@@ -1577,7 +1633,7 @@ class UIKit:
             (True, True): _make_mini_reset_button(24, modified=True, hovered=True),
         }
         self.icons = {}
-        for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play", "maximize", "restore"):
+        for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play", "maximize", "restore", "shape", "flash"):
             self.icons[(name, COL_TEXT)] = _make_icon(name, 16, COL_TEXT)
             self.icons[(name, COL_TEXT_MUTED)] = _make_icon(name, 16, COL_TEXT_MUTED)
             self.icons[(name, COL_ACCENT_HOVER)] = _make_icon(name, 16, COL_ACCENT_HOVER)
@@ -1704,7 +1760,7 @@ def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hove
         screen.blit(txt, (rect.centerx - txt.get_width() // 2, rect.centery - txt.get_height() // 2))
 
 
-def draw_toggle_row(screen, ui, rect, label, checked, hovered=False):
+def draw_toggle_row(screen, ui, rect, label, checked, hovered=False, icon_name=None):
     if checked:
         bg = (14, 165, 233, 46)
         border = (56, 189, 248, 150)
@@ -1713,8 +1769,13 @@ def draw_toggle_row(screen, ui, rect, label, checked, hovered=False):
         border = (148, 187, 255, 76) if hovered else (148, 187, 255, 40)
     ui.glass_rect(screen, rect, 8, bg, border, 1)
 
+    lx = rect.x + 11
+    if icon_name:
+        ic = ui.icon(icon_name, COL_ACCENT_HOVER)
+        screen.blit(ic, (lx, rect.centery - ic.get_height() // 2))
+        lx += ic.get_width() + 7
     lbl = ui.text(label, "body", COL_TEXT if checked else COL_TEXT_MUTED)
-    screen.blit(lbl, (rect.x + 11, rect.centery - lbl.get_height() // 2))
+    screen.blit(lbl, (lx, rect.centery - lbl.get_height() // 2))
 
     # Pill switch on right
     sw, sh = 34, 18
@@ -1832,7 +1893,8 @@ def render_workspace_media(
             vision_surf = pygame.Surface(fit_rect.size)
             vision_dirty = True
         if vision_dirty or True:
-            base_cols = min(settings.vision_cols, max(20, fit_rect.w // max(1, settings.vision_font_size)))
+            eff_pt = _vision_font_to_effective_pt(settings.vision_font_size)
+            base_cols = min(settings.vision_cols, max(20, fit_rect.w // max(2, int(round(eff_pt)))))
             _, base_rows = fit_cols_to_screen(proc_bgr, base_cols, 7, 13)
             at_pixel_limit = render_vision_frame(
                 proc_bgr,
@@ -2021,7 +2083,7 @@ def run_viewer(color_mode=True):
         "flash_spread": ("flash_spread", 0.25, 3.0, False),
         "flash_opacity": ("flash_opacity", 0.05, 1.0, False),
         "vision_cols": ("vision_cols", 40.0, 200.0, True),
-        "vision_font": ("vision_font_size", 4.0, 18.0, True),
+        "vision_font": ("vision_font_size", -10.0, 18.0, True),
         "bright_boost": ("brightness_boost", 0.6, 2.0, False),
         "gamma": ("color_gamma", 0.4, 1.4, False),
         "sat_boost": ("saturation_boost", 0.4, 1.8, False),
@@ -2187,7 +2249,8 @@ def run_viewer(color_mode=True):
         # Pre-bake high-density glyph masks on main thread matching original resolution cleanly
         hq_glyph_data = None
         if snap.vision_mode:
-            target_cols = max(snap.vision_cols, min(340, ew // max(5, snap.vision_font_size)))
+            eff_pt = _vision_font_to_effective_pt(snap.vision_font_size)
+            target_cols = max(snap.vision_cols, min(340, ew // max(4, int(round(eff_pt)))))
             est_cw = max(4, ew // max(1, target_cols))
             hq_font_pt = max(6, min(34, int(round(est_cw / 0.62))))
             hq_tokens = parse_custom_glyph_tokens(snap.custom_pixel_chars)
@@ -2389,7 +2452,8 @@ def run_viewer(color_mode=True):
             try:
                 proc_full = apply_image_processing(raw_frame, settings)
                 if settings.vision_mode:
-                    hq_pt = max(12, min(32, settings.vision_font_size * 2))
+                    eff_pt = _vision_font_to_effective_pt(settings.vision_font_size)
+                    hq_pt = max(6, min(32, int(round(eff_pt * 2.5))))
                     hq_tokens = parse_custom_glyph_tokens(settings.custom_pixel_chars)
                     hq_chars = tuple(hq_tokens) if hq_tokens else VISION_CHARS
                     glyph_data = get_font_for_zoom(1.0, vision_font_cache, hq_chars, hq_pt)
@@ -2536,7 +2600,7 @@ def run_viewer(color_mode=True):
         elif key == "vision_cols":
             settings.vision_cols = int(round(40 + t * 160))
         elif key == "vision_font":
-            settings.vision_font_size = int(round(4 + t * 14))
+            settings.vision_font_size = int(round(-10 + t * 28))
         elif key == "bright_boost":
             settings.brightness_boost = 0.6 + t * 1.4
         elif key == "gamma":
@@ -3030,12 +3094,14 @@ def run_viewer(color_mode=True):
 
                 ht = ui.text("Upload Image or Video for Analysis", "h1", COL_TEXT)
                 st = ui.text("Drag and drop a file anywhere here, or browse your computer", "body", COL_TEXT_MUTED)
-                ft = ui.text("Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV", "small", COL_TEXT_DIM)
-                screen.blit(ht, (cx - ht.get_width() // 2, cy + 56))
-                screen.blit(st, (cx - st.get_width() // 2, cy + 90))
-                screen.blit(ft, (cx - ft.get_width() // 2, cy + 116))
+                ft = ui.text("Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV", "small", (183, 200, 226))
+                screen.blit(ht, (cx - ht.get_width() // 2, cy + 54))
+                screen.blit(st, (cx - st.get_width() // 2, cy + 86))
+                pill_r = pygame.Rect(cx - ft.get_width() // 2 - 14, cy + 112, ft.get_width() + 28, 26)
+                ui.glass_rect(screen, pill_r, 13, (24, 39, 70, 118), (148, 187, 255, 50), 1)
+                screen.blit(ft, (pill_r.centerx - ft.get_width() // 2, pill_r.centery - ft.get_height() // 2))
 
-                btn_r = pygame.Rect(cx - 88, cy + 146, 176, 38)
+                btn_r = pygame.Rect(cx - 88, cy + 150, 176, 38)
                 draw_button(screen, ui, btn_r, "Choose File", "upload", "primary", btn_r.collidepoint(mouse_pos))
                 clickable_rects["up_browse"] = btn_r
             else:
@@ -3251,7 +3317,9 @@ def run_viewer(color_mode=True):
                 ui.glass_rect(screen, shape_card, 10, (16, 28, 52, 130), (148, 187, 255, 55), 1)
                 sx, sw_in = shape_card.x + 10, shape_card.w - 20
                 sy = shape_card.y + 8
-                screen.blit(ui.text("Custom Pixel Shape", "semi", COL_TEXT), (sx, sy))
+                sh_ic = ui.icon("shape", COL_ACCENT_HOVER)
+                screen.blit(sh_ic, (sx, sy + 1))
+                screen.blit(ui.text("Custom Pixel Shape", "semi", COL_TEXT), (sx + sh_ic.get_width() + 7, sy))
                 st_txt = settings.custom_pixel_chars if settings.custom_pixel_chars else "Default"
                 st_badge = render_mixed_ui_surface(st_txt, 11, (186, 230, 253) if settings.custom_pixel_chars else COL_TEXT_MUTED)
                 bw_st = min(92, st_badge.get_width() + 12)
@@ -3281,11 +3349,11 @@ def run_viewer(color_mode=True):
                     pygame.draw.line(screen, COL_ACCENT_HOVER, (caret_x, inp_r.y + 7), (caret_x, inp_r.bottom - 7), 2)
                 sy += 42
 
-                b_proc = pygame.Rect(sx, sy, (sw_in - 8) // 2 - 12, 32)
+                b_proc = pygame.Rect(sx, sy, 92, 32)
                 b_sh_rst = pygame.Rect(b_proc.right + 8, sy, sw_in - b_proc.w - 8, 32)
                 can_rst_shape = bool(settings.custom_pixel_chars or shape_input_text)
-                draw_button(screen, ui, b_proc, "Process", None, "primary", b_proc.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
-                draw_button(screen, ui, b_sh_rst, "Reset to Default", None, "danger", b_sh_rst.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=can_rst_shape)
+                draw_button(screen, ui, b_proc, "Process", "changes", "primary", b_proc.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                draw_button(screen, ui, b_sh_rst, "Reset to Default", "reset", "danger", b_sh_rst.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), enabled=can_rst_shape)
                 clickable_rects["btn_apply_shape"] = b_proc.clip(tools_panel_body)
                 clickable_rects["btn_reset_shape"] = b_sh_rst.clip(tools_panel_body)
                 cy += 134
@@ -3306,7 +3374,7 @@ def run_viewer(color_mode=True):
                 fx, fw_in = flash_card.x + 10, flash_card.w - 20
                 fy = flash_card.y + 8
                 t_flash = pygame.Rect(fx, fy, fw_in, 34)
-                draw_toggle_row(screen, ui, t_flash, "Flash Effect", settings.flash_enabled, t_flash.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos))
+                draw_toggle_row(screen, ui, t_flash, "Flash Effect", settings.flash_enabled, t_flash.collidepoint(mouse_pos) and tools_panel_body.collidepoint(mouse_pos), icon_name="flash")
                 clickable_rects["tog_flash"] = t_flash.clip(tools_panel_body)
                 fy += 44
 
@@ -3391,7 +3459,7 @@ def run_viewer(color_mode=True):
                     slider_hit_rects.pop(old_k, None)
                 eng_sliders = [
                     ("vision_cols", "VISION Grid Columns", settings.vision_cols, 40, 200, lambda v: f"{int(v)}"),
-                    ("vision_font", "VISION Font Size", settings.vision_font_size, 4, 18, lambda v: f"{int(v)}pt"),
+                    ("vision_font", "VISION Font Size", settings.vision_font_size, -10, 18, lambda v: f"{int(round(v))}pt"),
                     ("bright_boost", "VISION Color Boost", settings.brightness_boost, 0.6, 2.0, lambda v: f"{v:.2f}x"),
                     ("gamma", "VISION Gamma", settings.color_gamma, 0.4, 1.4, lambda v: f"{v:.2f}"),
                     ("sat_boost", "VISION Saturation", settings.saturation_boost, 0.4, 1.8, lambda v: f"{v:.2f}x"),
@@ -3460,7 +3528,9 @@ def run_viewer(color_mode=True):
             r_100 = pygame.Rect(r_fit.right + 6, by, 54, 30)
 
             draw_button(screen, ui, r_zout, "-", None, "default", r_zout.collidepoint(mouse_pos), enabled=(target_zoom > MIN_ZOOM + 1e-4))
-            screen.blit(z_pct, (r_zout.right + 3 + (pct_slot_w - z_pct.get_width()) // 2, cbar.centery - z_pct.get_height() // 2))
+            z_pill = pygame.Rect(r_zout.right + 4, by, pct_slot_w - 2, 30)
+            ui.glass_rect(screen, z_pill, 7, (14, 165, 233, 30), (56, 189, 248, 72), 1, top_glint=False)
+            screen.blit(z_pct, (z_pill.centerx - z_pct.get_width() // 2, z_pill.centery - z_pct.get_height() // 2))
             draw_button(screen, ui, r_zin, "+", None, "default", r_zin.collidepoint(mouse_pos))
 
             # Logarithmic Zoom Slider (100% -> 500,000% smooth full zoom)
