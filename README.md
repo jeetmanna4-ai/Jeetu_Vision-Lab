@@ -6,7 +6,7 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ## 📁 Files in This Repository
 
-- **`index.html`**, **`styles.css`**, **`mp4_muxer.js`**, **`app.js`** — Fully responsive Web Application with in-browser ISO-BMFF H.264/AAC MP4 muxing (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
+- **`index.html`**, **`styles.css`**, **`app.js`** — Fully responsive Web Application (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
 - **`Upload Photo or Video.py`** — Standalone Desktop Python application (Upload Interface + 3-Pane Analysis Workspace + OpenCV/NumPy Processing & 160 FPS Vision Engine).
 - **`LICENSE`** — MIT License (Copyright © 2026 Jeetu).
 - **`README.md`** — Setup and usage guide.
