@@ -60,6 +60,7 @@
   let PERF = getPerfProfile();
 
   const DEFAULTS = {
+    blackWhite: false,
     speed: 1.0,
     brightness: 30.0,
     contrast: 1.0,
@@ -74,6 +75,16 @@
     colorGamma: 0.82,
     saturationBoost: 1.12,
   };
+
+  // Precomputed 256-entry High-Contrast Black & White LUT (deep blacks + crisp bright whites)
+  const BW_TONE_LUT = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const u = i / 255.0;
+    const up = Math.pow(u, 2.2);
+    const vp = Math.pow(1.0 - u, 2.2);
+    const bw = Math.max(0, Math.min(1, up / Math.max(1e-8, up + vp)));
+    BW_TONE_LUT[i] = Math.round(bw * 255.0);
+  }
 
   const CHANGES_SLIDERS = [
     {
@@ -195,6 +206,7 @@
     controlPanel: document.getElementById("control-panel"),
     sheetClose: document.getElementById("btn-sheet-close"),
     panelTitle: document.getElementById("panel-title"),
+    chkBW: document.getElementById("chk-blackwhite"),
     chkVision: document.getElementById("chk-vision"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
@@ -236,6 +248,7 @@
 
   function hasChangesModified() {
     return (
+      state.settings.blackWhite !== DEFAULTS.blackWhite ||
       state.settings.rotationSteps % 4 !== 0 ||
       CHANGES_SLIDERS.some(s => sliderIsModified(s.key))
     );
@@ -442,6 +455,7 @@
   }
 
   function syncUIState() {
+    if (el.chkBW) el.chkBW.checked = state.settings.blackWhite;
     el.chkVision.checked = state.settings.visionMode;
     if (uiLast.isMaximized !== state.isMaximized) {
       uiLast.isMaximized = state.isMaximized;
@@ -910,6 +924,7 @@
     const { data, width, height } = srcImageData;
     const s = state.settings;
     if (
+      !s.blackWhite &&
       Math.abs(s.brightness) < 0.5 &&
       Math.abs(s.contrast - 1.0) < 0.01 &&
       s.sharpness < 0.01 &&
@@ -952,9 +967,15 @@
         nb += delta;
       }
 
-      out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
-      out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
-      out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
+      if (s.blackWhite && !needSharp) {
+        const li = Math.max(0, Math.min(255, Math.round(0.299 * nr + 0.587 * ng + 0.114 * nb)));
+        const mv = BW_TONE_LUT[li];
+        out[i] = out[i + 1] = out[i + 2] = mv;
+      } else {
+        out[i] = nr < 0 ? 0 : nr > 255 ? 255 : nr;
+        out[i + 1] = ng < 0 ? 0 : ng > 255 ? 255 : ng;
+        out[i + 2] = nb < 0 ? 0 : nb > 255 ? 255 : nb;
+      }
       out[i + 3] = 255;
     }
 
@@ -983,6 +1004,27 @@
             ) * 0.25;
             const v = center + (center - blurAvg) * sharpAmt;
             sharpOut[idx + c] = v < 0 ? 0 : v > 255 ? 255 : v;
+          }
+          if (s.blackWhite) {
+            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
+            const mv = BW_TONE_LUT[li];
+            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = mv;
+          }
+        }
+      }
+      if (s.blackWhite) {
+        for (let x = 0; x < width; x++) {
+          for (const y of [0, height - 1]) {
+            const idx = (y * width + x) * 4;
+            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
+            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = BW_TONE_LUT[li];
+          }
+        }
+        for (let y = 1; y < height - 1; y++) {
+          for (const x of [0, width - 1]) {
+            const idx = (y * width + x) * 4;
+            const li = Math.max(0, Math.min(255, Math.round(0.299 * sharpOut[idx] + 0.587 * sharpOut[idx + 1] + 0.114 * sharpOut[idx + 2])));
+            sharpOut[idx] = sharpOut[idx + 1] = sharpOut[idx + 2] = BW_TONE_LUT[li];
           }
         }
       }
@@ -1082,8 +1124,8 @@
   let hiWorkMaskCanvas = null;
   let tileTintCanvas = null;
 
-  function getHighResGlyphSprite(tok, wideMode) {
-    const cacheKey = `${wideMode ? 1 : 0}:${tok}`;
+  function getHighResGlyphSprite(tok, wideMode, blackWhite = false) {
+    const cacheKey = `${wideMode ? 1 : 0}:${blackWhite ? 1 : 0}:${tok}`;
     if (hiResAtlasCache.has(cacheKey)) return hiResAtlasCache.get(cacheKey);
 
     const texH = 768;
@@ -1163,6 +1205,11 @@
       for (let p = 0; p < texW * texH; p++) {
         const p4 = p * 4;
         const a = sd[p4 + 3];
+        if (blackWhite && a > 0) {
+          const li = Math.max(0, Math.min(255, Math.round(0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2])));
+          const mv = BW_TONE_LUT[li];
+          sd[p4] = sd[p4 + 1] = sd[p4 + 2] = mv;
+        }
         md[p4] = 255;
         md[p4 + 1] = 255;
         md[p4 + 2] = 255;
@@ -1175,6 +1222,7 @@
           md[p4 + 3] = a;
         }
       }
+      if (blackWhite) cctx.putImageData(srcImg, 0, 0);
       mctx.putImageData(mImg, 0, 0);
     }
 
@@ -1882,6 +1930,7 @@
 
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
+    const isColor = !s.blackWhite;
     const satBoost = s.saturationBoost;
     const multLut = getMultLut(s.brightnessBoost, s.colorGamma);
 
@@ -1985,7 +2034,11 @@
               const p4 = p * 4;
               const ea = colArr[p4 + 3];
               if (ea > 0) {
-                const er = colArr[p4], eg = colArr[p4 + 1], eb = colArr[p4 + 2];
+                let er = colArr[p4], eg = colArr[p4 + 1], eb = colArr[p4 + 2];
+                if (!isColor) {
+                  const li = Math.max(0, Math.min(255, Math.round(0.299 * er + 0.587 * eg + 0.114 * eb)));
+                  er = eg = eb = BW_TONE_LUT[li];
+                }
                 const colA = (ea * revealAlpha) / 255.0;
                 const keep = 1.0 - colA;
                 r1 = r1 * keep + er * colA;
@@ -2164,6 +2217,10 @@
     g = g < 0 ? 0 : g > 255 ? 255 : Math.round(g);
     b = b < 0 ? 0 : b > 255 ? 255 : Math.round(b);
 
+    if (s.blackWhite) {
+      const li = Math.min(255, Math.max(0, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+      r = g = b = BW_TONE_LUT[li];
+    }
     const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
     return [cr, cg, cb, Math.max(cr, cg, cb)];
   }
@@ -2289,7 +2346,7 @@
           continue;
         }
 
-        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false);
+        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.blackWhite);
         const useMid = tileH < 64 && sp.midMaskCanvas;
         const srcTexW = useMid ? sp.midW : sp.texW;
         const srcTexH = useMid ? sp.midH : sp.texH;
@@ -2426,7 +2483,7 @@
     const procH = Math.max(8, Math.round(fit.h * sc));
 
     const pKey = (state.isImage && !draggingFast)
-      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
+      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.blackWhite ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
       : "";
     let procData;
     if (pKey && procCache.key === pKey && procCache.data) {
@@ -2730,6 +2787,15 @@
     el.controlPanel.classList.remove("sheet-open");
   });
 
+  if (el.chkBW) {
+    el.chkBW.addEventListener("change", () => {
+      state.settings.blackWhite = el.chkBW.checked;
+      state.analysisDirty = true;
+      state.statusText = state.settings.blackWhite ? "Black & White: ON" : "Black & White: OFF";
+      syncUIState();
+      requestRender(true);
+    });
+  }
   el.chkVision.addEventListener("change", () => {
     state.settings.visionMode = el.chkVision.checked;
     if (state.settings.visionMode && !hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars))) {
@@ -2844,6 +2910,7 @@
   });
 
   el.btnResetChanges.addEventListener("click", () => {
+    state.settings.blackWhite = DEFAULTS.blackWhite;
     state.settings.rotationSteps = 0;
     for (const s of CHANGES_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
     refreshRotatedCanvas();

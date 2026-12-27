@@ -376,9 +376,9 @@ def _compute_emoji_reveal_alpha(zoom):
     return min(1.0, 0.025 + 0.975 * (1.0 - math.exp(-((z / 52.0) ** 0.78))))
 
 
-def _get_hi_res_emoji_sprite(tok, wide_mode):
+def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
     """Build and cache 512px high-resolution emoji color RGBA + silhouette alpha mask."""
-    key = (bool(wide_mode), tok)
+    key = (bool(wide_mode), bool(color_mode), tok)
     cached = _HI_RES_EMOJI_CACHE.get(key)
     if cached is not None:
         return cached
@@ -433,6 +433,13 @@ def _get_hi_res_emoji_sprite(tok, wide_mode):
                 mod = 0.32 + 0.68 * np.minimum(1.0, lum_o / max(1.0, max_lum))
                 sil_f = np.clip(al * mod, 0, 255)
         sil_u8 = sil_f.astype(np.uint8)
+        if not color_mode:
+            g_idx = np.clip(
+                np.round(0.299 * rgba_arr[:, :, 0] + 0.587 * rgba_arr[:, :, 1] + 0.114 * rgba_arr[:, :, 2]),
+                0, 255,
+            ).astype(np.uint8)
+            g = _BW_TONE_LUT[g_idx]
+            rgba_arr = np.dstack([g, g, g, rgba_arr[:, :, 3]])
         max_diff = int(np.max(np.abs(rgba_arr[:, :, 0].astype(np.int16) - rgba_arr[:, :, 1].astype(np.int16))))
         is_c = bool(tok_is_emoji or max_diff > 12)
         res = (is_c, sil_u8, rgba_arr)
@@ -1088,7 +1095,7 @@ def _render_deep_vision_texture(
                 continue
 
             tok_str = custom_tokens[c_slot] if is_custom else vision_chars[c_slot]
-            is_c_tex, sil_u8, col_rgba = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False)
+            is_c_tex, sil_u8, col_rgba = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False, color_mode)
             th, tw = sil_u8.shape
             sx_sc = tile_w / max(1, tw)
             sy_sc = tile_h / max(1, th)
@@ -1177,6 +1184,7 @@ def render_vision_frame(
 
     bkey = (
         id(frame),
+        bool(color_mode),
         round(zoom, 6),
         round(pan_x, 6),
         round(pan_y, 6),
@@ -1245,6 +1253,13 @@ def render_vision_frame(
                 padded_rgba = np.concatenate([cell_meta["rgba"], np.zeros((1, cell_h, cell_w, 4), dtype=np.uint8)], axis=0)
                 cell_rgba = padded_rgba[lookup_idx].astype(np.float32)
                 e_rgb = cell_rgba[:, :, :, :, :3]
+                if not color_mode:
+                    el_u8 = np.clip(
+                        np.round(0.299 * e_rgb[:, :, :, :, 0] + 0.587 * e_rgb[:, :, :, :, 1] + 0.114 * e_rgb[:, :, :, :, 2]),
+                        0, 255,
+                    ).astype(np.uint8)
+                    el = _BW_TONE_LUT[el_u8].astype(np.float32)[:, :, :, :, None]
+                    e_rgb = np.broadcast_to(el, e_rgb.shape)
                 col_a = (cell_rgba[:, :, :, :, 3:4] * (reveal_a / 255.0)) * cell_is_c[:, :, None, None, None]
                 lit_f = sil_lit * (1.0 - col_a) + e_rgb * col_a
                 base_img = np.clip(np.round(lit_f), 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
@@ -1381,6 +1396,14 @@ def save_screenshot(surface_or_frame, media_path, suffix="_analyzed"):
 # Modular Processing & Analysis Engine (OpenCV + NumPy)
 # ===========================================================================
 
+_U8_GRID = np.arange(256, dtype=np.float32) / 255.0
+# High-Contrast Black & White LUT (deep black shadows + crisp bright whites)
+_BW_TONE_LUT = np.clip(
+    np.round(((_U8_GRID ** 2.2) / np.maximum(1e-8, (_U8_GRID ** 2.2) + ((1.0 - _U8_GRID) ** 2.2))) * 255.0),
+    0, 255,
+).astype(np.uint8)
+
+
 class ProcessingSettings:
     """Holds all live image/video processing and engine configuration."""
 
@@ -1388,6 +1411,7 @@ class ProcessingSettings:
         self.reset_processing()
 
     def reset_changes(self):
+        self.black_white = False
         self.brightness = DEFAULT_BRIGHTNESS
         self.contrast = DEFAULT_CONTRAST
         self.sharpness = DEFAULT_SHARPNESS
@@ -1413,6 +1437,7 @@ class ProcessingSettings:
 
     def has_changes_modified(self):
         return any([
+            self.black_white,
             abs(self.brightness - DEFAULT_BRIGHTNESS) > 0.5,
             abs(self.contrast - DEFAULT_CONTRAST) > 0.01,
             abs(self.sharpness - DEFAULT_SHARPNESS) > 0.01,
@@ -1452,6 +1477,7 @@ def apply_image_processing(frame_bgr, settings):
         and abs(settings.brightness) <= 0.5
         and settings.clarity <= 0.01
         and settings.sharpness <= 0.01
+        and not getattr(settings, "black_white", False)
     )
     if no_filter:
         return base
@@ -1479,6 +1505,11 @@ def apply_image_processing(frame_bgr, settings):
     if settings.sharpness > 0.01:
         blurred = cv2.GaussianBlur(work, (0, 0), sigmaX=1.2)
         work = cv2.addWeighted(work, 1.0 + settings.sharpness * 0.95, blurred, -settings.sharpness * 0.95, 0)
+
+    # 4. High-Contrast Black & White
+    if getattr(settings, "black_white", False):
+        gray = _BW_TONE_LUT[cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)]
+        work = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
     return work
 
@@ -2126,7 +2157,7 @@ def render_workspace_media(
             vision_dirty = True
         v_key = (
             id(proc_bgr), fit_rect.size, round(zoom, 6), round(pan_x, 6), round(pan_y, 6),
-            settings.vision_font_size, settings.brightness_boost,
+            settings.black_white, settings.vision_font_size, settings.brightness_boost,
             settings.color_gamma, settings.saturation_boost, settings.custom_pixel_chars, settings.vision_cols,
         )
         if vision_dirty or view_cache is None or view_cache.get("vision_key") != v_key:
@@ -2137,7 +2168,7 @@ def render_workspace_media(
                 0,
                 0,
                 VISION_CHARS,
-                color_mode=True,
+                color_mode=not settings.black_white,
                 zoom=zoom,
                 pan_x=pan_x,
                 pan_y=pan_y,
@@ -2679,7 +2710,7 @@ def run_viewer():
                 custom_toks = parse_custom_glyph_tokens(settings.custom_pixel_chars)
                 _render_deep_vision_texture(
                     proc_full, exp_surf, vision_font_cache, VISION_CHARS,
-                    True, current_zoom, current_pan_x, current_pan_y,
+                    not settings.black_white, current_zoom, current_pan_x, current_pan_y,
                     settings.vision_font_size,
                     (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
                     custom_toks, ref_win_w=ref_w, vision_cols=settings.vision_cols, custom_raw=settings.custom_pixel_chars,
@@ -3116,6 +3147,10 @@ def run_viewer():
                         slider_visual.clear()
                         vision_dirty = True
                         status_msg = "RESET ENGINE SETTINGS TO DEFAULT"
+                    elif clickable_rects.get("tog_bw") and clickable_rects["tog_bw"].collidepoint(event.pos):
+                        settings.black_white = not settings.black_white
+                        reprocess_current()
+                        status_msg = "Black & White: ON" if settings.black_white else "Black & White: OFF"
                     elif clickable_rects.get("tog_vision") and clickable_rects["tog_vision"].collidepoint(event.pos):
                         settings.vision_mode = not settings.vision_mode
                         if settings.vision_mode and not any(_is_emoji_token(t) for t in parse_custom_glyph_tokens(settings.custom_pixel_chars)):
@@ -3513,6 +3548,16 @@ def run_viewer():
             ry += 30
 
             if active_tab == "changes":
+                toggles = [
+                    ("tog_bw", "Black & White", settings.black_white),
+                ]
+                for tkey, tlbl, tval in toggles:
+                    tr = pygame.Rect(rx, ry, rw, 34)
+                    draw_toggle_row(screen, ui, tr, tlbl, tval, tr.collidepoint(mouse_pos))
+                    clickable_rects[tkey] = tr
+                    ry += 42
+
+                ry += 6
                 for old_k in (
                     "vision_cols", "vision_font", "bright_boost", "gamma", "sat_boost",
                 ):
