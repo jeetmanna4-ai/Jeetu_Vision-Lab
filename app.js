@@ -939,14 +939,146 @@
     return segs.filter(t => t.trim().length > 0).slice(0, 48);
   }
 
+  function isEmojiToken(tok) {
+    if (!tok) return false;
+    if (tok.includes("\ufe0f") || tok.includes("\u200d")) return true;
+    for (const ch of tok) {
+      const cp = ch.codePointAt(0) || 0;
+      if (cp >= 0x1f000 || cp === 0x2b50 || cp === 0x2764 || cp === 0x2728 || cp === 0x26a1 || cp === 0x2600 || cp === 0x2615) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function hasWideOrEmojiToken(tokens) {
     for (const tok of tokens) {
+      if (isEmojiToken(tok)) return true;
       for (const ch of tok) {
         const cp = ch.codePointAt(0) || 0;
         if (cp >= 0x2000) return true;
       }
     }
     return false;
+  }
+
+  function computeEmojiRevealAlpha(zoom) {
+    if (zoom <= 75.0) return 0.0;
+    if (zoom >= 1200.0) return 1.0;
+    const t = Math.max(0.0, Math.min(1.0, Math.log(zoom / 75.0) / Math.log(1200.0 / 75.0)));
+    return t * t * (3.0 - 2.0 * t);
+  }
+
+  const hiResAtlasCache = new Map();
+  let hiTmpCanvas = null;
+  let hiWorkMaskCanvas = null;
+  let tileTintCanvas = null;
+
+  function getHighResGlyphSprite(tok, wideMode, grayscale = false) {
+    const cacheKey = `${wideMode ? 1 : 0}:${grayscale ? 1 : 0}:${tok}`;
+    if (hiResAtlasCache.has(cacheKey)) return hiResAtlasCache.get(cacheKey);
+
+    const texH = 768;
+    const texW = wideMode ? texH : Math.round((texH * 0.80) / 1.18);
+    const hiFont = Math.round(texH * 0.90);
+    const tmpSize = Math.round(texH * 1.5);
+    if (!hiTmpCanvas) hiTmpCanvas = document.createElement("canvas");
+    hiTmpCanvas.width = tmpSize;
+    hiTmpCanvas.height = tmpSize;
+    const tctx = hiTmpCanvas.getContext("2d", { willReadFrequently: true });
+    tctx.clearRect(0, 0, tmpSize, tmpSize);
+
+    const tokIsEmoji = isEmojiToken(tok);
+    tctx.font = tokIsEmoji
+      ? `${hiFont}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Symbol", sans-serif`
+      : `bold ${hiFont}px "Segoe UI Symbol", Consolas, "Courier New", "Segoe UI", sans-serif`;
+    tctx.textAlign = "center";
+    tctx.textBaseline = "middle";
+    tctx.fillStyle = "#ffffff";
+    tctx.fillText(tok, tmpSize * 0.5, tmpSize * 0.5);
+
+    const td = tctx.getImageData(0, 0, tmpSize, tmpSize).data;
+    let minX = tmpSize, minY = tmpSize, maxX = -1, maxY = -1;
+    let maxLum = 0, minLum = 255, maxDiff = 0;
+    for (let y = 0; y < tmpSize; y++) {
+      for (let x = 0; x < tmpSize; x++) {
+        const p = (y * tmpSize + x) * 4;
+        const a = td[p + 3];
+        if (a > 16) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (a > 180) {
+            const r = td[p], g = td[p + 1], b = td[p + 2];
+            const diff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
+            if (diff > maxDiff) maxDiff = diff;
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (lum > maxLum) maxLum = lum;
+            if (lum < minLum) minLum = lum;
+          }
+        }
+      }
+    }
+
+    const hiColorCanvas = document.createElement("canvas");
+    hiColorCanvas.width = texW;
+    hiColorCanvas.height = texH;
+    const hiMaskCanvas = document.createElement("canvas");
+    hiMaskCanvas.width = texW;
+    hiMaskCanvas.height = texH;
+
+    let isColorTex = tokIsEmoji || maxDiff > 12;
+    if (maxX >= minX && maxY >= minY) {
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const padX = Math.max(2, texW * 0.08);
+      const padY = Math.max(2, texH * 0.08);
+      const scale = Math.min((texW - padX * 2) / bw, (texH - padY * 2) / bh);
+      const dw = Math.max(1, bw * scale);
+      const dh = Math.max(1, bh * scale);
+      const dx = (texW - dw) * 0.5;
+      const dy = (texH - dh) * 0.5;
+
+      const cctx = hiColorCanvas.getContext("2d", { willReadFrequently: true });
+      cctx.clearRect(0, 0, texW, texH);
+      cctx.imageSmoothingEnabled = true;
+      cctx.imageSmoothingQuality = "high";
+      cctx.drawImage(hiTmpCanvas, minX, minY, bw, bh, dx, dy, dw, dh);
+
+      const srcImg = cctx.getImageData(0, 0, texW, texH);
+      const sd = srcImg.data;
+      const mctx = hiMaskCanvas.getContext("2d");
+      const mImg = mctx.createImageData(texW, texH);
+      const md = mImg.data;
+      const hasDarkInterior = (maxLum > 85 && minLum < 45);
+      for (let p = 0; p < texW * texH; p++) {
+        const p4 = p * 4;
+        const a = sd[p4 + 3];
+        if (grayscale && a > 0) {
+          const l = Math.round(0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2]);
+          sd[p4] = sd[p4 + 1] = sd[p4 + 2] = l;
+        }
+        md[p4] = 255;
+        md[p4 + 1] = 255;
+        md[p4 + 2] = 255;
+        if (a === 0) {
+          md[p4 + 3] = 0;
+        } else if (hasDarkInterior) {
+          const lum = 0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2];
+          md[p4 + 3] = Math.min(255, Math.round(a * (0.32 + 0.68 * Math.min(1, lum / Math.max(1, maxLum)))));
+        } else {
+          md[p4 + 3] = a;
+        }
+      }
+      if (grayscale) cctx.putImageData(srcImg, 0, 0);
+      mctx.putImageData(mImg, 0, 0);
+    }
+
+    const sp = { texW, texH, isEmoji: isColorTex, hiColorCanvas, hiMaskCanvas };
+    if (hiResAtlasCache.size > 48) hiResAtlasCache.clear();
+    hiResAtlasCache.set(cacheKey, sp);
+    return sp;
   }
 
   function getGlyphAtlas(fontSize, customTokens = null) {
@@ -1502,7 +1634,8 @@
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const isCustom = customTokens.length > 0;
     const refFontSize = Math.min(72, Math.max(8, Math.round(s.visionFontSize * Math.pow(Z_TEX_START, 0.42))));
-    const { cw: texCw, ch: texCh, masks } = getGlyphAtlas(refFontSize, customTokens);
+    const wideMode = isCustom ? hasWideOrEmojiToken(customTokens) : false;
+    const { cw: texCw, ch: texCh } = getGlyphAtlas(refFontSize, customTokens);
 
     const worldCols = Math.max(64, Math.round(Z_TEX_START * (fit.w / Math.max(1, texCw))));
     const worldRows = Math.max(64, Math.round(worldCols * (fh / Math.max(1, fw)) * (texCw / Math.max(1, texCh))));
@@ -1529,17 +1662,18 @@
     mediaCacheCanvas.width = fit.w;
     mediaCacheCanvas.height = fit.h;
     const mctx = mediaCacheCanvas.getContext("2d");
-    const outImg = mctx.createImageData(fit.w, fit.h);
-    const dst = outImg.data;
-    for (let i = 0; i < dst.length; i += 4) {
-      dst[i] = 6; dst[i + 1] = 8; dst[i + 2] = 12; dst[i + 3] = 255;
-    }
+    mctx.fillStyle = "#06080c";
+    mctx.fillRect(0, 0, fit.w, fit.h);
+    mctx.imageSmoothingEnabled = true;
+    mctx.imageSmoothingQuality = "high";
+
+    if (!tileTintCanvas) tileTintCanvas = document.createElement("canvas");
+    const ttctx = tileTintCanvas.getContext("2d");
 
     const outW = fit.w;
     const outH = fit.h;
-    const texelW = outW / (visCols * texCw);
-    const texelH = outH / (visRows * texCh);
-    const drawGridLines = texelW >= 5.0 && texelH >= 5.0;
+    const tileW = outW / visCols;
+    const tileH = outH / visRows;
     const liveFlash = Boolean(s.flashEnabled && s.flashIntensity > 0.005 && s.flashOpacity > 0.005);
     const tSec = nowMs * 0.001;
     const brightFactor = 0.75 * s.flashBrightness;
@@ -1549,33 +1683,38 @@
     const tG = isColor ? 247 : 255;
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = customTokens.length;
+    const revealAlpha = computeEmojiRevealAlpha(state.zoom);
+    const silFadeAlpha = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
 
     for (let ty = iyStart; ty <= iyEnd; ty++) {
       const sy = Math.min(fh - 1, Math.max(0, Math.floor(((ty + 0.5) / worldRows) * fh))) - minSrcY;
-      const fy0 = (ty0 - ty) * texCh;
-      const fy1 = (ty1 - ty) * texCh;
-      const myStart = Math.max(0, Math.floor(fy0));
-      const myEnd = Math.min(texCh - 1, Math.floor(fy1 - 1e-9));
+      const dy = ((ty - ty0) / visRows) * outH;
+      const vy0 = Math.max(0, dy);
+      const vy1 = Math.min(outH, dy + tileH);
+      const vh = vy1 - vy0;
+      if (vh <= 0.01) continue;
 
       for (let tx = ixStart; tx <= ixEnd; tx++) {
-        const sx = Math.min(fw - 1, Math.max(0, Math.floor(((tx + 0.5) / worldCols) * fw))) - minSrcX;
-        const pIdx = (sy * spanW + sx) * 4;
+        const sxPx = Math.min(fw - 1, Math.max(0, Math.floor(((tx + 0.5) / worldCols) * fw))) - minSrcX;
+        const pIdx = (sy * spanW + sxPx) * 4;
         let [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
 
-        let mIdx;
+        let tokStr;
         if (isCustom) {
-          mIdx = gray <= 6 ? 255 : (tx % tokenLen);
+          if (gray <= 6) continue;
+          tokStr = customTokens[tx % tokenLen];
         } else {
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
-          mIdx = dIdx === 0 ? 255 : dIdx;
+          if (dIdx === 0) continue;
+          tokStr = VISION_CHARS[dIdx];
         }
-        if (mIdx === 255) continue;
 
+        let flashVal = 0.0;
         if (liveFlash) {
-          const fl = computeLetterFlash((tx + 0.5) / worldCols, (ty + 0.5) / worldRows, tSec, s);
-          if (fl > 0.015) {
-            const mixBase = Math.min(1.0, fl * opacFactor);
-            const gain = 1.0 + fl * brightFactor;
+          flashVal = computeLetterFlash((tx + 0.5) / worldCols, (ty + 0.5) / worldRows, tSec, s);
+          if (flashVal > 0.015) {
+            const mixBase = Math.min(1.0, flashVal * opacFactor);
+            const gain = 1.0 + flashVal * brightFactor;
             const keep = 1.0 - mixBase;
             cr = Math.min(255, Math.round(cr * gain * keep + tR * mixBase));
             cg = Math.min(255, Math.round(cg * gain * keep + tG * mixBase));
@@ -1583,71 +1722,55 @@
           }
         }
 
-        const mask = masks[mIdx];
-        const fx0 = (tx0 - tx) * texCw;
-        const fx1 = (tx1 - tx) * texCw;
-        const mxStart = Math.max(0, Math.floor(fx0));
-        const mxEnd = Math.min(texCw - 1, Math.floor(fx1 - 1e-9));
+        const dx = ((tx - tx0) / visCols) * outW;
+        const vx0 = Math.max(0, dx);
+        const vx1 = Math.min(outW, dx + tileW);
+        const vw = vx1 - vx0;
+        if (vw <= 0.01) continue;
 
-        for (let my = myStart; my <= myEnd; my++) {
-          const y0 = Math.max(0, Math.round(((ty + my / texCh - ty0) / visRows) * outH));
-          const y1 = Math.min(outH, Math.round(((ty + (my + 1) / texCh - ty0) / visRows) * outH));
-          if (y1 <= y0) continue;
+        const sp = getHighResGlyphSprite(tokStr, isCustom ? wideMode : false, s.grayscale);
+        const sxTex = Math.max(0, ((vx0 - dx) / tileW) * sp.texW);
+        const syTex = Math.max(0, ((vy0 - dy) / tileH) * sp.texH);
+        const swTex = Math.min(sp.texW - sxTex, Math.max(0.01, (vw / tileW) * sp.texW));
+        const shTex = Math.min(sp.texH - syTex, Math.max(0.01, (vh / tileH) * sp.texH));
 
-          for (let mx = mxStart; mx <= mxEnd; mx++) {
-            const x0 = Math.max(0, Math.round(((tx + mx / texCw - tx0) / visCols) * outW));
-            const x1 = Math.min(outW, Math.round(((tx + (mx + 1) / texCw - tx0) / visCols) * outW));
-            if (x1 <= x0) continue;
+        const tokReveal = sp.isEmoji ? revealAlpha : 0.0;
+        const tokSilWeight = sp.isEmoji ? silFadeAlpha : 1.0;
 
-            const a = mask[my * texCw + mx];
-            let rCol, gCol, bCol;
-            if (a === 255) {
-              rCol = cr; gCol = cg; bCol = cb;
-            } else {
-              const odd = ((mx ^ my) & 1) !== 0;
-              const chR = odd ? 22 : 10;
-              const chG = odd ? 30 : 14;
-              const chB = odd ? 44 : 22;
-              if (a === 0) {
-                rCol = chR; gCol = chG; bCol = chB;
-              } else {
-                const invA = 255 - a;
-                rCol = Math.round((cr * a + chR * invA) / 255);
-                gCol = Math.round((cg * a + chG * invA) / 255);
-                bCol = Math.round((cb * a + chB * invA) / 255);
-              }
-            }
+        if (tokSilWeight > 0.004) {
+          const cwT = Math.min(768, Math.max(1, Math.ceil(vw)));
+          const chT = Math.min(768, Math.max(1, Math.ceil(vh)));
+          if (tileTintCanvas.width !== cwT || tileTintCanvas.height !== chT) {
+            tileTintCanvas.width = cwT;
+            tileTintCanvas.height = chT;
+          }
+          ttctx.globalCompositeOperation = "copy";
+          ttctx.imageSmoothingEnabled = true;
+          ttctx.imageSmoothingQuality = "high";
+          ttctx.drawImage(sp.hiMaskCanvas, sxTex, syTex, swTex, shTex, 0, 0, cwT, chT);
+          ttctx.globalCompositeOperation = "source-in";
+          ttctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+          ttctx.fillRect(0, 0, cwT, chT);
+          ttctx.globalCompositeOperation = "source-over";
 
-            const hasBorder = drawGridLines && (x1 - x0) >= 5 && (y1 - y0) >= 5;
-            let bdR = rCol, bdG = gCol, bdB = bCol;
-            if (hasBorder) {
-              const lumC = 0.299 * rCol + 0.587 * gCol + 0.114 * bCol;
-              if (lumC > 55) {
-                bdR = Math.round(rCol * 0.82); bdG = Math.round(gCol * 0.82); bdB = Math.round(bCol * 0.82);
-              } else {
-                bdR = Math.min(255, rCol + 14); bdG = Math.min(255, gCol + 16); bdB = Math.min(255, bCol + 22);
-              }
-            }
+          mctx.globalAlpha = tokSilWeight;
+          mctx.drawImage(tileTintCanvas, 0, 0, cwT, chT, vx0, vy0, vw, vh);
+        }
 
-            for (let py = y0; py < y1; py++) {
-              const rowOff = py * outW * 4;
-              const isBot = hasBorder && py === y1 - 1;
-              for (let px = x0; px < x1; px++) {
-                const di = rowOff + px * 4;
-                if (isBot || (hasBorder && px === x1 - 1)) {
-                  dst[di] = bdR; dst[di + 1] = bdG; dst[di + 2] = bdB;
-                } else {
-                  dst[di] = rCol; dst[di + 1] = gCol; dst[di + 2] = bCol;
-                }
-                dst[di + 3] = 255;
-              }
-            }
+        if (tokReveal > 0.002) {
+          mctx.globalAlpha = tokReveal;
+          mctx.drawImage(sp.hiColorCanvas, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
+          if (liveFlash && flashVal > 0.015) {
+            mctx.save();
+            mctx.globalCompositeOperation = "screen";
+            mctx.globalAlpha = Math.min(0.85, flashVal * opacFactor * tokReveal);
+            mctx.drawImage(sp.hiColorCanvas, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
+            mctx.restore();
           }
         }
       }
     }
-
-    mctx.putImageData(outImg, 0, 0);
+    mctx.globalAlpha = 1.0;
     if (liveFlash) state.lastFlashMs = nowMs;
   }
 

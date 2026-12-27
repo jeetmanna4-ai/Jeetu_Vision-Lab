@@ -359,6 +359,100 @@ def boost_color_frame(
 
 _FONT_ASSET_CACHE = {}
 _FONT_TOFU_CACHE = {}
+_HI_RES_EMOJI_CACHE = {}
+
+
+def _is_emoji_token(tok):
+    """Detect Unicode emoji tokens (smileys, skin tones, hands, hearts, animals, nature, ZWJ)."""
+    if not tok:
+        return False
+    if "\ufe0f" in tok or "\u200d" in tok:
+        return True
+    for ch in tok:
+        cp = ord(ch)
+        if cp >= 0x1F000 or cp in (0x2B50, 0x2764, 0x2728, 0x26A1, 0x2600, 0x2615, 0x26BD, 0x26BE, 0x2705, 0x274C):
+            return True
+    return False
+
+
+def _compute_emoji_reveal_alpha(zoom):
+    """Smooth log-scale reveal curve: 0% <=75x, ~3% at 100x, ~29% at 200x, ~76% at 500x, ~99% at 1000x, 100% >=1200x."""
+    if zoom <= 75.0:
+        return 0.0
+    if zoom >= 1200.0:
+        return 1.0
+    t = max(0.0, min(1.0, math.log(zoom / 75.0) / math.log(1200.0 / 75.0)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
+    """Build and cache 512px high-resolution emoji color RGBA + silhouette alpha mask."""
+    key = (bool(wide_mode), bool(color_mode), tok)
+    cached = _HI_RES_EMOJI_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    tex_h = 512
+    tex_w = tex_h if wide_mode else max(64, int(round((tex_h * 0.80) / 1.18)))
+    hi_font = int(round(tex_h * 0.90))
+    tok_is_emoji = _is_emoji_token(tok)
+
+    rgba_arr = None
+    if tok_is_emoji:
+        wdir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        emj_path = os.path.join(wdir, "seguiemj.ttf")
+        if os.path.exists(emj_path):
+            try:
+                pg_font = pygame.font.Font(emj_path, hi_font)
+                pg_surf = pg_font.render(tok, True, (255, 255, 255))
+                rgb_raw = pygame.surfarray.array3d(pg_surf).transpose(1, 0, 2)
+                al_raw = pygame.surfarray.array_alpha(pg_surf).T
+                ys, xs = np.nonzero(al_raw > 16)
+                if xs.size > 0 and ys.size > 0:
+                    x0, x1 = int(xs.min()), int(xs.max()) + 1
+                    y0, y1 = int(ys.min()), int(ys.max()) + 1
+                    crop_im = Image.fromarray(np.dstack([rgb_raw[y0:y1, x0:x1], al_raw[y0:y1, x0:x1]]).astype(np.uint8), "RGBA")
+                    bw, bh = crop_im.size
+                    pad_x = max(2.0, tex_w * 0.08)
+                    pad_y = max(2.0, tex_h * 0.08)
+                    sc = min((tex_w - pad_x * 2.0) / max(1, bw), (tex_h - pad_y * 2.0) / max(1, bh))
+                    dw = max(1, int(round(bw * sc)))
+                    dh = max(1, int(round(bh * sc)))
+                    res_im = crop_im.resize((dw, dh), Image.LANCZOS)
+                    cell_im = Image.new("RGBA", (tex_w, tex_h), (0, 0, 0, 0))
+                    cell_im.paste(res_im, ((tex_w - dw) // 2, (tex_h - dh) // 2))
+                    rgba_arr = np.array(cell_im, dtype=np.uint8)
+            except Exception:
+                rgba_arr = None
+
+    if rgba_arr is None:
+        sil_u16 = _rasterize_custom_glyph_mask(tok, tex_w, tex_h)
+        sil_u8 = np.clip(sil_u16, 0, 255).astype(np.uint8)
+        col_u8 = np.dstack([np.full((tex_h, tex_w), 255, dtype=np.uint8)] * 3 + [sil_u8])
+        res = (False, sil_u8, col_u8)
+    else:
+        al = rgba_arr[:, :, 3].astype(np.float32)
+        op = rgba_arr[:, :, 3] > 180
+        sil_f = al
+        if np.any(op):
+            lum_o = 0.299 * rgba_arr[:, :, 0] + 0.587 * rgba_arr[:, :, 1] + 0.114 * rgba_arr[:, :, 2]
+            max_lum = float(lum_o[op].max())
+            min_lum = float(lum_o[op].min())
+            if max_lum > 85.0 and min_lum < 45.0:
+                mod = 0.32 + 0.68 * np.minimum(1.0, lum_o / max(1.0, max_lum))
+                sil_f = np.clip(al * mod, 0, 255)
+        sil_u8 = sil_f.astype(np.uint8)
+        if not color_mode:
+            g = np.clip(0.299 * rgba_arr[:, :, 0] + 0.587 * rgba_arr[:, :, 1] + 0.114 * rgba_arr[:, :, 2], 0, 255).astype(np.uint8)
+            rgba_arr = np.dstack([g, g, g, rgba_arr[:, :, 3]])
+        max_diff = int(np.max(np.abs(rgba_arr[:, :, 0].astype(np.int16) - rgba_arr[:, :, 1].astype(np.int16))))
+        is_c = bool(tok_is_emoji or max_diff > 12)
+        res = (is_c, sil_u8, rgba_arr)
+
+    if len(_HI_RES_EMOJI_CACHE) > 48:
+        _HI_RES_EMOJI_CACHE.clear()
+    _HI_RES_EMOJI_CACHE[key] = res
+    return res
 
 
 def parse_custom_glyph_tokens(raw):
@@ -584,11 +678,12 @@ def _render_deep_vision_texture(
     flash_params,
     custom_tokens,
 ):
-    """Vectorized pixel-exact deep-zoom renderer (>=64x..5000x) preserving emoji texture opacity & texel boundaries."""
+    """Smooth ultra-deep renderer (>=64x..5000x): progressive reveal of exact high-res emoji texture beyond ~100x."""
     win_w, win_h = surface.get_size()
     is_custom = len(custom_tokens) > 0
+    wide_mode = any((_is_emoji_token(t) or any(ord(c) >= 0x2000 for c in t)) for t in custom_tokens) if is_custom else False
     active_chars = tuple(custom_tokens) if is_custom else vision_chars
-    _, ref_cw, ref_ch, glyph_masks = get_font_for_zoom(Z_TEX_START, font_cache, active_chars, base_font_size)
+    _, ref_cw, ref_ch, _ = get_font_for_zoom(Z_TEX_START, font_cache, active_chars, base_font_size)
     fh, fw = frame.shape[:2]
 
     world_cols = max(64, int(round(Z_TEX_START * (win_w / max(1, ref_cw)))))
@@ -597,20 +692,16 @@ def _render_deep_vision_texture(
     vis_rows = world_rows / max(1.0, zoom)
     tx0 = (max(0.0, pan_x) / max(1, fw)) * world_cols
     ty0 = (max(0.0, pan_y) / max(1, fh)) * world_rows
+    tx1 = tx0 + vis_cols
+    ty1 = ty0 + vis_rows
 
-    px = np.arange(win_w, dtype=np.float64) + 0.5
-    py = np.arange(win_h, dtype=np.float64) + 0.5
-    wx = tx0 + (px / max(1, win_w)) * vis_cols
-    wy = ty0 + (py / max(1, win_h)) * vis_rows
-    tx_arr = np.clip(np.floor(wx).astype(np.int32), 0, world_cols - 1)
-    ty_arr = np.clip(np.floor(wy).astype(np.int32), 0, world_rows - 1)
-    mx_arr = np.clip(np.floor((wx - tx_arr) * ref_cw).astype(np.int32), 0, ref_cw - 1)
-    my_arr = np.clip(np.floor((wy - ty_arr) * ref_ch).astype(np.int32), 0, ref_ch - 1)
+    ix_start = max(0, int(math.floor(tx0)))
+    ix_end = min(world_cols - 1, int(math.floor(tx1 - 1e-9)))
+    iy_start = max(0, int(math.floor(ty0)))
+    iy_end = min(world_rows - 1, int(math.floor(ty1 - 1e-9)))
 
-    tx_min, tx_max = int(tx_arr[0]), int(tx_arr[-1])
-    ty_min, ty_max = int(ty_arr[0]), int(ty_arr[-1])
-    tx_rng = np.arange(tx_min, tx_max + 1, dtype=np.int32)
-    ty_rng = np.arange(ty_min, ty_max + 1, dtype=np.int32)
+    tx_rng = np.arange(ix_start, ix_end + 1, dtype=np.int32)
+    ty_rng = np.arange(iy_start, iy_end + 1, dtype=np.int32)
     src_x = np.clip(np.floor(((tx_rng + 0.5) / world_cols) * fw).astype(np.int32), 0, fw - 1)
     src_y = np.clip(np.floor(((ty_rng + 0.5) / world_rows) * fh).astype(np.int32), 0, fh - 1)
     tile_bgr = frame[np.ix_(src_y, src_x)]
@@ -618,11 +709,11 @@ def _render_deep_vision_texture(
     if color_mode:
         b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
         rgb, gray = boost_color_frame(tile_bgr, b_boost, c_gamma, s_boost)
-        tile_rgb = rgb.astype(np.int32)
+        tile_rgb = rgb.astype(np.float32)
     else:
         raw_gray = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
         gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-        tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.int32)
+        tile_rgb = np.repeat(gray[:, :, None], 3, axis=2).astype(np.float32)
 
     if is_custom:
         k_len = len(custom_tokens)
@@ -634,55 +725,80 @@ def _render_deep_vision_texture(
         tile_idx = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
         tile_idx[tile_idx == 0] = -1
 
+    flash_grid = None
+    f_op = 0.85
     if apply_flash and (flash_params is None or (flash_params[0] > 0.005 and flash_params[6] > 0.005)):
         f_bri = flash_params[1] if flash_params is not None else 0.70
         f_op = flash_params[6] if flash_params is not None else 0.85
         u_sub = ((tx_rng.astype(np.float32) + 0.5) / world_cols)[None, :]
         v_sub = ((ty_rng.astype(np.float32) + 0.5) / world_rows)[:, None]
         fl_map = compute_letter_flash_grid(world_cols, world_rows, float(anim_time), flash_params=flash_params, u_grid=u_sub, v_grid=v_sub)
+        flash_grid = fl_map
         act_t = (fl_map > 0.015) & (tile_idx >= 0)
         if np.any(act_t):
             ar, ac = np.nonzero(act_t)
             fl = fl_map[ar, ac][:, None]
             mix = np.minimum(1.0, fl * (0.68 * float(f_op)))
             gain = 1.0 + fl * (0.75 * float(f_bri))
-            base_c = tile_rgb[ar, ac].astype(np.float32)
+            base_c = tile_rgb[ar, ac]
             target = np.array([232.0, 247.0, 255.0], dtype=np.float32)[None, :] if color_mode else 255.0
-            tile_rgb[ar, ac] = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255).astype(np.int32)
+            tile_rgb[ar, ac] = np.clip(base_c * gain * (1.0 - mix) + target * mix, 0, 255)
 
-    gy_rel = (ty_arr - ty_min)[:, None]
-    gx_rel = (tx_arr - tx_min)[None, :]
-    cell_idx_map = tile_idx[gy_rel, gx_rel]
-    fg_map = tile_rgb[gy_rel, gx_rel]
-    padded_masks = np.concatenate([glyph_masks, np.zeros((1, ref_ch, ref_cw), dtype=np.uint16)], axis=0)
-    k_pad = len(glyph_masks)
-    lookup_cell = np.where(cell_idx_map < 0, k_pad, cell_idx_map)
-    a_map = padded_masks[lookup_cell, my_arr[:, None], mx_arr[None, :]].astype(np.int32)
+    out_rgb = np.full((win_h, win_w, 3), (6.0, 8.0, 12.0), dtype=np.float32)
+    tile_w = win_w / max(1e-6, vis_cols)
+    tile_h = win_h / max(1e-6, vis_rows)
+    reveal_alpha = _compute_emoji_reveal_alpha(zoom)
+    sil_fade = 1.0 if reveal_alpha <= 0.75 else max(0.0, 1.0 - (reveal_alpha - 0.75) / 0.25)
 
-    odd = ((mx_arr[None, :] ^ my_arr[:, None]) & 1) != 0
-    ch_even = np.array([10, 14, 22], dtype=np.int32)
-    ch_odd = np.array([22, 30, 44], dtype=np.int32)
-    checker = np.where(odd[:, :, None], ch_odd, ch_even)
-    inv_a = 255 - a_map
-    comp = (fg_map * a_map[:, :, None] + checker * inv_a[:, :, None] + 127) // 255
-    active_cells = cell_idx_map >= 0
-    bg_empty = np.array([6, 8, 12], dtype=np.int32)
-    out_rgb = np.where(active_cells[:, :, None], comp, bg_empty)
+    for r_i, ty in enumerate(range(iy_start, iy_end + 1)):
+        dy = ((ty - ty0) / vis_rows) * win_h
+        iy0 = max(0, int(math.floor(dy)))
+        iy1 = min(win_h, int(math.ceil(dy + tile_h)))
+        ch_dst = iy1 - iy0
+        if ch_dst <= 0:
+            continue
 
-    texel_w = win_w / max(1e-6, vis_cols * ref_cw)
-    texel_h = win_h / max(1e-6, vis_rows * ref_ch)
-    if texel_w >= 5.0 and texel_h >= 5.0:
-        is_right = np.zeros(win_w, dtype=bool)
-        is_right[:-1] = (mx_arr[:-1] != mx_arr[1:]) | (tx_arr[:-1] != tx_arr[1:])
-        is_bot = np.zeros(win_h, dtype=bool)
-        is_bot[:-1] = (my_arr[:-1] != my_arr[1:]) | (ty_arr[:-1] != ty_arr[1:])
-        border_m = (is_right[None, :] | is_bot[:, None]) & active_cells
-        if np.any(border_m):
-            lum = 0.299 * out_rgb[:, :, 0] + 0.587 * out_rgb[:, :, 1] + 0.114 * out_rgb[:, :, 2]
-            dark_shift = (out_rgb.astype(np.float32) * 0.82).astype(np.int32)
-            light_shift = np.minimum(255, out_rgb + np.array([14, 16, 22], dtype=np.int32))
-            grid_rgb = np.where((lum > 55.0)[:, :, None], dark_shift, light_shift)
-            out_rgb = np.where(border_m[:, :, None], grid_rgb, out_rgb)
+        for c_i, tx in enumerate(range(ix_start, ix_end + 1)):
+            c_slot = int(tile_idx[r_i, c_i])
+            if c_slot < 0:
+                continue
+            dx = ((tx - tx0) / vis_cols) * win_w
+            ix0 = max(0, int(math.floor(dx)))
+            ix1 = min(win_w, int(math.ceil(dx + tile_w)))
+            cw_dst = ix1 - ix0
+            if cw_dst <= 0:
+                continue
+
+            tok_str = custom_tokens[c_slot] if is_custom else vision_chars[c_slot]
+            is_c_tex, sil_u8, col_rgba = _get_hi_res_emoji_sprite(tok_str, wide_mode if is_custom else False, color_mode)
+            th, tw = sil_u8.shape
+            sx_sc = tile_w / max(1, tw)
+            sy_sc = tile_h / max(1, th)
+            m_aff = np.array([[sx_sc, 0.0, dx - ix0], [0.0, sy_sc, dy - iy0]], dtype=np.float32)
+            interp = cv2.INTER_AREA if sx_sc < 0.95 else cv2.INTER_CUBIC
+
+            roi = out_rgb[iy0:iy1, ix0:ix1]
+            tok_rev = reveal_alpha if is_c_tex else 0.0
+            tok_sil_w = sil_fade if is_c_tex else 1.0
+
+            if tok_sil_w > 0.004:
+                w_sil = cv2.warpAffine(sil_u8, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                a_s = (w_sil.astype(np.float32) * (tok_sil_w / 255.0))[:, :, None]
+                fg_c = tile_rgb[r_i, c_i][None, None, :]
+                roi = (1.0 - a_s) * roi + a_s * fg_c
+
+            if tok_rev > 0.002:
+                w_col = cv2.warpAffine(col_rgba, m_aff, (cw_dst, ch_dst), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+                a_c = (w_col[:, :, 3].astype(np.float32) * (tok_rev / 255.0))[:, :, None]
+                e_rgb = w_col[:, :, :3].astype(np.float32)
+                if flash_grid is not None:
+                    fv = float(flash_grid[r_i, c_i])
+                    if fv > 0.015:
+                        sc_a = min(0.85, fv * float(f_op) * tok_rev)
+                        e_rgb = np.clip(e_rgb + (255.0 - e_rgb) * sc_a, 0, 255)
+                roi = (1.0 - a_c) * roi + a_c * e_rgb
+
+            out_rgb[iy0:iy1, ix0:ix1] = roi
 
     out_u8 = np.clip(out_rgb, 0, 255).astype(np.uint8)
     vision_pg = pygame.image.frombuffer(out_u8.tobytes(), (win_w, win_h), "RGB")
