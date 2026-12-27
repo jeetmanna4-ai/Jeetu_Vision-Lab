@@ -971,6 +971,7 @@
     }
 
     // 2. Fast Unsharp Clarity / Sharpness Detail Pass
+    let resBuf = out;
     if (needSharp) {
       if (copyOut) {
         _sharpScratch = null;
@@ -998,10 +999,24 @@
           }
         }
       }
-      return new ImageData(sharpOut, width, height);
+      resBuf = sharpOut;
     }
 
-    return new ImageData(out, width, height);
+    // 3. When Vision Pixel Engine is OFF + Grayscale ON, apply reference cool-slate halftone texture directly
+    if (isGray && !s.visionMode) {
+      if (width >= 32 && height >= 32) {
+        applyCoolGrayHalftoneInPlace(resBuf, width, height);
+      } else {
+        for (let i = 0; i < len; i += 4) {
+          const w = _coolGrayToneLut[resBuf[i]];
+          resBuf[i] = _coolGrayR[w];
+          resBuf[i + 1] = _coolGrayG[w];
+          resBuf[i + 2] = _coolGrayB[w];
+        }
+      }
+    }
+
+    return new ImageData(resBuf, width, height);
   }
 
   function boostRGB(r, g, b, bBoost, gamma, satBoost) {
@@ -1176,8 +1191,11 @@
         const p4 = p * 4;
         const a = sd[p4 + 3];
         if (grayscale && a > 0) {
-          const l = Math.round(0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2]);
-          sd[p4] = sd[p4 + 1] = sd[p4 + 2] = l;
+          const l = Math.min(255, Math.max(0, Math.round(0.299 * sd[p4] + 0.587 * sd[p4 + 1] + 0.114 * sd[p4 + 2])));
+          const tL = _coolGrayToneLut[l];
+          sd[p4] = _coolGrayR[tL];
+          sd[p4 + 1] = _coolGrayG[tL];
+          sd[p4 + 2] = _coolGrayB[tL];
         }
         md[p4] = 255;
         md[p4 + 1] = 255;
@@ -1832,13 +1850,164 @@
   }
 
   const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
-  const _grayGammaLut = (() => {
-    const lut = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) {
-      lut[i] = Math.min(245, Math.max(0, Math.round(Math.pow(i / 255.0, 1.15) * 245)));
+  const _GRAY_BASE = [4, 14, 22];
+  const _GRAY_DELTA = [242, 240, 233];
+  const _GRAY_TOP = [246, 254, 255];
+  const _coolGrayR = new Uint8Array(256);
+  const _coolGrayG = new Uint8Array(256);
+  const _coolGrayB = new Uint8Array(256);
+  const _coolGrayPal32 = new Uint32Array(256);
+  const _coolGrayToneLut = new Uint8Array(256);
+  const _GRAY_BG_32 = IS_LITTLE_ENDIAN ? (0xFF000000 | (22 << 16) | (14 << 8) | 4) : 0;
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255.0;
+    const tc = Math.pow(Math.max(0.0, Math.min(1.0, (t - 0.03) / 0.93)), 0.96);
+    _coolGrayToneLut[i] = Math.max(0, Math.min(255, Math.round(tc * 255.0)));
+    const r = Math.max(0, Math.min(255, Math.round(_GRAY_BASE[0] + _GRAY_DELTA[0] * t)));
+    const g = Math.max(0, Math.min(255, Math.round(_GRAY_BASE[1] + _GRAY_DELTA[1] * t)));
+    const b = Math.max(0, Math.min(255, Math.round(_GRAY_BASE[2] + _GRAY_DELTA[2] * t)));
+    _coolGrayR[i] = r;
+    _coolGrayG[i] = g;
+    _coolGrayB[i] = b;
+    _coolGrayPal32[i] = IS_LITTLE_ENDIAN ? (0xFF000000 | (b << 16) | (g << 8) | r) : 0;
+  }
+
+  const grayHalftoneCache = new Map();
+  let grayHalftoneHiCache = null;
+
+  function computeHalftoneMaskLevel(hw, hh, q, levels) {
+    const out = new Float32Array(hw * hh);
+    if (q <= 0) return out;
+    const tq = q / Math.max(1, levels - 1);
+    const rad = 0.24 + 0.96 * Math.pow(tq, 0.56);
+    const e0 = rad + 0.28;
+    const e1 = rad - 0.26;
+    const invSpan = 1.0 / (e1 - e0);
+    const levelLift = Math.min(1.0, Math.pow(tq, 0.86) * 1.05);
+    for (let y = 0; y < hh; y++) {
+      const v = ((y + 0.5) / hh) * 2.0 - 1.0;
+      const av = Math.abs(v);
+      const av27 = Math.pow(av, 2.7);
+      const av48 = Math.pow(av, 4.8);
+      for (let x = 0; x < hw; x++) {
+        const u = ((x + 0.5) / hw) * 2.0 - 1.0;
+        const au = Math.abs(u);
+        const d = Math.pow(Math.pow(au, 2.7) + av27, 1.0 / 2.7);
+        const seam = Math.max(Math.pow(au, 4.8), av48);
+        const groove = 1.0 - 0.36 * seam;
+        const xt = Math.max(0.0, Math.min(1.0, (d - e0) * invSpan));
+        const dot = xt * xt * (3.0 - 2.0 * xt);
+        out[y * hw + x] = Math.max(0.0, Math.min(1.0, levelLift * dot * groove));
+      }
     }
-    return lut;
-  })();
+    return out;
+  }
+
+  function getGrayHalftoneAtlas(cw, ch, levels = 32) {
+    const cwi = Math.max(1, Math.round(cw));
+    const chi = Math.max(1, Math.round(ch));
+    const key = `${cwi}x${chi}:${levels}`;
+    if (grayHalftoneCache.has(key)) return grayHalftoneCache.get(key);
+    const ss = 4;
+    const hw = Math.max(12, cwi * ss);
+    const hh = Math.max(12, chi * ss);
+    const masks = [];
+    for (let q = 0; q < levels; q++) {
+      const m = new Uint8Array(cwi * chi);
+      if (q > 0) {
+        const hi = computeHalftoneMaskLevel(hw, hh, q, levels);
+        for (let cy = 0; cy < chi; cy++) {
+          const y0 = Math.floor((cy * hh) / chi);
+          const y1 = Math.max(y0 + 1, Math.floor(((cy + 1) * hh) / chi));
+          for (let cx = 0; cx < cwi; cx++) {
+            const x0 = Math.floor((cx * hw) / cwi);
+            const x1 = Math.max(x0 + 1, Math.floor(((cx + 1) * hw) / cwi));
+            let sum = 0.0, cnt = 0;
+            for (let yy = y0; yy < y1; yy++) {
+              const rOff = yy * hw;
+              for (let xx = x0; xx < x1; xx++) {
+                sum += hi[rOff + xx];
+                cnt++;
+              }
+            }
+            m[cy * cwi + cx] = Math.max(0, Math.min(255, Math.round((sum / Math.max(1, cnt)) * 255.0)));
+          }
+        }
+      }
+      masks.push(m);
+    }
+    if (grayHalftoneCache.size > 48) grayHalftoneCache.clear();
+    grayHalftoneCache.set(key, masks);
+    return masks;
+  }
+
+  function getGrayHalftoneHi(levels = 32) {
+    if (grayHalftoneHiCache) return grayHalftoneHiCache;
+    const hw = 64, hh = 72;
+    const list = [];
+    for (let q = 0; q < levels; q++) {
+      const c = document.createElement("canvas");
+      c.width = hw;
+      c.height = hh;
+      const ctx = c.getContext("2d");
+      if (q > 0) {
+        const hi = computeHalftoneMaskLevel(hw, hh, q, levels);
+        const im = ctx.createImageData(hw, hh);
+        const d = im.data;
+        for (let p = 0; p < hw * hh; p++) {
+          const a = Math.max(0, Math.min(255, Math.round(hi[p] * 255.0)));
+          const p4 = p * 4;
+          d[p4] = _GRAY_TOP[0];
+          d[p4 + 1] = _GRAY_TOP[1];
+          d[p4 + 2] = _GRAY_TOP[2];
+          d[p4 + 3] = a;
+        }
+        ctx.putImageData(im, 0, 0);
+      }
+      list.push(c);
+    }
+    grayHalftoneHiCache = list;
+    return list;
+  }
+
+  function applyCoolGrayHalftoneInPlace(rgbaBuf, width, height) {
+    const cw = 5, ch = 6;
+    const masks = getGrayHalftoneAtlas(cw, ch, 32);
+    const cols = Math.max(1, Math.ceil(width / cw));
+    const rows = Math.max(1, Math.ceil(height / ch));
+    for (let ry = 0; ry < rows; ry++) {
+      const y0 = ry * ch;
+      const y1 = Math.min(height, y0 + ch);
+      for (let cx = 0; cx < cols; cx++) {
+        const x0 = cx * cw;
+        const x1 = Math.min(width, x0 + cw);
+        let sumL = 0, cnt = 0;
+        for (let y = y0; y < y1; y++) {
+          const rowOff = y * width * 4;
+          for (let x = x0; x < x1; x++) {
+            sumL += rgbaBuf[rowOff + x * 4];
+            cnt++;
+          }
+        }
+        const meanI = Math.max(0, Math.min(255, Math.round(sumL / Math.max(1, cnt))));
+        const tc = _coolGrayToneLut[meanI];
+        const q = Math.max(0, Math.min(31, Math.round((tc / 255.0) * 31.0)));
+        const mask = masks[q];
+        for (let y = y0; y < y1; y++) {
+          const rowOff = y * width * 4;
+          const mRow = (y - y0) * cw;
+          for (let x = x0; x < x1; x++) {
+            const w = mask[mRow + (x - x0)];
+            const di = rowOff + x * 4;
+            rgbaBuf[di] = _coolGrayR[w];
+            rgbaBuf[di + 1] = _coolGrayG[w];
+            rgbaBuf[di + 2] = _coolGrayB[w];
+          }
+        }
+      }
+    }
+  }
+
   let _multLutKey = "";
   let _multLut = new Float64Array(256);
   let _visionImgData = null;
@@ -1873,13 +2042,18 @@
     const customTokens = spec.tokens;
     const isCustom = spec.isCustom;
     const { cw, ch, cols, rows } = spec;
-    const { masks, sprites } = getGlyphAtlas(
-      forceFontSize != null ? Number(forceFontSize) : visionFontToEffectivePt(s.visionFontSize),
-      customTokens,
-      cw,
-      ch,
-      s.customPixelChars
-    );
+    const isColor = !s.grayscale;
+    const useGrayHalftone = (!isColor) && (!isCustom);
+    const htMasks = useGrayHalftone ? getGrayHalftoneAtlas(cw, ch, 32) : null;
+    const { masks, sprites } = useGrayHalftone
+      ? { masks: null, sprites: null }
+      : getGlyphAtlas(
+          forceFontSize != null ? Number(forceFontSize) : visionFontToEffectivePt(s.visionFontSize),
+          customTokens,
+          cw,
+          ch,
+          s.customPixelChars
+        );
     const revealZoom = forceCols != null ? (state.zoom > 1.001 ? state.zoom : 1.0) : state.zoom;
     const revealAlpha = computeEmojiRevealAlpha(revealZoom);
     const silWeight = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
@@ -1905,10 +2079,13 @@
     const dst32 = _visionU32;
 
     const maxIdx = VISION_CHARS.length - 1;
-    const tokenLen = Math.max(1, masks.length);
-    const isColor = !s.grayscale;
+    const tokenLen = masks ? Math.max(1, masks.length) : 1;
     const satBoost = s.saturationBoost;
     const multLut = isColor ? getMultLut(s.brightnessBoost, s.colorGamma) : null;
+    const bgR = isColor ? 0 : _GRAY_BASE[0];
+    const bgG = isColor ? 0 : _GRAY_BASE[1];
+    const bgB = isColor ? 0 : _GRAY_BASE[2];
+    const bg32 = isColor ? 0xFF000000 : _GRAY_BG_32;
 
     for (let ry = 0; ry < rows; ry++) {
       const baseY = ry * ch;
@@ -1934,8 +2111,36 @@
           }
         } else {
           const lumI = Math.min(255, Math.max(0, Math.round(0.299 * r0 + 0.587 * g0 + 0.114 * b0)));
-          gray = _grayGammaLut[lumI];
-          cr = cg = cb = gray;
+          gray = _coolGrayToneLut[lumI];
+          cr = _coolGrayR[gray];
+          cg = _coolGrayG[gray];
+          cb = _coolGrayB[gray];
+        }
+
+        const baseX = cx * cw;
+        if (useGrayHalftone) {
+          const q = Math.max(0, Math.min(31, Math.round((gray / 255.0) * 31.0)));
+          const hMask = htMasks[q];
+          if (dst32) {
+            for (let my = 0; my < ch; my++) {
+              const row32 = (baseY + my) * outW + baseX;
+              const mRow = my * cw;
+              for (let mx = 0; mx < cw; mx++) {
+                dst32[row32 + mx] = _coolGrayPal32[hMask[mRow + mx]];
+              }
+            }
+          } else {
+            for (let my = 0; my < ch; my++) {
+              const dstRow = ((baseY + my) * outW + baseX) * 4;
+              const mRow = my * cw;
+              for (let mx = 0; mx < cw; mx++) {
+                const w = hMask[mRow + mx];
+                const di = dstRow + mx * 4;
+                dst[di] = _coolGrayR[w]; dst[di + 1] = _coolGrayG[w]; dst[di + 2] = _coolGrayB[w]; dst[di + 3] = 255;
+              }
+            }
+          }
+          continue;
         }
 
         let mIdx;
@@ -1946,19 +2151,18 @@
           mIdx = dIdx === 0 ? 255 : dIdx;
         }
 
-        const baseX = cx * cw;
         if (mIdx === 255) {
           if (dst32) {
             for (let my = 0; my < ch; my++) {
               const row32 = (baseY + my) * outW + baseX;
-              for (let mx = 0; mx < cw; mx++) dst32[row32 + mx] = 0xFF000000;
+              for (let mx = 0; mx < cw; mx++) dst32[row32 + mx] = bg32;
             }
           } else {
             for (let my = 0; my < ch; my++) {
               const dstRow = ((baseY + my) * outW + baseX) * 4;
               for (let mx = 0; mx < cw; mx++) {
                 const di = dstRow + mx * 4;
-                dst[di] = 0; dst[di + 1] = 0; dst[di + 2] = 0; dst[di + 3] = 255;
+                dst[di] = bgR; dst[di + 1] = bgG; dst[di + 2] = bgB; dst[di + 3] = 255;
               }
             }
           }
@@ -1980,12 +2184,13 @@
               if (m >= 255) {
                 dst32[row32 + mx] = solidCol32;
               } else if (m === 0) {
-                dst32[row32 + mx] = 0xFF000000;
+                dst32[row32 + mx] = bg32;
               } else {
                 const w = m / 255.0;
-                const r1 = (cr * w + 0.5) | 0;
-                const g1 = (cg * w + 0.5) | 0;
-                const b1 = (cb * w + 0.5) | 0;
+                const invW = 1.0 - w;
+                const r1 = (cr * w + bgR * invW + 0.5) | 0;
+                const g1 = (cg * w + bgG * invW + 0.5) | 0;
+                const b1 = (cb * w + bgB * invW + 0.5) | 0;
                 dst32[row32 + mx] = 0xFF000000 | (b1 << 16) | (g1 << 8) | r1;
               }
             }
@@ -2006,11 +2211,12 @@
               r1 = cr; g1 = cg; b1 = cb;
             } else if (mEff > 0.1) {
               const w = mEff / 255.0;
-              r1 = cr * w;
-              g1 = cg * w;
-              b1 = cb * w;
+              const invW = 1.0 - w;
+              r1 = cr * w + bgR * invW;
+              g1 = cg * w + bgG * invW;
+              b1 = cb * w + bgB * invW;
             } else {
-              r1 = 0; g1 = 0; b1 = 0;
+              r1 = bgR; g1 = bgG; b1 = bgB;
             }
             if (useProgressiveEmoji) {
               const p4 = p * 4;
@@ -2018,7 +2224,11 @@
               if (ea > 0) {
                 let er = colArr[p4], eg = colArr[p4 + 1], eb = colArr[p4 + 2];
                 if (!isColor) {
-                  er = eg = eb = Math.round(0.299 * er + 0.587 * eg + 0.114 * eb);
+                  const elI = Math.min(255, Math.max(0, Math.round(0.299 * er + 0.587 * eg + 0.114 * eb)));
+                  const elT = _coolGrayToneLut[elI];
+                  er = _coolGrayR[elT];
+                  eg = _coolGrayG[elT];
+                  eb = _coolGrayB[elT];
                 }
                 const colA = (ea * revealAlpha) / 255.0;
                 const keep = 1.0 - colA;
@@ -2041,8 +2251,8 @@
   }
 
   function blitVisionCanvasToMediaCache(fit, visObj) {
-    const mctx = mediaCacheCanvas.getContext("2d");
-    mctx.fillStyle = "#000000";
+    const mctx = mediaCacheCtx;
+    mctx.fillStyle = state.settings.grayscale ? "#040e16" : "#000000";
     mctx.fillRect(0, 0, fit.w, fit.h);
     if (visObj.outW <= fit.w && visObj.outH <= fit.h) {
       const dx = Math.floor((fit.w - visObj.outW) / 2);
@@ -2206,9 +2416,9 @@
       const [cr, cg, cb] = boostRGB(r, g, b, s.brightnessBoost, s.colorGamma, s.saturationBoost);
       return [cr, cg, cb, Math.max(cr, cg, cb)];
     }
-    const rf = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-    const gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
-    return [gray, gray, gray, gray];
+    const lumI = Math.min(255, Math.max(0, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+    const gt = _coolGrayToneLut[lumI];
+    return [_coolGrayR[gt], _coolGrayG[gt], _coolGrayB[gt], gt];
   }
 
   function renderDeepVisionTexture(fit, fw, fh, dstCanvas = mediaCacheCanvas, refFitW = null) {
@@ -2246,12 +2456,11 @@
     const maxSrcY = Math.max(minSrcY, Math.min(fh - 1, Math.floor(((iyEnd + 0.5) / worldRows) * fh)));
     const spanW = maxSrcX - minSrcX + 1;
     const spanH = maxSrcY - minSrcY + 1;
-    const srcPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(minSrcX, minSrcY, spanW, spanH).data;
+    const srcPatch = rotCtx.getImageData(minSrcX, minSrcY, spanW, spanH).data;
 
-    dstCanvas.width = fit.w;
-    dstCanvas.height = fit.h;
+    ensureCanvasSize(dstCanvas, fit.w, fit.h);
     const mctx = dstCanvas.getContext("2d");
-    mctx.fillStyle = "#000000";
+    mctx.fillStyle = s.grayscale ? "#040e16" : "#000000";
     mctx.fillRect(0, 0, fit.w, fit.h);
     mctx.imageSmoothingEnabled = true;
     mctx.imageSmoothingQuality = "high";
@@ -2264,6 +2473,8 @@
     const tileW = outW / visCols;
     const tileH = outH / visRows;
     const maxIdx = VISION_CHARS.length - 1;
+    const useGrayHalftone = s.grayscale && !isCustom;
+    const hiGrayList = useGrayHalftone ? getGrayHalftoneHi(32) : null;
     const tokenLen = hiWordSp ? hiWordSp.slices : customTokens.length;
     const revealAlpha = computeEmojiRevealAlpha(state.zoom);
     const silFadeAlpha = revealAlpha <= 0.75 ? 1.0 : Math.max(0.0, 1.0 - (revealAlpha - 0.75) / 0.25);
@@ -2281,6 +2492,25 @@
         const pIdx = (sy * spanW + sxPx) * 4;
         let [cr, cg, cb, gray] = computeAdjustedTileColor(srcPatch[pIdx], srcPatch[pIdx + 1], srcPatch[pIdx + 2], s);
 
+        const dx = ((tx - tx0) / visCols) * outW;
+        const vx0 = Math.max(0, dx);
+        const vx1 = Math.min(outW, dx + tileW);
+        const vw = vx1 - vx0;
+        if (vw <= 0.01) continue;
+
+        if (useGrayHalftone) {
+          const q = Math.max(0, Math.min(31, Math.round((gray / 255.0) * 31.0)));
+          if (q === 0) continue;
+          const srcHtC = hiGrayList[q];
+          const sxTex = Math.max(0, ((vx0 - dx) / tileW) * 64.0);
+          const syTex = Math.max(0, ((vy0 - dy) / tileH) * 72.0);
+          const swTex = Math.min(64.0 - sxTex, Math.max(0.01, (vw / tileW) * 64.0));
+          const shTex = Math.min(72.0 - syTex, Math.max(0.01, (vh / tileH) * 72.0));
+          mctx.globalAlpha = 1.0;
+          mctx.drawImage(srcHtC, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
+          continue;
+        }
+
         let tokStr = null;
         let wordSlot = -1;
         if (isCustom) {
@@ -2295,12 +2525,6 @@
           if (dIdx === 0) continue;
           tokStr = VISION_CHARS[dIdx];
         }
-
-        const dx = ((tx - tx0) / visCols) * outW;
-        const vx0 = Math.max(0, dx);
-        const vx1 = Math.min(outW, dx + tileW);
-        const vw = vx1 - vx0;
-        if (vw <= 0.01) continue;
 
         if (hiWordSp) {
           const useMid = tileH < 64 && hiWordSp.midWordCanvas;
@@ -2469,7 +2693,7 @@
     const procH = Math.max(8, Math.round(fit.h * sc));
 
     const pKey = (state.isImage && !draggingFast)
-      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
+      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.visionMode ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
       : "";
     let procData;
     if (pKey && procCache.key === pKey && procCache.data) {
@@ -2982,7 +3206,7 @@
       targetCanvas.width = ew;
       targetCanvas.height = eh;
       const tctx = targetCanvas.getContext("2d");
-      tctx.fillStyle = "#000000";
+      tctx.fillStyle = state.settings.grayscale ? "#040e16" : "#000000";
       tctx.fillRect(0, 0, ew, eh);
       tctx.imageSmoothingEnabled = true;
       tctx.imageSmoothingQuality = "high";
