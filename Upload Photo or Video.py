@@ -534,6 +534,52 @@ def _rasterize_custom_glyph_mask(token, cell_w, cell_h):
     return alpha.astype(np.uint16)
 
 
+def _build_emoji_relief_luts(rgb_s, alpha_s):
+    """Precompute fixed-point brightness relief and feature-mix weights per emoji sprite pixel."""
+    h, w = alpha_s.shape
+    shade_fp = np.full((h, w), 256, dtype=np.uint16)
+    feat_w = np.zeros((h, w), dtype=np.uint16)
+    op = alpha_s > 160
+    if np.any(op):
+        mr, mg, mb = np.median(rgb_s[op], axis=0).astype(np.float32)
+    else:
+        mr = mg = mb = 255.0
+    m_luma = (0.299 * mr + 0.587 * mg + 0.114 * mb) / 255.0
+
+    er = rgb_s[:, :, 0].astype(np.float32)
+    eg = rgb_s[:, :, 1].astype(np.float32)
+    eb = rgb_s[:, :, 2].astype(np.float32)
+    e_luma = (0.299 * er + 0.587 * eg + 0.114 * eb) / 255.0
+    max_c = np.maximum(np.maximum(er, eg), eb)
+    min_c = np.minimum(np.minimum(er, eg), eb)
+    e_val = max_c / 255.0
+    chroma = (max_c - min_c) / 255.0
+    delta = np.maximum(np.maximum(np.abs(er - mr), np.abs(eg - mg)), np.abs(eb - mb)) / 255.0
+
+    is_fg = alpha_s > 0
+    is_dark = is_fg & (e_luma < 0.34) & (e_val < 0.50) & (e_luma < max(0.28, m_luma * 0.72))
+    is_bright = is_fg & (~is_dark) & (e_luma > 0.84) & (chroma < 0.22)
+    is_acc = is_fg & (~is_dark) & (~is_bright) & (delta >= 0.16)
+    is_rim = is_fg & (~is_dark) & (~is_bright) & (~is_acc) & (e_luma < m_luma * 0.74)
+
+    dark_depth = np.clip((0.34 - e_luma) / 0.28, 0.0, 1.0)
+    acc_t = np.clip((delta - 0.16) / 0.45, 0.0, 1.0)
+
+    shade = np.ones((h, w), dtype=np.float32)
+    fw = np.where(is_fg, np.float32(0.08), np.float32(0.0))
+    shade = np.where(is_dark, 1.0 - 0.80 * dark_depth, shade)
+    fw = np.where(is_dark, np.minimum(0.68, 0.26 + 0.42 * dark_depth), fw)
+    fw = np.where(is_bright, np.minimum(0.60, 0.34 + 0.26 * delta), fw)
+    shade = np.where(is_acc, 0.96, shade)
+    fw = np.where(is_acc, 0.14 + 0.48 * acc_t, fw)
+    shade = np.where(is_rim, 0.76, shade)
+    fw = np.where(is_rim, 0.14, fw)
+
+    shade_fp[:] = np.clip(np.round(shade * 256.0), 40, 256).astype(np.uint16)
+    feat_w[:] = np.clip(np.round(fw * 256.0), 0, 200).astype(np.uint16)
+    return shade_fp, feat_w
+
+
 def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
     """Return (font, cell_w, cell_h, glyph_masks) cached for vectorized VISION rendering (default or custom glyphs)."""
     font_size = min(96, max(4, int(round(base_font_size * (max(1.0, zoom) ** 0.42)))))
@@ -573,17 +619,25 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
     k_len = len(tokens)
     masks = np.zeros((k_len, cell_h, cell_w), dtype=np.uint16)
     rgb_sprites = np.zeros((k_len, cell_h, cell_w, 3), dtype=np.uint16)
+    shade_luts = np.full((k_len, cell_h, cell_w), 256, dtype=np.uint16)
+    feat_luts = np.zeros((k_len, cell_h, cell_w), dtype=np.uint16)
     is_color_flags = np.zeros(k_len, dtype=bool)
     seen = {}
     for idx, tok in enumerate(tokens):
         if tok in seen:
-            is_c, rgb_s, a_s = seen[tok]
+            is_c, rgb_s, a_s, sh_s, fw_s = seen[tok]
         else:
             is_c, rgb_s, a_s = _rasterize_custom_glyph_sprite(tok, cell_w, cell_h)
-            seen[tok] = (is_c, rgb_s, a_s)
+            sh_s, fw_s = _build_emoji_relief_luts(rgb_s, a_s) if is_c else (
+                np.full((cell_h, cell_w), 256, dtype=np.uint16),
+                np.zeros((cell_h, cell_w), dtype=np.uint16),
+            )
+            seen[tok] = (is_c, rgb_s, a_s, sh_s, fw_s)
         is_color_flags[idx] = is_c
         rgb_sprites[idx] = rgb_s
         masks[idx] = a_s
+        shade_luts[idx] = sh_s
+        feat_luts[idx] = fw_s
 
     if len(font_cache) > 96:
         font_cache.clear()
@@ -592,9 +646,80 @@ def get_font_for_zoom(zoom, font_cache, vision_chars, base_font_size=FONT_SIZE):
         "has_any_color": bool(np.any(is_color_flags)),
         "is_color": is_color_flags,
         "rgb": rgb_sprites,
+        "shade": shade_luts,
+        "feat_w": feat_luts,
     }
     font_cache[cache_key] = (None, cell_w, cell_h, masks)
     return font_cache[cache_key]
+
+
+def _composite_hybrid_emoji_frame(view_bgr, cols, rows, cell_w, cell_h, glyph_masks, sprite_meta, custom_tokens, color_mode, boost_params):
+    """Composite full-resolution video/photo colors with crisp complete emoji details."""
+    out_w = cols * cell_w
+    out_h = rows * cell_h
+    interp = cv2.INTER_LANCZOS4 if (view_bgr.shape[1] < out_w or view_bgr.shape[0] < out_h) else cv2.INTER_AREA
+    hi_bgr = cv2.resize(view_bgr, (out_w, out_h), interpolation=interp)
+
+    b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
+    b_mul = float(b_boost) / BRIGHTNESS_BOOST
+    g_mul = float(c_gamma) / COLOR_GAMMA
+    s_mul = float(s_boost) / SATURATION_BOOST
+    if color_mode:
+        if abs(b_mul - 1.0) > 0.015 or abs(g_mul - 1.0) > 0.015 or abs(s_mul - 1.0) > 0.015:
+            hi_rgb, _ = boost_color_frame(hi_bgr, b_mul, g_mul, s_mul)
+        else:
+            hi_rgb = cv2.cvtColor(hi_bgr, cv2.COLOR_BGR2RGB)
+    else:
+        hi_g = cv2.cvtColor(hi_bgr, cv2.COLOR_BGR2GRAY)
+        hi_rgb = np.repeat(hi_g[:, :, None], 3, axis=2)
+
+    hi_tiles = hi_rgb.reshape(rows, cell_h, cols, cell_w, 3).transpose(0, 2, 1, 3, 4).astype(np.int32)
+    color_grid = hi_tiles[:, :, cell_h // 2, cell_w // 2, :].astype(np.uint16)
+    gray_center = color_grid.max(axis=2)
+
+    k_len = len(custom_tokens)
+    col_pat = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
+    idx_grid = np.broadcast_to(col_pat, (rows, cols)).copy()
+    is_c_slot = sprite_meta["is_color"][idx_grid]
+    idx_grid[(~is_c_slot) & (gray_center <= 6)] = -1
+
+    lookup_idx = np.where(idx_grid < 0, k_len, idx_grid)
+    padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
+    padded_rgb = np.concatenate([sprite_meta["rgb"], np.zeros((1, cell_h, cell_w, 3), dtype=np.uint16)], axis=0)
+    padded_shade = np.concatenate([sprite_meta["shade"], np.full((1, cell_h, cell_w), 256, dtype=np.uint16)], axis=0)
+    padded_feat = np.concatenate([sprite_meta["feat_w"], np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
+    padded_is_c = np.concatenate([sprite_meta["is_color"], np.array([False])])
+
+    cell_masks = padded_masks[lookup_idx].astype(np.int32)
+    cell_is_c = padded_is_c[lookup_idx]
+    cell_emoji_rgb = padded_rgb[lookup_idx].astype(np.int32)
+    if not color_mode:
+        eluma = np.round(
+            0.299 * cell_emoji_rgb[:, :, :, :, 0]
+            + 0.587 * cell_emoji_rgb[:, :, :, :, 1]
+            + 0.114 * cell_emoji_rgb[:, :, :, :, 2]
+        ).astype(np.int32)[:, :, :, :, None]
+        cell_emoji_rgb = np.broadcast_to(eluma, cell_emoji_rgb.shape)
+
+    cell_shade = padded_shade[lookup_idx].astype(np.int32)
+    cell_feat_w = padded_feat[lookup_idx].astype(np.int32)
+
+    bg_tiles = (hi_tiles * 82) >> 8
+    v_max = hi_tiles.max(axis=4)
+    v_bri = np.minimum(256, (v_max * 256) // 115)
+    w_eff = (cell_feat_w * v_bri) >> 8
+    keep_v = 256 - w_eff
+    lit_emoji = ((hi_tiles * (cell_shade * keep_v)[:, :, :, :, None]) >> 16) + ((cell_emoji_rgb * w_eff[:, :, :, :, None]) >> 8)
+
+    alpha_256 = np.where(cell_masks >= 255, 256, cell_masks)[:, :, :, :, None]
+    inv_256 = 256 - alpha_256
+    emoji_tiles = (lit_emoji * alpha_256 + bg_tiles * inv_256) >> 8
+
+    bg_mono = np.array([6, 8, 12], dtype=np.int32)[None, None, None, None, :]
+    mono_tiles = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :].astype(np.int32) + (255 - cell_masks)[:, :, :, :, None] * bg_mono) >> 8
+    lit = np.where(cell_is_c[:, :, None, None, None], emoji_tiles, mono_tiles)
+    base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(out_h, out_w, 3).astype(np.uint8)
+    return color_grid, idx_grid, cell_masks.astype(np.uint16), base_img
 
 
 def compute_letter_flash_grid(cols, rows, t_sec, flash_params=None):
@@ -700,63 +825,55 @@ def render_vision_frame(
             y2 = min(fh, max(y1 + 1, int(round(pan_y + vh))))
             view = frame[y1:y2, x1:x2]
 
-        interp = (
-            cv2.INTER_LANCZOS4
-            if (view.shape[1] < cols or view.shape[0] < rows)
-            else cv2.INTER_AREA
-        )
-        small = cv2.resize(view, (cols, rows), interpolation=interp)
-
-        if color_mode:
-            b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
-            rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
-            color_grid = rgb.astype(np.uint16)
+        if is_custom and has_color_emojis:
+            color_grid, idx_grid, cell_masks, base_img = _composite_hybrid_emoji_frame(
+                view,
+                cols,
+                rows,
+                cell_w,
+                cell_h,
+                glyph_masks,
+                sprite_meta,
+                custom_tokens,
+                color_mode,
+                boost_params,
+            )
         else:
-            raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-            gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-            color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+            interp = (
+                cv2.INTER_LANCZOS4
+                if (view.shape[1] < cols or view.shape[0] < rows)
+                else cv2.INTER_AREA
+            )
+            small = cv2.resize(view, (cols, rows), interpolation=interp)
 
-        bg_vec = np.array([6, 8, 12], dtype=np.uint16)[None, None, None, None, :]
-        if is_custom:
-            k_len = len(custom_tokens)
-            col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
-            idx_grid = np.broadcast_to(col_pattern, (rows, cols)).copy()
-            idx_grid[gray <= 6] = -1
-            padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
-            lookup_idx = np.where(idx_grid < 0, k_len, idx_grid)
-            cell_masks = padded_masks[lookup_idx]
-
-            if has_color_emojis:
-                padded_rgb = np.concatenate([sprite_meta["rgb"], np.zeros((1, cell_h, cell_w, 3), dtype=np.uint16)], axis=0)
-                padded_is_c = np.concatenate([sprite_meta["is_color"], np.array([False])])
-                cell_is_c = padded_is_c[lookup_idx]
-                cell_emoji_rgb = padded_rgb[lookup_idx].astype(np.float32)
-                if not color_mode:
-                    eluma = (0.299 * cell_emoji_rgb[:, :, :, :, 0] + 0.587 * cell_emoji_rgb[:, :, :, :, 1] + 0.114 * cell_emoji_rgb[:, :, :, :, 2])[:, :, :, :, None]
-                    cell_emoji_rgb = np.broadcast_to(eluma, cell_emoji_rgb.shape)
-                if color_mode:
-                    hsv_v = gray.astype(np.float32) / 255.0
-                    p_luma = (0.299 * color_grid[:, :, 0] + 0.587 * color_grid[:, :, 1] + 0.114 * color_grid[:, :, 2]).astype(np.float32) / 255.0
-                    mix_v = 0.62 * hsv_v + 0.38 * p_luma
-                else:
-                    mix_v = gray.astype(np.float32) / 245.0
-                lum_env = np.minimum(1.0, 0.22 + 0.78 * np.power(np.clip(mix_v, 0.0, 1.0), 1.15))[:, :, None, None, None]
-                emoji_lit_rgb = np.clip(cell_emoji_rgb * lum_env, 0, 255).astype(np.uint16)
-                mono_fg_rgb = np.broadcast_to(color_grid[:, :, None, None, :], emoji_lit_rgb.shape)
-                fg_grid = np.where(cell_is_c[:, :, None, None, None], emoji_lit_rgb, mono_fg_rgb)
-                inv_m = (255 - cell_masks)[:, :, :, :, None]
-                lit = (cell_masks[:, :, :, :, None] * fg_grid + inv_m * bg_vec) >> 8
+            if color_mode:
+                b_boost, c_gamma, s_boost = boost_params or (BRIGHTNESS_BOOST, COLOR_GAMMA, SATURATION_BOOST)
+                rgb, gray = boost_color_frame(small, b_boost, c_gamma, s_boost)
+                color_grid = rgb.astype(np.uint16)
             else:
+                raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+                gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
+                color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
+
+            bg_vec = np.array([6, 8, 12], dtype=np.uint16)[None, None, None, None, :]
+            if is_custom:
+                k_len = len(custom_tokens)
+                col_pattern = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
+                idx_grid = np.broadcast_to(col_pattern, (rows, cols)).copy()
+                idx_grid[gray <= 6] = -1
+                padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
+                lookup_idx = np.where(idx_grid < 0, k_len, idx_grid)
+                cell_masks = padded_masks[lookup_idx]
                 inv_m = (255 - cell_masks)[:, :, :, :, None]
                 lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :] + inv_m * bg_vec) >> 8
-        else:
-            max_index = len(vision_chars) - 1
-            idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
-            cell_masks = glyph_masks[idx_grid]
-            inv_m = (255 - cell_masks)[:, :, :, :, None]
-            lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :] + inv_m * bg_vec) >> 8
+            else:
+                max_index = len(vision_chars) - 1
+                idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+                cell_masks = glyph_masks[idx_grid]
+                inv_m = (255 - cell_masks)[:, :, :, :, None]
+                lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :] + inv_m * bg_vec) >> 8
 
-        base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+            base_img = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
         if view_cache is not None:
             view_cache["vision_base"] = {
                 "key": bkey,
@@ -807,19 +924,6 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
     else:
         cols = max(40, min(240, max_cols or settings.vision_cols))
         rows = max(8, int(round(cols * fh / max(1, fw) * cell_w / max(1, cell_h))))
-    interp = cv2.INTER_LANCZOS4 if (fw < cols or fh < rows) else cv2.INTER_AREA
-    small = cv2.resize(proc_bgr, (cols, rows), interpolation=interp)
-
-    if not settings.grayscale:
-        rgb, gray = boost_color_frame(
-            small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
-        )
-        color_grid = rgb.astype(np.uint16)
-    else:
-        raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
-        gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
-        color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
-
     c_str = custom_chars if custom_chars is not None else getattr(settings, "custom_pixel_chars", "")
     c_tokens = parse_custom_glyph_tokens(c_str)
     sprite_meta = _SPRITE_META_CACHE.get(id(glyph_masks)) if (c_tokens and len(glyph_masks) == len(c_tokens)) else None
@@ -827,54 +931,52 @@ def render_hq_vision_bgr(proc_bgr, settings, glyph_data, max_cols=None, exact_si
     if exact_size is None and has_color_emojis:
         cols = max(12, min(140, (cols * 6) // max(1, cell_w)))
         rows = max(8, int(round(cols * fh / max(1, fw) * cell_w / max(1, cell_h))))
+
+    if c_tokens and len(glyph_masks) == len(c_tokens) and has_color_emojis:
+        _, _, _, out_rgb = _composite_hybrid_emoji_frame(
+            proc_bgr,
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+            glyph_masks,
+            sprite_meta,
+            c_tokens,
+            not settings.grayscale,
+            (settings.brightness_boost, settings.color_gamma, settings.saturation_boost),
+        )
+    else:
         interp = cv2.INTER_LANCZOS4 if (fw < cols or fh < rows) else cv2.INTER_AREA
         small = cv2.resize(proc_bgr, (cols, rows), interpolation=interp)
+
         if not settings.grayscale:
-            rgb, gray = boost_color_frame(small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost)
+            rgb, gray = boost_color_frame(
+                small, settings.brightness_boost, settings.color_gamma, settings.saturation_boost
+            )
             color_grid = rgb.astype(np.uint16)
         else:
             raw_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
             gray = np.clip((raw_gray ** 1.15) * 245.0, 0, 245).astype(np.uint8)
             color_grid = np.repeat(gray[:, :, None], 3, axis=2).astype(np.uint16)
 
-    bg_vec = np.array([6, 8, 12], dtype=np.uint16)[None, None, None, None, :]
-    if c_tokens and len(glyph_masks) == len(c_tokens):
-        k_len = len(c_tokens)
-        col_pat = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
-        idx_grid = np.broadcast_to(col_pat, (rows, cols)).copy()
-        idx_grid[gray <= 6] = k_len
-        padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
-        cell_masks = padded_masks[idx_grid]
-        if has_color_emojis:
-            padded_rgb = np.concatenate([sprite_meta["rgb"], np.zeros((1, cell_h, cell_w, 3), dtype=np.uint16)], axis=0)
-            padded_is_c = np.concatenate([sprite_meta["is_color"], np.array([False])])
-            cell_is_c = padded_is_c[idx_grid]
-            cell_emoji_rgb = padded_rgb[idx_grid].astype(np.float32)
-            if settings.grayscale:
-                eluma = (0.299 * cell_emoji_rgb[:, :, :, :, 0] + 0.587 * cell_emoji_rgb[:, :, :, :, 1] + 0.114 * cell_emoji_rgb[:, :, :, :, 2])[:, :, :, :, None]
-                cell_emoji_rgb = np.broadcast_to(eluma, cell_emoji_rgb.shape)
-                mix_v = gray.astype(np.float32) / 245.0
-            else:
-                hsv_v = gray.astype(np.float32) / 255.0
-                p_luma = (0.299 * color_grid[:, :, 0] + 0.587 * color_grid[:, :, 1] + 0.114 * color_grid[:, :, 2]).astype(np.float32) / 255.0
-                mix_v = 0.62 * hsv_v + 0.38 * p_luma
-            lum_env = np.minimum(1.0, 0.22 + 0.78 * np.power(np.clip(mix_v, 0.0, 1.0), 1.15))[:, :, None, None, None]
-            emoji_lit_rgb = np.clip(cell_emoji_rgb * lum_env, 0, 255).astype(np.uint16)
-            mono_fg_rgb = np.broadcast_to(color_grid[:, :, None, None, :], emoji_lit_rgb.shape)
-            fg_grid = np.where(cell_is_c[:, :, None, None, None], emoji_lit_rgb, mono_fg_rgb)
-            inv_m = (255 - cell_masks)[:, :, :, :, None]
-            lit = (cell_masks[:, :, :, :, None] * fg_grid + inv_m * bg_vec) >> 8
-        else:
+        bg_vec = np.array([6, 8, 12], dtype=np.uint16)[None, None, None, None, :]
+        if c_tokens and len(glyph_masks) == len(c_tokens):
+            k_len = len(c_tokens)
+            col_pat = (np.arange(cols, dtype=np.int32) % k_len)[None, :]
+            idx_grid = np.broadcast_to(col_pat, (rows, cols)).copy()
+            idx_grid[gray <= 6] = k_len
+            padded_masks = np.concatenate([glyph_masks, np.zeros((1, cell_h, cell_w), dtype=np.uint16)], axis=0)
+            cell_masks = padded_masks[idx_grid]
             inv_m = (255 - cell_masks)[:, :, :, :, None]
             lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :] + inv_m * bg_vec) >> 8
-    else:
-        max_index = len(VISION_CHARS) - 1
-        idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
-        cell_masks = glyph_masks[idx_grid]
-        inv_m = (255 - cell_masks)[:, :, :, :, None]
-        lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :] + inv_m * bg_vec) >> 8
+        else:
+            max_index = len(VISION_CHARS) - 1
+            idx_grid = (gray.astype(np.float32) * (max_index / 255.0)).astype(np.int32)
+            cell_masks = glyph_masks[idx_grid]
+            inv_m = (255 - cell_masks)[:, :, :, :, None]
+            lit = (cell_masks[:, :, :, :, None] * color_grid[:, :, None, None, :] + inv_m * bg_vec) >> 8
 
-    out_rgb = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
+        out_rgb = np.clip(lit, 0, 255).transpose(0, 2, 1, 3, 4).reshape(rows * cell_h, cols * cell_w, 3).astype(np.uint8)
     bgr = cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)
     if exact_size is not None and (bgr.shape[1] != ew or bgr.shape[0] != eh):
         canvas = np.full((eh, ew, 3), (12, 8, 6), dtype=np.uint8)
