@@ -33,7 +33,6 @@
     if (tier === "low") {
       return {
         tier,
-        flashStepMs: 48,
         sampleVisionFast: 240,
         sampleVisionStill: 340,
         sampleDirectFast: 520,
@@ -43,7 +42,6 @@
     if (tier === "high") {
       return {
         tier,
-        flashStepMs: 32,
         sampleVisionFast: 360,
         sampleVisionStill: 520,
         sampleDirectFast: 680,
@@ -52,7 +50,6 @@
     }
     return {
       tier,
-      flashStepMs: 36,
       sampleVisionFast: 300,
       sampleVisionStill: 440,
       sampleDirectFast: 600,
@@ -71,15 +68,8 @@
     clarity: 0.20,
     rotationSteps: 0,
     visionMode: true,
+    waveEnabled: true,
     customPixelChars: "",
-    flashEnabled: false,
-    flashIntensity: 1.00,
-    flashBrightness: 0.70,
-    flashDuration: 1.00,
-    flashSpeed: 1.00,
-    flashFrequency: 1.00,
-    flashSpread: 1.00,
-    flashOpacity: 0.85,
     visionCols: 120,
     visionFontSize: 4,
     brightnessBoost: 1.25,
@@ -103,16 +93,6 @@
     { key: "clarity", label: "Clarity", min: 0, max: 2.0, step: 0.01, fmt: v => `${Math.round(v * 50)}%` },
   ];
 
-  const FLASH_SLIDERS = [
-    { key: "flashIntensity", label: "Flash Intensity", min: 0.0, max: 2.5, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
-    { key: "flashBrightness", label: "Flash Brightness", min: 0.0, max: 1.5, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
-    { key: "flashDuration", label: "Flash Duration", min: 0.2, max: 3.0, step: 0.05, fmt: v => `${v.toFixed(2)}s` },
-    { key: "flashSpeed", label: "Flash Speed", min: 0.2, max: 3.5, step: 0.05, fmt: v => `${v.toFixed(2)}x` },
-    { key: "flashFrequency", label: "Flash Frequency", min: 0.2, max: 3.0, step: 0.05, fmt: v => `${v.toFixed(2)}x` },
-    { key: "flashSpread", label: "Flash Spread", min: 0.25, max: 3.0, step: 0.05, fmt: v => `${v.toFixed(2)}x` },
-    { key: "flashOpacity", label: "Flash Opacity", min: 0.05, max: 1.0, step: 0.01, fmt: v => `${Math.round(v * 100)}%` },
-  ];
-
   const SETTINGS_SLIDERS = [
     { key: "visionCols", label: "Vision Grid Columns", min: 40, max: 200, step: 1, fmt: v => `${Math.round(v)}` },
     { key: "visionFontSize", label: "Vision Font Size", min: -10, max: 18, step: 1, fmt: v => `${Math.round(v)}pt` },
@@ -121,7 +101,7 @@
     { key: "saturationBoost", label: "Vision Saturation", min: 0.4, max: 1.8, step: 0.01, fmt: v => `${v.toFixed(2)}x` },
   ];
 
-  const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...FLASH_SLIDERS, ...SETTINGS_SLIDERS];
+  const ALL_SLIDER_SPECS = [...CHANGES_SLIDERS, ...SETTINGS_SLIDERS];
 
   const state = {
     mode: "upload", // "upload" | "workspace"
@@ -150,33 +130,35 @@
     videoUserPaused: false,
     wasPlayingBeforeHidden: false,
     mediaCacheDirty: true,
+    mediaCacheVersion: 0,
     cachedFit: null,
-    lastFlashMs: 0,
     frameEmaMs: 8.0,
   };
 
-  // Offscreen canvases for fast proxy processing & Vision engine
+  // Offscreen canvases for fast proxy processing, Vision engine & interactive Wave Effect
   const origCanvas = document.createElement("canvas");
   const rotCanvas = document.createElement("canvas");
   const workCanvas = document.createElement("canvas");
   const outCanvas = document.createElement("canvas");
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
+  const waveSrcCanvas = document.createElement("canvas");
+  const waveOutCanvas = document.createElement("canvas");
   const glyphAtlasCache = new Map();
-  const visionFlashCache = {
-    key: "",
-    cols: 0,
-    rows: 0,
-    cw: 0,
-    ch: 0,
-    outW: 0,
-    outH: 0,
-    masks: null,
-    charIdx: null,
-    baseRGB: null,
-    basePixels: null,
-    outPixels: null,
-    isColor: true,
+  const waveState = {
+    hoverTarget: { active: false, u: 0.5, v: 0.5 },
+    hoverAmount: 0.0,
+    hoverU: 0.5,
+    hoverV: 0.5,
+    lastAnimMs: 0,
+    activeWaves: [],
+    lastFit: { x: 0, y: 0, w: 0, h: 0 },
+    srcVersion: -1,
+    srcW: 0,
+    srcH: 0,
+    srcPixels: null,
+    outImg: null,
+    redrawQueued: false,
   };
 
   // DOM Refs
@@ -217,14 +199,13 @@
     panelTitle: document.getElementById("panel-title"),
     chkGray: document.getElementById("chk-grayscale"),
     chkVision: document.getElementById("chk-vision"),
-    chkFlash: document.getElementById("chk-flash"),
+    chkWave: document.getElementById("chk-wave"),
     btnMaximize: document.getElementById("btn-maximize"),
     inputCustomShape: document.getElementById("input-custom-shape"),
     customShapeBadge: document.getElementById("custom-shape-badge"),
     btnApplyCustomShape: document.getElementById("btn-apply-custom-shape"),
     btnResetCustomShape: document.getElementById("btn-reset-custom-shape"),
     changesSliders: document.getElementById("changes-sliders"),
-    flashSliders: document.getElementById("flash-sliders"),
     settingsSliders: document.getElementById("settings-sliders"),
     btnRotate: document.getElementById("btn-rotate"),
     btnResetChanges: document.getElementById("btn-reset-changes"),
@@ -268,9 +249,8 @@
   function hasToolsModified() {
     return (
       state.settings.visionMode !== DEFAULTS.visionMode ||
-      state.settings.flashEnabled !== DEFAULTS.flashEnabled ||
-      state.settings.customPixelChars !== DEFAULTS.customPixelChars ||
-      FLASH_SLIDERS.some(s => sliderIsModified(s.key))
+      state.settings.waveEnabled !== DEFAULTS.waveEnabled ||
+      state.settings.customPixelChars !== DEFAULTS.customPixelChars
     );
   }
 
@@ -347,21 +327,12 @@
           state.analysisDirty = true;
         }
         syncUIState();
-        if (s.key.startsWith("flash")) {
-          if (state.settings.flashEnabled) renderQueued = true;
-          else requestRender();
-        } else {
-          requestRender();
-        }
+        requestRender();
       });
       const finishDrag = () => {
         state.activeSlider = null;
         if (s.key === "speed") return;
-        if (s.key.startsWith("flash")) {
-          if (state.settings.flashEnabled) renderQueued = true;
-        } else {
-          requestRender(true);
-        }
+        requestRender(true);
       };
       input.addEventListener("pointerup", finishDrag);
       input.addEventListener("change", finishDrag);
@@ -380,12 +351,6 @@
           if (!state.isImage) el.hiddenVideo.playbackRate = DEFAULTS.speed;
           state.statusText = "Reset Playback Speed to 1x";
           syncUIState();
-          return;
-        }
-        if (s.key.startsWith("flash")) {
-          state.statusText = `Reset ${s.label} to default`;
-          syncUIState();
-          if (state.settings.flashEnabled) renderQueued = true;
           return;
         }
         state.analysisDirty = true;
@@ -428,7 +393,7 @@
   function syncUIState() {
     el.chkGray.checked = state.settings.grayscale;
     el.chkVision.checked = state.settings.visionMode;
-    if (el.chkFlash) el.chkFlash.checked = state.settings.flashEnabled;
+    if (el.chkWave) el.chkWave.checked = state.settings.waveEnabled;
     if (el.workspaceScreen) el.workspaceScreen.classList.toggle("is-maximized", state.isMaximized);
     if (el.btnMaximize) {
       el.btnMaximize.classList.toggle("active", state.isMaximized);
@@ -662,9 +627,12 @@
     el.previewVid.removeAttribute("src");
     state.videoUserPaused = false;
     state.wasPlayingBeforeHidden = false;
-    state.lastFlashMs = 0;
     state.mediaCacheDirty = true;
-    visionFlashCache.key = "";
+    waveState.hoverTarget.active = false;
+    waveState.hoverAmount = 0;
+    waveState.activeWaves.length = 0;
+    waveState.srcVersion = -1;
+    waveState.srcPixels = null;
     procCache.key = "";
     procCache.data = null;
     _procScratch = null;
@@ -706,7 +674,10 @@
     state.videoUserPaused = false;
     state.lastVideoTime = -1;
     state.mediaCacheDirty = true;
-    visionFlashCache.key = "";
+    waveState.hoverTarget.active = false;
+    waveState.hoverAmount = 0;
+    waveState.activeWaves.length = 0;
+    waveState.srcVersion = -1;
 
     if (!state.isImage && state.objectUrl) {
       el.hiddenVideo.src = state.objectUrl;
@@ -1756,97 +1727,8 @@
     return entry;
   }
 
-  function computeLetterFlash(u, v, tSec, s) {
-    const spd = s ? s.flashSpeed : 1.0;
-    const freq = s ? s.flashFrequency : 1.0;
-    const dur = s ? s.flashDuration : 1.0;
-    const spr = s ? Math.max(0.25, s.flashSpread) : 1.0;
-    const intensity = s ? s.flashIntensity : 1.0;
-
-    const ts = tSec * spd;
-    const w1 = 0.048 * spr;
-    const w2 = 0.038 * spr;
-    const phaseScale = Math.max(0.35, freq);
-    const durExp = 1.0 / Math.max(0.25, dur);
-
-    const jag1 = 0.068 * Math.sin(v * 23.0 - ts * 4.2) + 0.032 * Math.cos(u * 37.0 + ts * 5.6);
-    const p1 = ((((u * 0.78 + v * 0.58) * phaseScale - ts * 0.32 * phaseScale + jag1) % 1.0) + 1.0) % 1.0;
-    const d1 = Math.abs(p1 - 0.5);
-    let bolt1 = 0.0;
-    if (d1 < w1) {
-      const k1 = 1.0 - d1 / w1;
-      const wave1 = 0.5 + 0.5 * Math.sin(ts * 2.1 * freq + u * 2.0);
-      const surge1 = 0.25 + 0.75 * Math.pow(Math.max(0.01, wave1), durExp);
-      bolt1 = k1 * k1 * k1 * surge1;
-    }
-
-    const jag2 = 0.055 * Math.cos(u * 29.0 - ts * 4.8) - 0.028 * Math.sin(v * 33.0 + ts * 3.9);
-    const p2 = ((((u * 0.62 - v * 0.82) * phaseScale + ts * 0.24 * phaseScale + jag2) % 1.0) + 1.0) % 1.0;
-    const d2 = Math.abs(p2 - 0.5);
-    let bolt2 = 0.0;
-    if (d2 < w2) {
-      const k2 = 1.0 - d2 / w2;
-      const wave2 = Math.max(0.0, Math.sin(ts * 2.7 * freq + 1.1));
-      const surge2 = Math.pow(wave2, 1.35 * durExp);
-      bolt2 = k2 * k2 * k2 * surge2 * 0.85;
-    }
-
-    return Math.min(1.6, (bolt1 + bolt2) * intensity);
-  }
-
-  function applyFlashToVisionBuffer(vc, nowMs) {
-    const { cols, rows, cw, ch, outW, outH, masks, charIdx, baseRGB, basePixels, outPixels, isColor } = vc;
-    outPixels.set(basePixels);
+  function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null) {
     const s = state.settings;
-    if (!s.flashEnabled || s.flashIntensity <= 0.005 || s.flashOpacity <= 0.005) return;
-
-    const tSec = nowMs * 0.001;
-    const invCols = 1.0 / Math.max(1, cols);
-    const invRows = 1.0 / Math.max(1, rows);
-    const brightFactor = 0.75 * s.flashBrightness;
-    const opacFactor = 0.68 * s.flashOpacity;
-
-    for (let ry = 0; ry < rows; ry++) {
-      const v = (ry + 0.5) * invRows;
-      const baseY = ry * ch;
-      for (let cx = 0; cx < cols; cx++) {
-        const ci = ry * cols + cx;
-        const cId = charIdx[ci];
-        if (cId === 255) continue; // Keep empty/space cells untouched
-        const u = (cx + 0.5) * invCols;
-        const flash = computeLetterFlash(u, v, tSec, s);
-        if (flash <= 0.015) continue;
-
-        const mixBase = Math.min(1.0, flash * opacFactor);
-        const gain = 1.0 + flash * brightFactor;
-        const tR = isColor ? 232 : 255;
-        const tG = isColor ? 247 : 255;
-        const tB = 255;
-
-        const mask = masks[cId];
-        const baseX = cx * cw;
-        for (let my = 0; my < ch; my++) {
-          const dstRow = ((baseY + my) * outW + baseX) * 4;
-          const mRow = my * cw;
-          for (let mx = 0; mx < cw; mx++) {
-            const m = mask[mRow + mx];
-            if (m > 0) {
-              const di = dstRow + mx * 4;
-              const mix = mixBase * (m / 255.0);
-              const keep = 1.0 - mix;
-              outPixels[di] = Math.min(255, Math.round(basePixels[di] * gain * keep + tR * mix));
-              outPixels[di + 1] = Math.min(255, Math.round(basePixels[di + 1] * gain * keep + tG * mix));
-              outPixels[di + 2] = Math.min(255, Math.round(basePixels[di + 2] * gain * keep + tB * mix));
-            }
-          }
-        }
-      }
-    }
-  }
-
-  function renderVisionSurface(procImageData, targetW, targetH, forceFontSize = null, forceCols = null, applyFlash = null, nowMs = performance.now()) {
-    const s = state.settings;
-    const liveFlash = applyFlash !== null ? Boolean(applyFlash) : Boolean(s.flashEnabled && forceCols == null);
     const activeZoom = forceCols != null ? 1.0 : state.zoom;
     const spec = computeVisionGridSpec(
       targetW,
@@ -1896,9 +1778,6 @@
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = Math.max(1, masks.length);
     const isColor = !s.grayscale;
-    const cellCount = rows * cols;
-    const charIdxArr = liveFlash ? new Uint8Array(cellCount) : null;
-    const baseRGBArr = liveFlash ? new Uint8Array(cellCount * 3) : null;
 
     for (let ry = 0; ry < rows; ry++) {
       for (let cx = 0; cx < cols; cx++) {
@@ -1925,13 +1804,6 @@
         } else {
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
           mIdx = dIdx === 0 ? 255 : dIdx;
-        }
-
-        if (liveFlash) {
-          charIdxArr[ci] = mIdx;
-          baseRGBArr[ci * 3] = cr;
-          baseRGBArr[ci * 3 + 1] = cg;
-          baseRGBArr[ci * 3 + 2] = cb;
         }
 
         const baseY = ry * ch;
@@ -1998,24 +1870,6 @@
       }
     }
 
-    if (liveFlash) {
-      visionFlashCache.key = `${targetW}x${targetH}:${s.customPixelChars}`;
-      visionFlashCache.cols = cols;
-      visionFlashCache.rows = rows;
-      visionFlashCache.cw = cw;
-      visionFlashCache.ch = ch;
-      visionFlashCache.outW = outW;
-      visionFlashCache.outH = outH;
-      visionFlashCache.masks = masks;
-      visionFlashCache.charIdx = charIdxArr;
-      visionFlashCache.baseRGB = baseRGBArr;
-      visionFlashCache.basePixels = new Uint8ClampedArray(dst);
-      visionFlashCache.outPixels = dst;
-      visionFlashCache.isColor = isColor;
-      applyFlashToVisionBuffer(visionFlashCache, nowMs);
-      state.lastFlashMs = nowMs;
-    }
-
     actx.putImageData(destImg, 0, 0);
     return { canvas: visionCanvas, outW, outH };
   }
@@ -2033,24 +1887,6 @@
       mctx.imageSmoothingEnabled = true;
       mctx.drawImage(visObj.canvas, 0, 0, visObj.outW, visObj.outH, 0, 0, fit.w, fit.h);
     }
-  }
-
-  function updateVisionFlashOnly(fit, nowMs) {
-    if (!visionFlashCache.basePixels || visionFlashCache.key !== `${fit.w}x${fit.h}:${state.settings.customPixelChars}`) return false;
-    visionCanvas.width = visionFlashCache.outW;
-    visionCanvas.height = visionFlashCache.outH;
-    const actx = visionCanvas.getContext("2d");
-    const destImg = actx.createImageData(visionFlashCache.outW, visionFlashCache.outH);
-    visionFlashCache.outPixels = destImg.data;
-    applyFlashToVisionBuffer(visionFlashCache, nowMs);
-    actx.putImageData(destImg, 0, 0);
-    if (mediaCacheCanvas.width !== fit.w || mediaCacheCanvas.height !== fit.h) {
-      mediaCacheCanvas.width = fit.w;
-      mediaCacheCanvas.height = fit.h;
-    }
-    blitVisionCanvasToMediaCache(fit, { canvas: visionCanvas, outW: visionFlashCache.outW, outH: visionFlashCache.outH });
-    state.lastFlashMs = nowMs;
-    return true;
   }
 
   function updateAnalysis(procImageData) {
@@ -2204,7 +2040,7 @@
     return [gray, gray, gray, gray];
   }
 
-  function renderDeepVisionTexture(fit, fw, fh, nowMs, dstCanvas = mediaCacheCanvas, refFitW = null) {
+  function renderDeepVisionTexture(fit, fw, fh, dstCanvas = mediaCacheCanvas, refFitW = null) {
     const s = state.settings;
     const gridRefW = Math.max(1, refFitW || fit.w);
     const deepGrid = computeDeepWorldGrid(gridRefW, fw, fh, s.visionFontSize, s.visionCols, s.customPixelChars, state.zoom);
@@ -2256,13 +2092,6 @@
     const outH = fit.h;
     const tileW = outW / visCols;
     const tileH = outH / visRows;
-    const liveFlash = Boolean(s.flashEnabled && s.flashIntensity > 0.005 && s.flashOpacity > 0.005);
-    const tSec = nowMs * 0.001;
-    const brightFactor = 0.75 * s.flashBrightness;
-    const opacFactor = 0.68 * s.flashOpacity;
-    const isColor = !s.grayscale;
-    const tR = isColor ? 232 : 255;
-    const tG = isColor ? 247 : 255;
     const maxIdx = VISION_CHARS.length - 1;
     const tokenLen = hiWordSp ? hiWordSp.slices : customTokens.length;
     const revealAlpha = computeEmojiRevealAlpha(state.zoom);
@@ -2294,19 +2123,6 @@
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
           if (dIdx === 0) continue;
           tokStr = VISION_CHARS[dIdx];
-        }
-
-        let flashVal = 0.0;
-        if (liveFlash) {
-          flashVal = computeLetterFlash((tx + 0.5) / worldCols, (ty + 0.5) / worldRows, tSec, s);
-          if (flashVal > 0.015) {
-            const mixBase = Math.min(1.0, flashVal * opacFactor);
-            const gain = 1.0 + flashVal * brightFactor;
-            const keep = 1.0 - mixBase;
-            cr = Math.min(255, Math.round(cr * gain * keep + tR * mixBase));
-            cg = Math.min(255, Math.round(cg * gain * keep + tG * mixBase));
-            cb = Math.min(255, Math.round(cb * gain * keep + 255 * mixBase));
-          }
         }
 
         const dx = ((tx - tx0) / visCols) * outW;
@@ -2382,18 +2198,10 @@
         if (tokReveal > 0.002) {
           mctx.globalAlpha = tokReveal;
           mctx.drawImage(srcColorC, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
-          if (liveFlash && flashVal > 0.015) {
-            mctx.save();
-            mctx.globalCompositeOperation = "screen";
-            mctx.globalAlpha = Math.min(0.85, flashVal * opacFactor * tokReveal);
-            mctx.drawImage(srcColorC, sxTex, syTex, swTex, shTex, vx0, vy0, vw, vh);
-            mctx.restore();
-          }
         }
       }
     }
     mctx.globalAlpha = 1.0;
-    if (liveFlash) state.lastFlashMs = nowMs;
   }
 
   function renderDirectExtremePixels(fit, fw, fh, dstCanvas = mediaCacheCanvas) {
@@ -2455,20 +2263,20 @@
     mctx.putImageData(outImg, 0, 0);
   }
 
-  function rebuildMediaCache(fit, cw, ch, fw, fh, nowMs = performance.now()) {
+  function rebuildMediaCache(fit, cw, ch, fw, fh) {
     if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
-      visionFlashCache.key = "";
-      renderDeepVisionTexture(fit, fw, fh, nowMs);
+      renderDeepVisionTexture(fit, fw, fh);
       state.mediaCacheDirty = false;
       state.cachedFit = { w: fit.w, h: fit.h };
+      state.mediaCacheVersion++;
       return;
     }
 
     if (!state.settings.visionMode && state.zoom > 1.001 && (fw / state.zoom) < Math.max(4, fit.w / 6)) {
-      visionFlashCache.key = "";
       renderDirectExtremePixels(fit, fw, fh);
       state.mediaCacheDirty = false;
       state.cachedFit = { w: fit.w, h: fit.h };
+      state.mediaCacheVersion++;
       return;
     }
 
@@ -2523,45 +2331,223 @@
     outCanvas.getContext("2d").putImageData(procData, 0, 0);
 
     if (state.settings.visionMode) {
-      const visObj = renderVisionSurface(procData, fit.w, fit.h, null, null, Boolean(state.settings.flashEnabled), nowMs);
+      const visObj = renderVisionSurface(procData, fit.w, fit.h);
       blitVisionCanvasToMediaCache(fit, visObj);
     } else {
-      visionFlashCache.key = "";
       mctx.imageSmoothingEnabled = state.zoom < 4.0;
       mctx.drawImage(outCanvas, 0, 0, fit.w, fit.h);
     }
 
     state.mediaCacheDirty = false;
     state.cachedFit = { w: fit.w, h: fit.h };
+    state.mediaCacheVersion++;
   }
 
-  function drawDirectFlashOverlay(vctx, fit, nowMs) {
-    const s = state.settings;
-    if (!s.flashEnabled || s.flashIntensity <= 0.005 || s.flashOpacity <= 0.005) return;
-    const tSec = nowMs * 0.001 * s.flashSpeed;
-    const freq = Math.max(0.2, s.flashFrequency);
-    const durExp = 1.0 / Math.max(0.25, s.flashDuration);
-    const phase = ((tSec * 0.35 * freq) % 1.0 + 1.0) % 1.0;
-    const pulseRaw = 0.35 + 0.65 * Math.sin(tSec * 2.1 * freq);
-    const pulse = Math.pow(Math.max(0.05, pulseRaw), durExp);
-    const alpha = Math.min(0.85, 0.26 * s.flashIntensity * s.flashOpacity * (0.6 + 0.55 * s.flashBrightness) * pulse);
-    const bw = Math.max(0.04, 0.08 * s.flashSpread);
-    const sweepCenter = -0.3 + phase * 1.6;
-    const x0 = fit.x + (sweepCenter - bw) * fit.w;
-    const x1 = fit.x + (sweepCenter + bw) * fit.w;
+  function ensureWaveSourceBuffer() {
+    const mw = mediaCacheCanvas.width;
+    const mh = mediaCacheCanvas.height;
+    if (mw < 4 || mh < 4) return false;
+    if (waveState.srcVersion === state.mediaCacheVersion && waveState.srcPixels) return true;
+    const maxDim = Math.max(mw, mh);
+    const sc = maxDim > 720 ? (720 / maxDim) : 1.0;
+    const sw = Math.max(16, Math.round(mw * sc));
+    const sh = Math.max(16, Math.round(mh * sc));
+    if (waveSrcCanvas.width !== sw || waveSrcCanvas.height !== sh) {
+      waveSrcCanvas.width = sw;
+      waveSrcCanvas.height = sh;
+    }
+    const sctx = waveSrcCanvas.getContext("2d", { willReadFrequently: true });
+    sctx.imageSmoothingEnabled = true;
+    sctx.imageSmoothingQuality = "high";
+    sctx.drawImage(mediaCacheCanvas, 0, 0, mw, mh, 0, 0, sw, sh);
+    waveState.srcPixels = sctx.getImageData(0, 0, sw, sh).data;
+    waveState.srcW = sw;
+    waveState.srcH = sh;
+    waveState.srcVersion = state.mediaCacheVersion;
+    if (waveOutCanvas.width !== sw || waveOutCanvas.height !== sh || !waveState.outImg) {
+      waveOutCanvas.width = sw;
+      waveOutCanvas.height = sh;
+      waveState.outImg = waveOutCanvas.getContext("2d").createImageData(sw, sh);
+    }
+    return true;
+  }
 
-    vctx.save();
-    vctx.beginPath();
-    vctx.rect(fit.x, fit.y, fit.w, fit.h);
-    vctx.clip();
-    vctx.globalCompositeOperation = "screen";
-    const grad = vctx.createLinearGradient(x0, fit.y, x1, fit.y + fit.h);
-    grad.addColorStop(0.0, "rgba(186,230,253,0)");
-    grad.addColorStop(0.5, `rgba(232,247,255,${alpha.toFixed(3)})`);
-    grad.addColorStop(1.0, "rgba(186,230,253,0)");
-    vctx.fillStyle = grad;
-    vctx.fillRect(fit.x, fit.y, fit.w, fit.h);
-    vctx.restore();
+  function spawnClickWave(clientX, clientY) {
+    if (!state.settings.waveEnabled || state.mode !== "workspace") return;
+    const fit = waveState.lastFit;
+    if (!fit || fit.w < 10 || fit.h < 10) return;
+    const rect = el.viewerCanvas.getBoundingClientRect();
+    const scaleX = el.viewerCanvas.width / Math.max(1, rect.width);
+    const scaleY = el.viewerCanvas.height / Math.max(1, rect.height);
+    const px = (clientX - rect.left) * scaleX;
+    const py = (clientY - rect.top) * scaleY;
+    if (px < fit.x || px > fit.x + fit.w || py < fit.y || py > fit.y + fit.h) return;
+
+    const u = Math.max(0, Math.min(1, (px - fit.x) / fit.w));
+    const v = Math.max(0, Math.min(1, (py - fit.y) / fit.h));
+    if (waveState.activeWaves.length >= 8) waveState.activeWaves.shift();
+    waveState.activeWaves.push({ u, v, startMs: performance.now(), durationMs: 1450 });
+    waveState.redrawQueued = true;
+  }
+
+  function updateHoverFromClientPos(clientX, clientY) {
+    if (!state.settings.waveEnabled || state.mode !== "workspace") {
+      if (waveState.hoverTarget.active) {
+        waveState.hoverTarget.active = false;
+        waveState.redrawQueued = true;
+      }
+      return;
+    }
+    const fit = waveState.lastFit;
+    if (!fit || fit.w < 10 || fit.h < 10) {
+      if (waveState.hoverTarget.active) {
+        waveState.hoverTarget.active = false;
+        waveState.redrawQueued = true;
+      }
+      return;
+    }
+    const rect = el.viewerCanvas.getBoundingClientRect();
+    const scaleX = el.viewerCanvas.width / Math.max(1, rect.width);
+    const scaleY = el.viewerCanvas.height / Math.max(1, rect.height);
+    const px = (clientX - rect.left) * scaleX;
+    const py = (clientY - rect.top) * scaleY;
+    const inside = px >= fit.x && px <= fit.x + fit.w && py >= fit.y && py <= fit.y + fit.h;
+    if (inside) {
+      const nu = Math.max(0, Math.min(1, (px - fit.x) / fit.w));
+      const nv = Math.max(0, Math.min(1, (py - fit.y) / fit.h));
+      if (!waveState.hoverTarget.active || Math.abs(nu - waveState.hoverTarget.u) > 0.002 || Math.abs(nv - waveState.hoverTarget.v) > 0.002) {
+        waveState.hoverTarget.active = true;
+        waveState.hoverTarget.u = nu;
+        waveState.hoverTarget.v = nv;
+        waveState.redrawQueued = true;
+      }
+    } else if (waveState.hoverTarget.active) {
+      waveState.hoverTarget.active = false;
+      waveState.redrawQueued = true;
+    }
+  }
+
+  function buildActiveWaveLayer(nowMs) {
+    if (!state.settings.waveEnabled || !waveState.activeWaves.length) return false;
+    if (!ensureWaveSourceBuffer()) return false;
+    const w = waveState.srcW;
+    const h = waveState.srcH;
+    const src = waveState.srcPixels;
+    const outImg = waveState.outImg;
+    const dst = outImg.data;
+    new Uint32Array(dst.buffer).fill(0);
+
+    const minDim = Math.min(w, h);
+    const diag = Math.hypot(w, h);
+    const speedPx = diag * 0.54;
+    const bandW = Math.max(26, minDim * 0.145);
+    const envSpan = bandW * 1.48;
+    const kFreq = (2.75 * Math.PI * 2.0) / bandW;
+    const invSig2 = 1.0 / (2.0 * (bandW * 0.48) * (bandW * 0.48));
+    const baseAmp = Math.max(5.5, minDim * 0.028);
+
+    const prep = [];
+    let bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+    for (let i = 0; i < waveState.activeWaves.length; i++) {
+      const wv = waveState.activeWaves[i];
+      const age = (nowMs - wv.startMs) * 0.001;
+      const dur = wv.durationMs * 0.001;
+      const progress = age / dur;
+      if (progress >= 1.0) continue;
+      const attack = Math.min(1.0, age / 0.055);
+      const decay = 1.0 - progress;
+      const fade = attack * decay * decay * (1.0 + 0.5 * progress);
+      const fadeSmooth = attack * (1.0 - progress * progress * (3.0 - 2.0 * progress));
+      const radius = speedPx * age;
+      const cx = wv.u * w;
+      const cy = wv.v * h;
+      const rInner = Math.max(0, radius - envSpan);
+      const rOuter = radius + envSpan;
+      bx0 = Math.min(bx0, Math.max(0, Math.floor(cx - rOuter)));
+      by0 = Math.min(by0, Math.max(0, Math.floor(cy - rOuter)));
+      bx1 = Math.max(bx1, Math.min(w - 1, Math.ceil(cx + rOuter)));
+      by1 = Math.max(by1, Math.min(h - 1, Math.ceil(cy + rOuter)));
+      prep.push({ cx, cy, radius, rInner, rOuter, fade: Math.max(fade, fadeSmooth) * 0.5 + fadeSmooth * 0.5 });
+    }
+    if (!prep.length || bx1 < bx0 || by1 < by0) return false;
+
+    const wMax = w - 1;
+    const hMax = h - 1;
+    const nw = prep.length;
+    for (let y = by0; y <= by1; y++) {
+      const rowOff = y * w * 4;
+      for (let x = bx0; x <= bx1; x++) {
+        let dispX = 0.0;
+        let dispY = 0.0;
+        let caustic = 0.0;
+        let maskAcc = 0.0;
+
+        for (let i = 0; i < nw; i++) {
+          const pw = prep[i];
+          const dx = x - pw.cx;
+          const dy = y - pw.cy;
+          const dSq = dx * dx + dy * dy;
+          if (dSq > pw.rOuter * pw.rOuter || dSq < pw.rInner * pw.rInner) continue;
+          const d = Math.sqrt(dSq);
+          const diff = d - pw.radius;
+          const env = Math.exp(-diff * diff * invSig2) * pw.fade;
+          if (env < 0.015) continue;
+          const phase = diff * kFreq;
+          const amp = baseAmp * env * Math.cos(phase);
+          const slope = -Math.sin(phase) * env;
+          const invD = d > 0.75 ? (1.0 / d) : 0.0;
+          dispX += dx * invD * amp;
+          dispY += dy * invD * amp;
+          caustic += slope;
+          maskAcc = Math.max(maskAcc, Math.min(1.0, env * 1.65));
+        }
+
+        if (maskAcc <= 0.015) continue;
+        const sx = Math.max(0.0, Math.min(wMax, x - dispX));
+        const sy = Math.max(0.0, Math.min(hMax, y - dispY));
+        const x0 = sx | 0;
+        const y0 = sy | 0;
+        const x1 = x0 < wMax ? x0 + 1 : x0;
+        const y1 = y0 < hMax ? y0 + 1 : y0;
+        const fx = sx - x0;
+        const fy = sy - y0;
+        const invFx = 1.0 - fx;
+        const invFy = 1.0 - fy;
+        const w00 = invFx * invFy;
+        const w10 = fx * invFy;
+        const w01 = invFx * fy;
+        const w11 = fx * fy;
+
+        const p00 = (y0 * w + x0) * 4;
+        const p10 = (y0 * w + x1) * 4;
+        const p01 = (y1 * w + x0) * 4;
+        const p11 = (y1 * w + x1) * 4;
+
+        let r = src[p00] * w00 + src[p10] * w10 + src[p01] * w01 + src[p11] * w11;
+        let g = src[p00 + 1] * w00 + src[p10 + 1] * w10 + src[p01 + 1] * w01 + src[p11 + 1] * w11;
+        let b = src[p00 + 2] * w00 + src[p10 + 2] * w10 + src[p01 + 2] * w01 + src[p11 + 2] * w11;
+
+        if (caustic > 0.0) {
+          r += caustic * 32.0;
+          g += caustic * 44.0;
+          b += caustic * 54.0;
+        } else {
+          r += caustic * 18.0;
+          g += caustic * 16.0;
+          b += caustic * 12.0;
+        }
+
+        const di = rowOff + x * 4;
+        dst[di] = r < 0 ? 0 : (r > 255 ? 255 : Math.round(r));
+        dst[di + 1] = g < 0 ? 0 : (g > 255 ? 255 : Math.round(g));
+        dst[di + 2] = b < 0 ? 0 : (b > 255 ? 255 : Math.round(b));
+        dst[di + 3] = Math.min(255, Math.round(maskAcc * 255));
+      }
+    }
+
+    const octx = waveOutCanvas.getContext("2d");
+    octx.putImageData(outImg, 0, 0, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
+    return true;
   }
 
   function renderFrame(nowMs = performance.now()) {
@@ -2622,11 +2608,48 @@
       }
     }
 
-    const flashDue = Boolean(state.settings.flashEnabled && (nowMs - state.lastFlashMs >= PERF.flashStepMs));
-    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || flashDue;
+    // Smoothly animate Interactive Hover Effect (gentle pop-up + cursor soft glow) & active Click Ripples
+    const dtWave = waveState.lastAnimMs > 0 ? Math.min(0.05, Math.max(0.001, (nowMs - waveState.lastAnimMs) * 0.001)) : 0.016;
+    waveState.lastAnimMs = nowMs;
+    const hTarget = (state.settings.waveEnabled && waveState.hoverTarget.active) ? 1.0 : 0.0;
+    const hEase = 1.0 - Math.exp(-dtWave * 11.0);
+    let waveAnimating = false;
+    if (Math.abs(waveState.hoverAmount - hTarget) > 0.002) {
+      waveState.hoverAmount += (hTarget - waveState.hoverAmount) * hEase;
+      if (Math.abs(waveState.hoverAmount - hTarget) <= 0.002) waveState.hoverAmount = hTarget;
+      waveAnimating = true;
+    } else if (waveState.hoverAmount !== hTarget) {
+      waveState.hoverAmount = hTarget;
+      waveAnimating = true;
+    }
+    if (waveState.hoverTarget.active) {
+      const pEase = 1.0 - Math.exp(-dtWave * 16.0);
+      if (Math.abs(waveState.hoverU - waveState.hoverTarget.u) > 0.0005 || Math.abs(waveState.hoverV - waveState.hoverTarget.v) > 0.0005) {
+        waveState.hoverU += (waveState.hoverTarget.u - waveState.hoverU) * pEase;
+        waveState.hoverV += (waveState.hoverTarget.v - waveState.hoverV) * pEase;
+        waveAnimating = true;
+      }
+    }
+
+    if (waveState.activeWaves.length > 0) {
+      if (!state.settings.waveEnabled) {
+        waveState.activeWaves.length = 0;
+        waveAnimating = true;
+      } else {
+        for (let i = waveState.activeWaves.length - 1; i >= 0; i--) {
+          if (nowMs - waveState.activeWaves[i].startMs >= waveState.activeWaves[i].durationMs) {
+            waveState.activeWaves.splice(i, 1);
+          }
+        }
+        waveAnimating = true;
+      }
+    }
+
+    const needDraw = renderQueued || state.lastHighResForce || videoAdvanced || waveAnimating || waveState.redrawQueued;
     if (!needDraw) return;
 
     renderQueued = false;
+    waveState.redrawQueued = false;
     state.lastHighResForce = false;
 
     const fw = rotCanvas.width || state.srcWidth;
@@ -2641,27 +2664,67 @@
           return { x: Math.floor((cw - dw) / 2), y: Math.floor((ch - dh) / 2), w: dw, h: dh };
         })()
       : baseFit;
+    waveState.lastFit = fit;
 
     const fullRebuildNeeded = state.mediaCacheDirty || !state.cachedFit || state.cachedFit.w !== fit.w || state.cachedFit.h !== fit.h;
     if (fullRebuildNeeded) {
-      rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
-    } else if (flashDue) {
-      if (state.settings.visionMode) {
-        if (!updateVisionFlashOnly(fit, nowMs)) {
-          rebuildMediaCache(fit, cw, ch, fw, fh, nowMs);
-        }
-      } else {
-        state.lastFlashMs = nowMs;
-      }
+      rebuildMediaCache(fit, cw, ch, fw, fh);
     }
 
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
 
     if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-      if (!state.settings.visionMode && state.settings.flashEnabled) {
-        drawDirectFlashOverlay(vctx, fit, nowMs);
+      const hAmt = state.settings.waveEnabled ? waveState.hoverAmount : 0.0;
+      const popScale = 1.0 + 0.015 * hAmt;
+      const pw = Math.round(fit.w * popScale);
+      const ph = Math.round(fit.h * popScale);
+      const px = Math.round(fit.x - (pw - fit.w) * 0.5);
+      const py = Math.round(fit.y - (ph - fit.h) * 0.5 - 2.2 * hAmt);
+
+      vctx.save();
+      if (hAmt > 0.004) {
+        vctx.shadowColor = `rgba(56, 189, 248, ${(0.24 * hAmt).toFixed(3)})`;
+        vctx.shadowBlur = 22 * hAmt;
+        vctx.shadowOffsetY = 6 * hAmt;
+      }
+      vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, px, py, pw, ph);
+      vctx.restore();
+
+      const hasWave = state.settings.waveEnabled && waveState.activeWaves.length > 0 && buildActiveWaveLayer(nowMs);
+      if (hasWave || hAmt > 0.004) {
+        vctx.save();
+        vctx.beginPath();
+        vctx.rect(px, py, pw, ph);
+        vctx.clip();
+
+        if (hasWave) {
+          vctx.imageSmoothingEnabled = true;
+          vctx.imageSmoothingQuality = "high";
+          vctx.drawImage(waveOutCanvas, 0, 0, waveState.srcW, waveState.srcH, px, py, pw, ph);
+        }
+
+        if (hAmt > 0.004) {
+          const gx = px + waveState.hoverU * pw;
+          const gy = py + waveState.hoverV * ph;
+          const gr = Math.max(48, Math.min(pw, ph) * 0.28);
+          const grad = vctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+          grad.addColorStop(0.0, `rgba(224, 242, 254, ${(0.14 * hAmt).toFixed(3)})`);
+          grad.addColorStop(0.45, `rgba(56, 189, 248, ${(0.065 * hAmt).toFixed(3)})`);
+          grad.addColorStop(1.0, "rgba(56, 189, 248, 0)");
+          vctx.globalCompositeOperation = "screen";
+          vctx.fillStyle = grad;
+          vctx.fillRect(px, py, pw, ph);
+        }
+        vctx.restore();
+
+        if (hAmt > 0.004) {
+          vctx.save();
+          vctx.strokeStyle = `rgba(125, 211, 252, ${(0.28 * hAmt).toFixed(3)})`;
+          vctx.lineWidth = 1;
+          vctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+          vctx.restore();
+        }
       }
     }
 
@@ -2683,26 +2746,38 @@
     state.rafId = requestAnimationFrame(tick);
   }
 
-  // ---------------- Pointer Pinch-Zoom & Pan + Mouse Wheel ----------------
+  // ---------------- Pointer Pinch-Zoom, Hover Glow, Click Ripple & Pan ----------------
   const activePointers = new Map();
   let lastSinglePos = null;
   let lastPinchDist = null;
+  let clickDownOrigin = null;
+  let clickDownMoved = false;
 
   el.viewerCanvas.addEventListener("pointerdown", e => {
-    el.viewerCanvas.setPointerCapture(e.pointerId);
+    try { el.viewerCanvas.setPointerCapture(e.pointerId); } catch (_) {}
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    updateHoverFromClientPos(e.clientX, e.clientY);
     if (activePointers.size === 1) {
       lastSinglePos = { x: e.clientX, y: e.clientY };
+      clickDownOrigin = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      clickDownMoved = false;
       lastPinchDist = null;
     } else if (activePointers.size === 2) {
       const pts = [...activePointers.values()];
       lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      clickDownMoved = true;
     }
   });
 
   el.viewerCanvas.addEventListener("pointermove", e => {
+    updateHoverFromClientPos(e.clientX, e.clientY);
     if (!activePointers.has(e.pointerId)) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (clickDownOrigin && clickDownOrigin.id === e.pointerId && !clickDownMoved) {
+      if (Math.hypot(e.clientX - clickDownOrigin.x, e.clientY - clickDownOrigin.y) > 5) {
+        clickDownMoved = true;
+      }
+    }
     const dw = rotCanvas.width || state.srcWidth;
     const dh = rotCanvas.height || state.srcHeight;
     if (!dw || !dh) return;
@@ -2738,17 +2813,39 @@
   });
 
   const endPointer = e => {
+    if (
+      e.type === "pointerup" &&
+      clickDownOrigin &&
+      clickDownOrigin.id === e.pointerId &&
+      !clickDownMoved &&
+      activePointers.size === 1 &&
+      (e.button === 0 || e.pointerType !== "mouse")
+    ) {
+      spawnClickWave(e.clientX, e.clientY);
+    }
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) lastPinchDist = null;
     if (activePointers.size === 1) {
       const [remaining] = activePointers.values();
       lastSinglePos = { x: remaining.x, y: remaining.y };
+      clickDownOrigin = null;
     } else {
       lastSinglePos = null;
+      clickDownOrigin = null;
     }
   };
   el.viewerCanvas.addEventListener("pointerup", endPointer);
-  el.viewerCanvas.addEventListener("pointercancel", endPointer);
+  el.viewerCanvas.addEventListener("pointercancel", e => {
+    waveState.hoverTarget.active = false;
+    waveState.redrawQueued = true;
+    endPointer(e);
+  });
+  el.viewerCanvas.addEventListener("pointerleave", () => {
+    if (waveState.hoverTarget.active) {
+      waveState.hoverTarget.active = false;
+      waveState.redrawQueued = true;
+    }
+  });
 
   el.viewerCanvas.addEventListener("wheel", e => {
     e.preventDefault();
@@ -2760,7 +2857,6 @@
 
   // ---------------- Event Wiring ----------------
   buildSlidersUI(el.changesSliders, CHANGES_SLIDERS);
-  if (el.flashSliders) buildSlidersUI(el.flashSliders, FLASH_SLIDERS);
   buildSlidersUI(el.settingsSliders, SETTINGS_SLIDERS);
 
   const triggerPick = () => {
@@ -2831,12 +2927,16 @@
     requestRender(true);
   });
 
-  if (el.chkFlash) {
-    el.chkFlash.addEventListener("change", () => {
-      state.settings.flashEnabled = el.chkFlash.checked;
-      state.statusText = `Flash Effect ${state.settings.flashEnabled ? "Enabled" : "Disabled"}`;
+  if (el.chkWave) {
+    el.chkWave.addEventListener("change", () => {
+      state.settings.waveEnabled = el.chkWave.checked;
+      if (!state.settings.waveEnabled) {
+        waveState.activeWaves.length = 0;
+        waveState.hoverTarget.active = false;
+      }
+      waveState.redrawQueued = true;
+      state.statusText = `Wave Effect ${state.settings.waveEnabled ? "Enabled" : "Disabled"}`;
       syncUIState();
-      requestRender(true);
     });
   }
 
@@ -2877,7 +2977,6 @@
     if (el.inputCustomShape && isMobileLayout()) {
       el.inputCustomShape.blur();
     }
-    visionFlashCache.key = "";
     state.mediaCacheDirty = true;
     syncUIState();
     requestRender(true);
@@ -2895,7 +2994,6 @@
         state.analysisDirty = true;
       }
     }
-    visionFlashCache.key = "";
     state.mediaCacheDirty = true;
     state.statusText = "Custom Pixel Shape restored to Default";
     syncUIState();
@@ -3000,7 +3098,7 @@
     if (state.settings.visionMode && state.zoom >= Z_TEX_RENDER) {
       const dprNow = Math.max(1, state.dpr || 1);
       const refW = (state.cachedFit && state.cachedFit.w > 16) ? Math.round(state.cachedFit.w / dprNow) : Math.max(320, Math.round(ew * 0.45));
-      renderDeepVisionTexture({ x: 0, y: 0, w: ew, h: eh }, fw, fh, performance.now(), targetCanvas, refW);
+      renderDeepVisionTexture({ x: 0, y: 0, w: ew, h: eh }, fw, fh, targetCanvas, refW);
       return;
     }
 
@@ -3030,7 +3128,7 @@
       const refW = (state.cachedFit && state.cachedFit.w > 16) ? Math.round(state.cachedFit.w / dprNow) : Math.max(320, Math.round(ew * 0.45));
       const specLive = computeVisionGridSpec(refW, Math.max(100, Math.round(refW * (eh / Math.max(1, ew)))), state.settings.visionFontSize, state.settings.visionCols, state.zoom, state.settings.customPixelChars);
       const { canvas: vis, outW, outH } = renderVisionSurface(
-        procData, ew, eh, null, specLive.cols, Boolean(state.settings.flashEnabled), performance.now()
+        procData, ew, eh, null, specLive.cols
       );
       targetCanvas.width = ew;
       targetCanvas.height = eh;
@@ -3095,7 +3193,7 @@
   el.btnResetTools.addEventListener("click", () => {
     const prevHadEmoji = hasAnyEmojiToken(parseCustomGlyphTokens(state.settings.customPixelChars));
     state.settings.visionMode = DEFAULTS.visionMode;
-    state.settings.flashEnabled = DEFAULTS.flashEnabled;
+    state.settings.waveEnabled = DEFAULTS.waveEnabled;
     state.settings.customPixelChars = DEFAULTS.customPixelChars;
     if (prevHadEmoji) {
       state.settings.visionFontSize = DEFAULTS.visionFontSize;
@@ -3105,9 +3203,8 @@
       }
     }
     if (el.inputCustomShape) el.inputCustomShape.value = "";
-    for (const s of FLASH_SLIDERS) state.settings[s.key] = DEFAULTS[s.key];
-    visionFlashCache.key = "";
     state.mediaCacheDirty = true;
+    waveState.redrawQueued = true;
     state.statusText = "Processing tools reset to default";
     syncUIState();
     requestRender(true);
