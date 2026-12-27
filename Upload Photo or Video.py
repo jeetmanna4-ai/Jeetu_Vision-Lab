@@ -26,7 +26,7 @@ TARGET_VIDEO_FPS = 160
 DEFAULT_COLS = 120
 VISION_CHARS = " .:-=+*#%@"
 FONT_SIZE = 6
-EMOJI_FONT_SIZE = 0
+EMOJI_FONT_SIZE = 5
 BRIGHTNESS_BOOST = 1.25
 COLOR_GAMMA = 0.82
 SATURATION_BOOST = 1.12
@@ -560,19 +560,19 @@ def _build_word_strip_slices(phrase, cell_w, cell_h):
     pad_y = 0.0 if cell_h <= 5 else max(0.3, cell_h * 0.08)
     scale_y = max(0.01, (cell_h - pad_y * 2.0) / max(1, bh))
     nat_word_w = bw * scale_y
-    min_gap = max(2, int(round(cell_h * 0.36)))
+    min_gap = max(1, int(round(cell_h * 0.08)))
 
-    slices = max(2, int(round((nat_word_w + min_gap) / max(1, cell_w))))
+    slices = max(1, int(round((nat_word_w + min_gap) / max(1, cell_w))))
     block_w = slices * cell_w
-    req_gap = max(2, int(round(min_gap * 0.72)))
-    if block_w - req_gap < nat_word_w * 0.88:
+    if block_w - min_gap < nat_word_w * 0.88:
         slices += 1
         block_w = slices * cell_w
 
-    gap_w = max(2, min(int(round(block_w * 0.32)), max(req_gap, int(round(block_w - nat_word_w)))))
+    max_micro_gap = max(1, int(round(cell_h * 0.14)))
+    gap_w = max(1, min(max_micro_gap, max(min_gap, int(round(block_w - nat_word_w * 0.96)))))
     draw_w = max(2, int(round(block_w - gap_w)))
     draw_h = max(1, int(round(bh * scale_y)))
-    dx = max(0, int(gap_w * 0.4))
+    dx = 0 if gap_w <= 2 else max(0, int(gap_w * 0.2))
     dy = max(0, (cell_h - draw_h) // 2)
 
     hi_arr = np.array(crop, dtype=np.float32)[:, :, 3]
@@ -610,12 +610,12 @@ def _get_hi_res_word_block(phrase, slices, cell_w, cell_h):
         pad_y = int(round(tex_h * 0.08))
         scale_y = (tex_h - pad_y * 2) / max(1, bh)
         nat_w = bw * scale_y
-        min_gap = max(16, int(round(tex_h * 0.36)))
-        req_gap = max(12, int(round(min_gap * 0.72)))
-        gap_w = max(12, min(int(round(block_w * 0.32)), max(req_gap, int(round(block_w - nat_w)))))
+        min_gap = max(8, int(round(tex_h * 0.08)))
+        max_micro_gap = max(10, int(round(tex_h * 0.14)))
+        gap_w = max(min_gap, min(max_micro_gap, max(min_gap, int(round(block_w - nat_w * 0.96)))))
         draw_w = max(16, int(round(block_w - gap_w)))
         draw_h = max(16, int(round(bh * scale_y)))
-        dx = max(0, int(gap_w * 0.4))
+        dx = max(2, int(gap_w * 0.25))
         dy = max(0, (tex_h - draw_h) // 2)
         resized = crop.resize((draw_w, draw_h), Image.LANCZOS)
         block_im = Image.new("RGBA", (block_w, tex_h), (0, 0, 0, 0))

@@ -4,7 +4,7 @@
 
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
-  const EMOJI_FONT_SIZE = 0;
+  const EMOJI_FONT_SIZE = 5;
   const DEFAULT_ZOOM = 1.00;
   const MIN_ZOOM = 1.00;
   const MAX_ZOOM = 5000.0;
@@ -552,6 +552,9 @@
     ctx.rotate((steps * Math.PI) / 2);
     ctx.drawImage(origCanvas, -sw / 2, -sh / 2);
     ctx.restore();
+    state.rotVersion = (state.rotVersion || 0) + 1;
+    procCache.key = "";
+    procCache.data = null;
   }
 
   function resetZoom(immediate = false) {
@@ -660,6 +663,9 @@
     state.lastFlashMs = 0;
     state.mediaCacheDirty = true;
     visionFlashCache.key = "";
+    procCache.key = "";
+    procCache.data = null;
+    _procScratch = null;
     mediaCacheCanvas.width = 0;
     mediaCacheCanvas.height = 0;
     if (state.objectUrl) {
@@ -836,6 +842,10 @@
   }
 
   // ---------------- Pixel Processing & Vision Engine ----------------
+  let _procScratch = null;
+  const _boostOut = [0, 0, 0];
+  const procCache = { key: "", data: null };
+
   function processPixels(srcImageData) {
     const { data, width, height } = srcImageData;
     const s = state.settings;
@@ -849,8 +859,13 @@
       return srcImageData;
     }
 
-    const out = new Uint8ClampedArray(data.length);
     const len = data.length;
+    const sharpAmt = Math.min(1.6, s.sharpness * 0.55 + s.clarity * 0.30);
+    const needSharp = sharpAmt > 0.04 && width > 4 && height > 4;
+    if (!_procScratch || _procScratch.length !== len) {
+      _procScratch = new Uint8ClampedArray(len);
+    }
+    const out = needSharp ? _procScratch : new Uint8ClampedArray(len);
     const bri = s.brightness;
     const con = s.contrast;
     const clarBoost = s.clarity * 0.22;
@@ -887,8 +902,7 @@
     }
 
     // 2. Fast Unsharp Clarity / Sharpness Detail Pass
-    const sharpAmt = Math.min(1.6, s.sharpness * 0.55 + s.clarity * 0.30);
-    if (sharpAmt > 0.04 && width > 4 && height > 4) {
+    if (needSharp) {
       const sharpOut = new Uint8ClampedArray(out);
       const stride = width * 4;
       for (let y = 1; y < height - 1; y++) {
@@ -915,24 +929,22 @@
   }
 
   function boostRGB(r, g, b, bBoost, gamma, satBoost) {
-    let rf = r / 255, gf = g / 255, bf = b / 255;
+    const rf = r / 255, gf = g / 255, bf = b / 255;
     const maxc = Math.max(rf, gf, bf);
-    const minc = Math.min(rf, gf, bf);
-    const delta = maxc - minc;
-    const valNew = Math.min(1.0, Math.pow(Math.max(0.0001, maxc), gamma) * bBoost);
-    if (maxc <= 0.0001) return [0, 0, 0];
-    const satScale = satBoost;
-    // Scale RGB relative to luminance preserving hues cleanly
+    if (maxc <= 0.0001) {
+      _boostOut[0] = 0; _boostOut[1] = 0; _boostOut[2] = 0;
+      return _boostOut;
+    }
+    const valNew = Math.min(1.0, Math.pow(maxc, gamma) * bBoost);
     const l = maxc;
-    const dr = (rf - l) * satScale + l;
-    const dg = (gf - l) * satScale + l;
-    const db = (bf - l) * satScale + l;
-    const mult = valNew / Math.max(0.0001, maxc);
-    return [
-      Math.max(0, Math.min(255, Math.round(dr * mult * 255))),
-      Math.max(0, Math.min(255, Math.round(dg * mult * 255))),
-      Math.max(0, Math.min(255, Math.round(db * mult * 255))),
-    ];
+    const dr = (rf - l) * satBoost + l;
+    const dg = (gf - l) * satBoost + l;
+    const db = (bf - l) * satBoost + l;
+    const mult = valNew / maxc;
+    _boostOut[0] = Math.max(0, Math.min(255, Math.round(dr * mult * 255)));
+    _boostOut[1] = Math.max(0, Math.min(255, Math.round(dg * mult * 255)));
+    _boostOut[2] = Math.max(0, Math.min(255, Math.round(db * mult * 255)));
+    return _boostOut;
   }
 
   function normalizeCustomPhrase(raw) {
@@ -1301,19 +1313,19 @@
     const padY = ch <= 5 ? 0.0 : Math.max(0.3, ch * 0.08);
     const scaleY = Math.max(0.01, (ch - padY * 2) / bh);
     const naturalWordW = bw * scaleY;
-    const minGap = Math.max(2, Math.round(ch * 0.36));
+    const minGap = Math.max(1, Math.round(ch * 0.08));
 
-    let slices = Math.max(2, Math.round((naturalWordW + minGap) / Math.max(1, cw)));
+    let slices = Math.max(1, Math.round((naturalWordW + minGap) / Math.max(1, cw)));
     let blockW = slices * cw;
-    const reqGap = Math.max(2, Math.round(minGap * 0.72));
-    if (blockW - reqGap < naturalWordW * 0.88) {
+    if (blockW - minGap < naturalWordW * 0.88) {
       slices += 1;
       blockW = slices * cw;
     }
-    const gapW = Math.max(2, Math.min(Math.round(blockW * 0.32), Math.max(reqGap, Math.round(blockW - naturalWordW))));
+    const maxMicroGap = Math.max(1, Math.round(ch * 0.14));
+    const gapW = Math.max(1, Math.min(maxMicroGap, Math.max(minGap, Math.round(blockW - naturalWordW * 0.96))));
     const drawW = Math.max(2, blockW - gapW);
     const drawH = Math.max(1, bh * scaleY);
-    const dx = Math.max(0, Math.floor(gapW * 0.4));
+    const dx = gapW <= 2 ? 0 : Math.max(0, Math.floor(gapW * 0.2));
     const dy = (ch - drawH) * 0.5;
 
     const stripCanvas = document.createElement("canvas");
@@ -1408,12 +1420,12 @@
       const padY = Math.round(texH * 0.08);
       const scaleY = (texH - padY * 2) / Math.max(1, bh);
       const natW = bw * scaleY;
-      const minGap = Math.max(16, Math.round(texH * 0.36));
-      const reqGap = Math.max(12, Math.round(minGap * 0.72));
-      const gapW = Math.max(12, Math.min(Math.round(blockW * 0.32), Math.max(reqGap, Math.round(blockW - natW))));
+      const minGap = Math.max(8, Math.round(texH * 0.08));
+      const maxMicroGap = Math.max(10, Math.round(texH * 0.14));
+      const gapW = Math.max(minGap, Math.min(maxMicroGap, Math.max(minGap, Math.round(blockW - natW * 0.96))));
       const drawW = Math.max(16, blockW - gapW);
       const drawH = Math.max(16, bh * scaleY);
-      const dx = Math.max(0, Math.floor(gapW * 0.4));
+      const dx = Math.max(2, Math.floor(gapW * 0.25));
       const dy = (texH - drawH) * 0.5;
       hctx.imageSmoothingEnabled = true;
       hctx.imageSmoothingQuality = "high";
@@ -1825,8 +1837,9 @@
 
         let cr, cg, cb, gray;
         if (isColor) {
-          [cr, cg, cb] = boostRGB(r0, g0, b0, s.brightnessBoost, s.colorGamma, s.saturationBoost);
-          gray = Math.max(cr, cg, cb);
+          const brgb = boostRGB(r0, g0, b0, s.brightnessBoost, s.colorGamma, s.saturationBoost);
+          cr = brgb[0]; cg = brgb[1]; cb = brgb[2];
+          gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
         } else {
           const rf = (0.299 * r0 + 0.587 * g0 + 0.114 * b0) / 255.0;
           gray = Math.min(245, Math.max(0, Math.round(Math.pow(rf, 1.15) * 245)));
@@ -2382,21 +2395,34 @@
       sy = Math.max(0, Math.min(Math.max(0, fh - sh), state.panY));
     }
 
+    const s = state.settings;
     const draggingFast = Boolean(state.activeSlider || !state.isImage);
-    const maxSample = state.settings.visionMode
+    const maxSample = s.visionMode
       ? (draggingFast ? PERF.sampleVisionFast : PERF.sampleVisionStill)
       : (draggingFast ? PERF.sampleDirectFast : PERF.sampleDirectStill);
     const sc = Math.min(1.0, maxSample / Math.max(fit.w, fit.h, 1));
     const procW = Math.max(8, Math.round(fit.w * sc));
     const procH = Math.max(8, Math.round(fit.h * sc));
 
-    workCanvas.width = procW;
-    workCanvas.height = procH;
-    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
-    wctx.imageSmoothingEnabled = state.zoom < 4.0;
-    wctx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, procW, procH);
-    const rawData = wctx.getImageData(0, 0, procW, procH);
-    const procData = processPixels(rawData);
+    const pKey = state.isImage
+      ? `${state.rotVersion || 0}:${procW}x${procH}:${sx.toFixed(2)}:${sy.toFixed(2)}:${sw.toFixed(2)}:${sh.toFixed(2)}:${s.grayscale ? 1 : 0}:${s.brightness}:${s.contrast.toFixed(2)}:${s.sharpness.toFixed(2)}:${s.clarity.toFixed(2)}`
+      : "";
+    let procData;
+    if (pKey && procCache.key === pKey && procCache.data) {
+      procData = procCache.data;
+    } else {
+      workCanvas.width = procW;
+      workCanvas.height = procH;
+      const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+      wctx.imageSmoothingEnabled = state.zoom < 4.0;
+      wctx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, procW, procH);
+      const rawData = wctx.getImageData(0, 0, procW, procH);
+      procData = processPixels(rawData);
+      if (pKey) {
+        procCache.key = pKey;
+        procCache.data = procData;
+      }
+    }
 
     if (state.analysisDirty && state.tab === "analysis") {
       updateAnalysis(procData);
@@ -2748,6 +2774,9 @@
         state.settings.visionFontSize = DEFAULTS.visionFontSize;
         state.statusText = `Custom Pixel Shape applied (${DEFAULTS.visionFontSize}pt): ${state.settings.customPixelChars}`;
       }
+    }
+    if (el.inputCustomShape && isMobileLayout()) {
+      el.inputCustomShape.blur();
     }
     visionFlashCache.key = "";
     state.mediaCacheDirty = true;
