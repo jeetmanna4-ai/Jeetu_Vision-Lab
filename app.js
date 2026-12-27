@@ -938,21 +938,8 @@
     return segs.filter(t => t.trim().length > 0).slice(0, 48);
   }
 
-  function isEmojiToken(tok) {
-    if (!tok) return false;
-    if (tok.includes("\ufe0f") || tok.includes("\u200d")) return true;
-    for (const ch of tok) {
-      const cp = ch.codePointAt(0) || 0;
-      if (cp >= 0x1f000 || cp === 0x2b50 || cp === 0x2764 || cp === 0x2728 || cp === 0x26a1 || cp === 0x2600 || cp === 0x2615) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function hasWideOrEmojiToken(tokens) {
     for (const tok of tokens) {
-      if (isEmojiToken(tok)) return true;
       for (const ch of tok) {
         const cp = ch.codePointAt(0) || 0;
         if (cp >= 0x2000) return true;
@@ -961,15 +948,9 @@
     return false;
   }
 
-  function hasColorEmojiToken(tokens) {
-    return tokens.some(isEmojiToken);
-  }
-
   function getGlyphAtlas(fontSize, customTokens = null) {
     const hasCustom = Boolean(customTokens && customTokens.length > 0);
-    const hasEmoji = hasCustom && hasColorEmojiToken(customTokens);
-    const effFontSize = hasEmoji ? Math.min(96, Math.max(20, Math.round(fontSize * 3.0))) : fontSize;
-    const cacheKey = hasCustom ? `${effFontSize}:${customTokens.join("\u0001")}` : `default:${fontSize}`;
+    const cacheKey = hasCustom ? `${fontSize}:${customTokens.join("\u0001")}` : `default:${fontSize}`;
     if (glyphAtlasCache.has(cacheKey)) return glyphAtlasCache.get(cacheKey);
 
     if (!hasCustom) {
@@ -979,7 +960,6 @@
       const ch = Math.max(4, Math.ceil(fontSize * 1.15));
 
       const masks = [];
-      const sprites = [];
       const gc = document.createElement("canvas");
       gc.width = cw;
       gc.height = ch;
@@ -998,20 +978,19 @@
         const alpha = new Uint8Array(cw * ch);
         for (let p = 0; p < cw * ch; p++) alpha[p] = d[p * 4];
         masks.push(alpha);
-        sprites.push({ isColor: false, alpha, rgba: null });
       }
 
-      const entry = { cw, ch, masks, sprites };
+      const entry = { cw, ch, masks };
       glyphAtlasCache.set(cacheKey, entry);
       return entry;
     }
 
-    // Custom characters, letters, geometric symbols, and full-color Unicode emojis
-    const ch = Math.max(6, Math.ceil(effFontSize * 1.18));
+    // Custom characters, numbers, symbols, or emojis: crisp tight-bounded proportional silhouette masks
+    const ch = Math.max(6, Math.ceil(fontSize * 1.18));
     const wideMode = hasWideOrEmojiToken(customTokens);
-    const cw = wideMode ? ch : Math.max(5, Math.ceil(effFontSize * 0.80));
-    const hiFont = Math.max(40, Math.round(ch * 3.0));
-    const tmpSize = Math.max(96, hiFont * 2);
+    const cw = wideMode ? ch : Math.max(5, Math.ceil(fontSize * 0.80));
+    const hiFont = Math.max(18, Math.round(ch * 2.4));
+    const tmpSize = hiFont * 2;
     const tmpCanvas = document.createElement("canvas");
     tmpCanvas.width = tmpSize;
     tmpCanvas.height = tmpSize;
@@ -1022,20 +1001,14 @@
     const gctx = gc.getContext("2d", { willReadFrequently: true });
 
     const masks = [];
-    const sprites = [];
-    const seenSprites = new Map();
+    const seenMasks = new Map();
     for (const tok of customTokens) {
-      if (seenSprites.has(tok)) {
-        const sp = seenSprites.get(tok);
-        masks.push(sp.alpha);
-        sprites.push(sp);
+      if (seenMasks.has(tok)) {
+        masks.push(seenMasks.get(tok));
         continue;
       }
       tctx.clearRect(0, 0, tmpSize, tmpSize);
-      const tokIsEmoji = isEmojiToken(tok);
-      tctx.font = tokIsEmoji
-        ? `${hiFont}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Symbol", sans-serif`
-        : `bold ${hiFont}px "Segoe UI Symbol", Consolas, "Courier New", "Segoe UI", sans-serif`;
+      tctx.font = `bold ${hiFont}px "Segoe UI Emoji", "Segoe UI Symbol", "Apple Color Emoji", "Noto Color Emoji", Consolas, "Courier New", sans-serif`;
       tctx.textAlign = "center";
       tctx.textBaseline = "middle";
       tctx.fillStyle = "#ffffff";
@@ -1043,21 +1016,19 @@
 
       const td = tctx.getImageData(0, 0, tmpSize, tmpSize).data;
       let minX = tmpSize, minY = tmpSize, maxX = -1, maxY = -1;
-      let maxDiff = 0, minLum = 255;
+      let maxLum = 0, minLum = 255;
       for (let y = 0; y < tmpSize; y++) {
         for (let x = 0; x < tmpSize; x++) {
           const p = (y * tmpSize + x) * 4;
           const a = td[p + 3];
-          if (a > 14) {
+          if (a > 16) {
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
             if (y > maxY) maxY = y;
-            if (a > 160) {
-              const r = td[p], g = td[p + 1], b = td[p + 2];
-              const diff = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
-              if (diff > maxDiff) maxDiff = diff;
-              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (a > 180) {
+              const lum = 0.299 * td[p] + 0.587 * td[p + 1] + 0.114 * td[p + 2];
+              if (lum > maxLum) maxLum = lum;
               if (lum < minLum) minLum = lum;
             }
           }
@@ -1065,16 +1036,11 @@
       }
 
       const alpha = new Uint8Array(cw * ch);
-      const isColor = tokIsEmoji || maxDiff > 12 || minLum < 195;
-      const rgba = isColor ? new Uint8Array(cw * ch * 4) : null;
-      const shadeFP = isColor ? new Uint16Array(cw * ch) : null;
-      const featW = isColor ? new Uint16Array(cw * ch) : null;
-
       if (maxX >= minX && maxY >= minY) {
         const bw = maxX - minX + 1;
         const bh = maxY - minY + 1;
-        const padX = Math.max(0.4, cw * 0.06);
-        const padY = Math.max(0.4, ch * 0.06);
+        const padX = Math.max(0.4, cw * 0.08);
+        const padY = Math.max(0.4, ch * 0.08);
         const scale = Math.min((cw - padX * 2) / bw, (ch - padY * 2) / bh);
         const dw = Math.max(1, bw * scale);
         const dh = Math.max(1, bh * scale);
@@ -1083,90 +1049,27 @@
 
         gctx.clearRect(0, 0, cw, ch);
         gctx.imageSmoothingEnabled = true;
-        gctx.imageSmoothingQuality = "high";
         gctx.drawImage(tmpCanvas, minX, minY, bw, bh, dx, dy, dw, dh);
         const gd = gctx.getImageData(0, 0, cw, ch).data;
-
-        const rOp = [];
-        const gOp = [];
-        const bOp = [];
+        const hasDarkInterior = (maxLum > 85 && minLum < 45);
         for (let p = 0; p < cw * ch; p++) {
           const p4 = p * 4;
           const a = gd[p4 + 3];
-          alpha[p] = a;
-          if (rgba) {
-            rgba[p4] = gd[p4];
-            rgba[p4 + 1] = gd[p4 + 1];
-            rgba[p4 + 2] = gd[p4 + 2];
-            rgba[p4 + 3] = a;
-            if (a > 160) {
-              rOp.push(gd[p4]);
-              gOp.push(gd[p4 + 1]);
-              bOp.push(gd[p4 + 2]);
-            }
-          }
-        }
-        if (rgba && shadeFP && featW) {
-          let mr = 255, mg = 255, mb = 255;
-          if (rOp.length > 0) {
-            rOp.sort((x, y) => x - y);
-            gOp.sort((x, y) => x - y);
-            bOp.sort((x, y) => x - y);
-            const mid = rOp.length >> 1;
-            mr = rOp[mid];
-            mg = gOp[mid];
-            mb = bOp[mid];
-          }
-          const mLuma = (0.299 * mr + 0.587 * mg + 0.114 * mb) / 255.0;
-          for (let p = 0; p < cw * ch; p++) {
-            const p4 = p * 4;
-            const ea = rgba[p4 + 3];
-            if (ea === 0) {
-              shadeFP[p] = 256;
-              featW[p] = 0;
-              continue;
-            }
-            const er = rgba[p4];
-            const eg = rgba[p4 + 1];
-            const eb = rgba[p4 + 2];
-            const eLuma = (0.299 * er + 0.587 * eg + 0.114 * eb) / 255.0;
-            const eVal = Math.max(er, eg, eb) / 255.0;
-            const chroma = (Math.max(er, eg, eb) - Math.min(er, eg, eb)) / 255.0;
-            const delta = Math.max(Math.abs(er - mr), Math.abs(eg - mg), Math.abs(eb - mb)) / 255.0;
-
-            let shade = 1.0;
-            let fw = 0.08;
-            if (eLuma < 0.34 && eVal < 0.50 && eLuma < Math.max(0.28, mLuma * 0.72)) {
-              // Dark features (eyes, eyebrows, mouth, sunglasses, whiskers)
-              const darkDepth = Math.min(1.0, (0.34 - eLuma) / 0.28);
-              shade = 1.0 - 0.80 * darkDepth;
-              fw = Math.min(0.68, 0.26 + 0.42 * darkDepth);
-            } else if (eLuma > 0.84 && chroma < 0.22) {
-              // Bright specular highlights, teeth, sclera
-              shade = 1.0;
-              fw = Math.min(0.60, 0.34 + 0.26 * delta);
-            } else if (delta >= 0.16) {
-              // Distinctive colored emoji details (blue tears, heart eyes, pink nose, inner flame)
-              const accT = Math.min(1.0, (delta - 0.16) / 0.45);
-              shade = 0.96;
-              fw = 0.14 + 0.48 * accT;
-            } else if (eLuma < mLuma * 0.74) {
-              // Subtle shaded rim on solid-color emojis (hearts, flames)
-              shade = 0.76;
-              fw = 0.14;
-            }
-            shadeFP[p] = Math.max(40, Math.min(256, Math.round(shade * 256)));
-            featW[p] = Math.max(0, Math.min(200, Math.round(fw * 256)));
+          if (a === 0) {
+            alpha[p] = 0;
+          } else if (hasDarkInterior) {
+            const lum = 0.299 * gd[p4] + 0.587 * gd[p4 + 1] + 0.114 * gd[p4 + 2];
+            alpha[p] = Math.min(255, Math.round(a * (0.32 + 0.68 * Math.min(1, lum / Math.max(1, maxLum)))));
+          } else {
+            alpha[p] = a;
           }
         }
       }
-      const sp = { isColor, alpha, rgba, shadeFP, featW };
-      seenSprites.set(tok, sp);
+      seenMasks.set(tok, alpha);
       masks.push(alpha);
-      sprites.push(sp);
     }
 
-    const entry = { cw, ch, masks, sprites };
+    const entry = { cw, ch, masks };
     if (glyphAtlasCache.size > 80) glyphAtlasCache.clear();
     glyphAtlasCache.set(cacheKey, entry);
     return entry;
@@ -1211,7 +1114,7 @@
   }
 
   function applyFlashToVisionBuffer(vc, nowMs) {
-    const { cols, rows, cw, ch, outW, outH, masks, charIdx, basePixels, outPixels, isColor } = vc;
+    const { cols, rows, cw, ch, outW, outH, masks, charIdx, baseRGB, basePixels, outPixels, isColor } = vc;
     outPixels.set(basePixels);
     const s = state.settings;
     if (!s.flashEnabled || s.flashIntensity <= 0.005 || s.flashOpacity <= 0.005) return;
@@ -1221,9 +1124,6 @@
     const invRows = 1.0 / Math.max(1, rows);
     const brightFactor = 0.75 * s.flashBrightness;
     const opacFactor = 0.68 * s.flashOpacity;
-    const tR = isColor ? 232 : 255;
-    const tG = isColor ? 247 : 255;
-    const tB = 255;
 
     for (let ry = 0; ry < rows; ry++) {
       const v = (ry + 0.5) * invRows;
@@ -1231,13 +1131,28 @@
       for (let cx = 0; cx < cols; cx++) {
         const ci = ry * cols + cx;
         const cId = charIdx[ci];
-        if (cId === 255) continue;
+        if (cId === 255) continue; // Keep empty/space cells untouched
         const u = (cx + 0.5) * invCols;
         const flash = computeLetterFlash(u, v, tSec, s);
         if (flash <= 0.015) continue;
 
-        const mixBase = Math.min(1.0, flash * opacFactor);
+        const r3 = ci * 3;
+        const cr = baseRGB[r3];
+        const cg = baseRGB[r3 + 1];
+        const cb = baseRGB[r3 + 2];
+
+        const mix = Math.min(1.0, flash * opacFactor);
         const gain = 1.0 + flash * brightFactor;
+        let fr, fg, fb;
+        if (isColor) {
+          fr = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 232 * mix));
+          fg = Math.min(255, Math.round(cg * gain * (1.0 - mix) + 247 * mix));
+          fb = Math.min(255, Math.round(cb * gain * (1.0 - mix) + 255 * mix));
+        } else {
+          const lumF = Math.min(255, Math.round(cr * gain * (1.0 - mix) + 255 * mix));
+          fr = fg = fb = lumF;
+        }
+
         const mask = masks[cId];
         const baseX = cx * cw;
         for (let my = 0; my < ch; my++) {
@@ -1247,11 +1162,9 @@
             const m = mask[mRow + mx];
             if (m > 0) {
               const di = dstRow + mx * 4;
-              const mix = mixBase * (m / 255.0);
-              const keep = 1.0 - mix;
-              outPixels[di] = Math.min(255, Math.round(basePixels[di] * gain * keep + tR * mix));
-              outPixels[di + 1] = Math.min(255, Math.round(basePixels[di + 1] * gain * keep + tG * mix));
-              outPixels[di + 2] = Math.min(255, Math.round(basePixels[di + 2] * gain * keep + tB * mix));
+              outPixels[di] = (fr * m) >> 8;
+              outPixels[di + 1] = (fg * m) >> 8;
+              outPixels[di + 2] = (fb * m) >> 8;
             }
           }
         }
@@ -1267,31 +1180,29 @@
       : Math.min(72, Math.max(4, Math.round(s.visionFontSize * Math.pow(Math.max(1.0, state.zoom), 0.42))));
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
     const isCustom = customTokens.length > 0;
-    const { cw, ch, masks, sprites } = getGlyphAtlas(fontSize, customTokens);
-    const hasAnyColorEmoji = isCustom && sprites.some((sp) => sp.isColor && sp.rgba);
-    const cols = forceCols != null && !hasColorEmojiToken(customTokens)
+    const { cw, ch, masks } = getGlyphAtlas(fontSize, customTokens);
+    const cols = forceCols != null
       ? Math.max(16, Math.min(240, Math.round(forceCols)))
-      : Math.max(6, Math.floor(targetW / cw));
-    const rows = forceCols != null && !hasColorEmojiToken(customTokens)
+      : Math.max(8, Math.floor(targetW / cw));
+    const rows = forceCols != null
       ? Math.max(8, Math.round((cols * procImageData.height * cw) / Math.max(1, procImageData.width * ch)))
-      : Math.max(4, Math.floor(targetH / ch));
+      : Math.max(8, Math.floor(targetH / ch));
 
+    const gridW = cols;
+    const gridH = rows;
     workCanvas.width = procImageData.width;
     workCanvas.height = procImageData.height;
     workCanvas.getContext("2d").putImageData(procImageData, 0, 0);
 
-    const outW = cols * cw;
-    const outH = rows * ch;
-    const sampleW = hasAnyColorEmoji ? outW : cols;
-    const sampleH = hasAnyColorEmoji ? outH : rows;
-    outCanvas.width = sampleW;
-    outCanvas.height = sampleH;
+    outCanvas.width = gridW;
+    outCanvas.height = gridH;
     const gctx = outCanvas.getContext("2d", { willReadFrequently: true });
     gctx.imageSmoothingEnabled = true;
-    if (hasAnyColorEmoji) gctx.imageSmoothingQuality = "high";
-    gctx.drawImage(workCanvas, 0, 0, sampleW, sampleH);
-    const gridData = gctx.getImageData(0, 0, sampleW, sampleH).data;
+    gctx.drawImage(workCanvas, 0, 0, gridW, gridH);
+    const gridData = gctx.getImageData(0, 0, gridW, gridH).data;
 
+    const outW = cols * cw;
+    const outH = rows * ch;
     visionCanvas.width = outW;
     visionCanvas.height = outH;
     const actx = visionCanvas.getContext("2d");
@@ -1304,28 +1215,17 @@
     const cellCount = rows * cols;
     const charIdxArr = liveFlash ? new Uint8Array(cellCount) : null;
     const baseRGBArr = liveFlash ? new Uint8Array(cellCount * 3) : null;
-    const emojiBriMul = s.brightnessBoost / 1.25;
-    const emojiGamMul = s.colorGamma / 0.82;
-    const emojiSatMul = s.saturationBoost / 1.12;
-    const useNatBoost = Math.abs(emojiBriMul - 1.0) > 0.015 || Math.abs(emojiGamMul - 1.0) > 0.015 || Math.abs(emojiSatMul - 1.0) > 0.015;
 
     for (let ry = 0; ry < rows; ry++) {
-      const baseY = ry * ch;
       for (let cx = 0; cx < cols; cx++) {
         const ci = ry * cols + cx;
-        const baseX = cx * cw;
-        const si = hasAnyColorEmoji
-          ? ((baseY + (ch >> 1)) * outW + baseX + (cw >> 1)) * 4
-          : ci * 4;
+        const si = ci * 4;
         const r0 = gridData[si];
         const g0 = gridData[si + 1];
         const b0 = gridData[si + 2];
 
         let cr, cg, cb, gray;
-        if (hasAnyColorEmoji) {
-          cr = r0; cg = g0; cb = b0;
-          gray = Math.max(r0, g0, b0);
-        } else if (isColor) {
+        if (isColor) {
           [cr, cg, cb] = boostRGB(r0, g0, b0, s.brightnessBoost, s.colorGamma, s.saturationBoost);
           gray = Math.max(cr, cg, cb);
         } else {
@@ -1336,10 +1236,7 @@
 
         let mIdx;
         if (isCustom) {
-          const tokSlot = cx % tokenLen;
-          mIdx = (hasAnyColorEmoji && sprites[tokSlot].isColor)
-            ? tokSlot
-            : (gray <= 6 ? 255 : tokSlot);
+          mIdx = gray <= 6 ? 255 : (cx % tokenLen);
         } else {
           const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
           mIdx = dIdx === 0 ? 255 : dIdx;
@@ -1352,6 +1249,8 @@
           baseRGBArr[ci * 3 + 2] = cb;
         }
 
+        const baseY = ry * ch;
+        const baseX = cx * cw;
         if (mIdx === 255) {
           for (let my = 0; my < ch; my++) {
             const dstRow = ((baseY + my) * outW + baseX) * 4;
@@ -1366,88 +1265,23 @@
           continue;
         }
 
-        const sp = sprites[mIdx];
-        if (sp.isColor && sp.rgba && sp.shadeFP && sp.featW) {
-          const erArr = sp.rgba;
-          const sFPArr = sp.shadeFP;
-          const fWArr = sp.featW;
-          for (let my = 0; my < ch; my++) {
-            const dstRow = ((baseY + my) * outW + baseX) * 4;
-            const pOff = my * cw;
-            for (let mx = 0; mx < cw; mx++) {
-              const p = pOff + mx;
-              const p4 = p * 4;
-              const di = dstRow + mx * 4;
-              const pi = hasAnyColorEmoji ? di : si;
-              let vr = gridData[pi];
-              let vg = gridData[pi + 1];
-              let vb = gridData[pi + 2];
-              if (!isColor) {
-                const gl = Math.round(0.299 * vr + 0.587 * vg + 0.114 * vb);
-                vr = vg = vb = gl;
-              } else if (useNatBoost) {
-                [vr, vg, vb] = boostRGB(vr, vg, vb, emojiBriMul, emojiGamMul, emojiSatMul);
-              }
-              const bgR = (vr * 82) >> 8;
-              const bgG = (vg * 82) >> 8;
-              const bgB = (vb * 82) >> 8;
-              const ea = erArr[p4 + 3];
-              if (ea === 0) {
-                dst[di] = bgR;
-                dst[di + 1] = bgG;
-                dst[di + 2] = bgB;
-              } else {
-                let er = erArr[p4];
-                let eg = erArr[p4 + 1];
-                let eb = erArr[p4 + 2];
-                if (!isColor) {
-                  er = eg = eb = Math.round(0.299 * er + 0.587 * eg + 0.114 * eb);
-                }
-                const vMax = vr > vg ? (vr > vb ? vr : vb) : (vg > vb ? vg : vb);
-                const vBri = vMax >= 115 ? 256 : Math.round((vMax * 256) / 115);
-                const wEff = (fWArr[p] * vBri) >> 8;
-                const keepV = 256 - wEff;
-                const sFP = sFPArr[p];
-                const litR = ((vr * sFP * keepV) >> 16) + ((er * wEff) >> 8);
-                const litG = ((vg * sFP * keepV) >> 16) + ((eg * wEff) >> 8);
-                const litB = ((vb * sFP * keepV) >> 16) + ((eb * wEff) >> 8);
-                if (ea === 255) {
-                  dst[di] = litR > 255 ? 255 : litR;
-                  dst[di + 1] = litG > 255 ? 255 : litG;
-                  dst[di + 2] = litB > 255 ? 255 : litB;
-                } else {
-                  const invA = 255 - ea;
-                  const outR = (litR * ea + bgR * invA) >> 8;
-                  const outG = (litG * ea + bgG * invA) >> 8;
-                  const outB = (litB * ea + bgB * invA) >> 8;
-                  dst[di] = outR > 255 ? 255 : outR;
-                  dst[di + 1] = outG > 255 ? 255 : outG;
-                  dst[di + 2] = outB > 255 ? 255 : outB;
-                }
-              }
-              dst[di + 3] = 255;
+        const mask = masks[mIdx];
+        for (let my = 0; my < ch; my++) {
+          const dstRow = ((baseY + my) * outW + baseX) * 4;
+          const mRow = my * cw;
+          for (let mx = 0; mx < cw; mx++) {
+            const m = mask[mRow + mx];
+            const di = dstRow + mx * 4;
+            if (m > 0) {
+              dst[di] = (cr * m) >> 8;
+              dst[di + 1] = (cg * m) >> 8;
+              dst[di + 2] = (cb * m) >> 8;
+            } else {
+              dst[di] = 6;
+              dst[di + 1] = 8;
+              dst[di + 2] = 12;
             }
-          }
-        } else {
-          const mask = masks[mIdx];
-          for (let my = 0; my < ch; my++) {
-            const dstRow = ((baseY + my) * outW + baseX) * 4;
-            const mRow = my * cw;
-            for (let mx = 0; mx < cw; mx++) {
-              const m = mask[mRow + mx];
-              const di = dstRow + mx * 4;
-              if (m > 0) {
-                const invM = 255 - m;
-                dst[di] = (cr * m + 6 * invM) >> 8;
-                dst[di + 1] = (cg * m + 8 * invM) >> 8;
-                dst[di + 2] = (cb * m + 12 * invM) >> 8;
-              } else {
-                dst[di] = 6;
-                dst[di + 1] = 8;
-                dst[di + 2] = 12;
-              }
-              dst[di + 3] = 255;
-            }
+            dst[di + 3] = 255;
           }
         }
       }
@@ -2198,20 +2032,17 @@
     dctx.fillRect(0, 0, ew, eh);
 
     const s = state.settings;
-    // Choose crisp glyph size preserving exact full resolution (1080p/4K) and full-color emoji detail
+    // Choose crisp glyph size preserving exact full resolution (1080p/4K) and small character detail
     const customTokens = parseCustomGlyphTokens(s.customPixelChars);
-    const hasEmoji = hasColorEmojiToken(customTokens);
     const minCols = Math.max(s.visionCols, Math.min(340, Math.floor(ew / Math.max(5, s.visionFontSize))));
     const targetCw = Math.max(4, Math.floor(ew / minCols));
     let fontSize = Math.max(6, Math.min(36, Math.round(targetCw / 0.58)));
     let atlas = getGlyphAtlas(fontSize, customTokens);
-    if (!hasEmoji) {
-      while (fontSize > 6 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
-        fontSize--;
-        atlas = getGlyphAtlas(fontSize, customTokens);
-      }
+    while (fontSize > 6 && Math.floor(ew / atlas.cw) < minCols * 0.9) {
+      fontSize--;
+      atlas = getGlyphAtlas(fontSize, customTokens);
     }
-    const cols = Math.max(12, Math.floor(ew / atlas.cw));
+    const cols = Math.max(16, Math.floor(ew / atlas.cw));
     const { canvas: vis, outW, outH } = renderVisionSurface(procData, ew, eh, fontSize, cols, false);
     const dx = Math.floor((ew - outW) / 2);
     const dy = Math.floor((eh - outH) / 2);
