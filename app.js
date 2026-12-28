@@ -182,6 +182,13 @@
     mediaCacheDirty: true,
     cachedFit: null,
     frameEmaMs: 8.0,
+    introAnim: {
+      active: false,
+      startMs: 0,
+      prevStatus: "",
+      dirty: true,
+      fitKey: "",
+    },
   };
 
   // Offscreen canvases for fast proxy processing & Vision engine
@@ -191,12 +198,14 @@
   const outCanvas = document.createElement("canvas");
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
+  const animOrigCanvas = document.createElement("canvas");
   const origCtx = origCanvas.getContext("2d", { willReadFrequently: true });
   const rotCtx = rotCanvas.getContext("2d", { willReadFrequently: true });
   const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
   const outCtx = outCanvas.getContext("2d", { willReadFrequently: true });
   const visionCtx = visionCanvas.getContext("2d");
   const mediaCacheCtx = mediaCacheCanvas.getContext("2d");
+  const animOrigCtx = animOrigCanvas.getContext("2d");
   const glyphAtlasCache = new Map();
   const sliderDom = new Map();
 
@@ -810,6 +819,7 @@
     cleanupMediaUrls();
     state.isMaximized = false;
     state.mode = "upload";
+    state.introAnim.active = false;
     state.filename = "";
     state.srcWidth = 0;
     state.srcHeight = 0;
@@ -836,6 +846,11 @@
     state.videoUserPaused = false;
     state.lastVideoTime = -1;
     state.mediaCacheDirty = true;
+    state.introAnim.active = Boolean(state.settings.visionMode);
+    state.introAnim.startMs = performance.now();
+    state.introAnim.dirty = true;
+    state.introAnim.fitKey = "";
+    animGlStaticKey = "";
 
     if (state.isImage) {
       refreshRotatedCanvas();
@@ -2158,6 +2173,572 @@
     }
   }
 
+  // ---------------- ASCII Character Explosion & Reconstruction Engine ----------------
+  const ANIM_STAGE_1_END = 550;   // Stage 1: Original Image/Video (0 - 550ms)
+  const ANIM_STAGE_2_END = 1200;  // Stage 2: ASCII Conversion (550 - 1200ms)
+  const ANIM_STAGE_3_END = 2450;  // Stage 3: Character Explosion (1200 - 2450ms)
+  const ANIM_STAGE_4_END = 3750;  // Stage 4: Character Collection (2450 - 3750ms)
+  const ANIM_STAGE_5_END = 4200;  // Stage 5: Final Reconstruction (3750 - 4200ms)
+
+  function cellHash01(cx, ry, salt) {
+    let h = (cx * 374761393 + ry * 668265263 + salt * 1442695041) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h = (h ^ (h >>> 16)) >>> 0;
+    return h / 4294967295.0;
+  }
+
+  const animGlCanvas = document.createElement("canvas");
+  let animGl = null;
+  let animGlInitTried = false;
+  let animGlProg = null;
+  let animGlLoc = null;
+  let animGlStaticBuf = null;
+  let animGlDynBuf = null;
+  let animGlAtlasTex = null;
+  let animGlAtlasKey = "";
+  let animGlStaticKey = "";
+  let animGlCellCount = 0;
+  let animGlStaticArr = null;
+  let animGlDynArr = null;
+  let animAtlasCols = 1;
+  let anim2dMasks = null;
+  let anim2dSprites = null;
+  let anim2dCw = 0;
+  let anim2dCh = 0;
+  let anim2dCols = 0;
+  let anim2dRows = 0;
+  let anim2dHomes = null;
+  let anim2dSeeds = null;
+  let anim2dMIdx = null;
+  let anim2dColors = null;
+  let anim2dCharW = 0;
+  let anim2dCharH = 0;
+
+  function initAnimWebGL() {
+    if (animGlInitTried) return Boolean(animGl);
+    animGlInitTried = true;
+    try {
+      animGl = animGlCanvas.getContext("webgl", {
+        alpha: true,
+        premultipliedAlpha: false,
+        antialias: true,
+        depth: false,
+        stencil: false,
+      });
+    } catch (_) {
+      animGl = null;
+    }
+    if (!animGl) return false;
+    const gl = animGl;
+
+    const vsSrc = `
+      attribute vec2 a_corner;
+      attribute vec2 a_home;
+      attribute vec2 a_size;
+      attribute vec4 a_seed;
+      attribute vec2 a_uv;
+      attribute vec4 a_color;
+
+      uniform vec2 u_resolution;
+      uniform vec2 u_center;
+      uniform vec2 u_fitSize;
+      uniform float u_phase;
+      uniform float u_phaseT;
+
+      varying vec2 v_uv;
+      varying vec4 v_color;
+
+      void main() {
+        if (a_color.a <= 0.001) {
+          gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+          v_uv = vec2(0.0);
+          v_color = vec4(0.0);
+          return;
+        }
+
+        vec2 dir = a_home - u_center;
+        float dist = length(dir);
+        vec2 unitDir = dist > 0.001 ? (dir / dist) : vec2(cos(a_seed.x * 6.2831853), sin(a_seed.x * 6.2831853));
+        float jitterAng = (a_seed.x - 0.5) * 1.15;
+        float ca = cos(jitterAng);
+        float sa = sin(jitterAng);
+        vec2 expDir = vec2(unitDir.x * ca - unitDir.y * sa, unitDir.x * sa + unitDir.y * ca);
+
+        float maxReach = max(u_resolution.x, u_resolution.y) * 0.44;
+        float explodeDist = (0.26 * maxReach + dist * 0.85) * (0.65 + 0.80 * a_seed.y);
+        vec2 rawPeak = a_home + expDir * explodeDist;
+        vec2 margin = max(a_size * 0.6, vec2(6.0));
+        vec2 peakPos = clamp(rawPeak, margin, max(margin, u_resolution - margin));
+
+        float halfDiag = max(1.0, length(u_fitSize) * 0.5);
+        float dNorm = clamp(dist / halfDiag, 0.0, 1.0);
+
+        vec2 pos = a_home;
+        float rot = 0.0;
+        float sc = 1.0;
+        float alpha = a_color.a;
+
+        if (u_phase < 0.5) {
+          // Stage 2: ASCII Conversion reveal
+          float startT = a_seed.w * 0.42;
+          float reveal = clamp((u_phaseT - startT) / 0.58, 0.0, 1.0);
+          reveal = reveal * reveal * (3.0 - 2.0 * reveal);
+          sc = 0.82 + 0.18 * reveal;
+          alpha *= reveal;
+        } else if (u_phase < 1.5) {
+          // Stage 3: Character Explosion outward
+          float localT = clamp((u_phaseT - dNorm * 0.14) / 0.86, 0.0, 1.0);
+          float ease = 1.0 - pow(1.0 - localT, 3.2);
+          pos = mix(a_home, peakPos, ease);
+          rot = (a_seed.z - 0.5) * 2.2 * ease;
+          sc = 1.0 + 0.35 * sin(ease * 2.042);
+        } else if (u_phase < 2.5) {
+          // Stage 4: Character Collection back to original coordinates
+          float localT = clamp((u_phaseT - (1.0 - dNorm) * 0.12) / 0.88, 0.0, 1.0);
+          float ease = localT < 0.5
+            ? 4.0 * localT * localT * localT
+            : 1.0 - pow(-2.0 * localT + 2.0, 3.0) * 0.5;
+          vec2 perp = vec2(-expDir.y, expDir.x);
+          float arc = sin(ease * 3.14159265) * explodeDist * 0.14 * (a_seed.x - 0.5);
+          pos = mix(peakPos, a_home, ease) + perp * arc;
+          rot = (a_seed.z - 0.5) * 2.2 * (1.0 - ease);
+          sc = 1.0 + 0.22 * sin((1.0 - ease) * 1.5707963);
+        }
+
+        float cr = cos(rot);
+        float sr = sin(rot);
+        vec2 localOff = a_corner * (a_size * sc);
+        vec2 rotOff = vec2(localOff.x * cr - localOff.y * sr, localOff.x * sr + localOff.y * cr);
+        vec2 finalPx = pos + rotOff;
+
+        vec2 clip = (finalPx / u_resolution) * 2.0 - 1.0;
+        gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+        v_uv = a_uv;
+        v_color = vec4(a_color.rgb, alpha);
+      }
+    `;
+
+    const fsSrc = `
+      precision mediump float;
+      uniform sampler2D u_atlas;
+      varying vec2 v_uv;
+      varying vec4 v_color;
+      void main() {
+        vec4 tex = texture2D(u_atlas, v_uv);
+        float a = tex.a * v_color.a;
+        if (a <= 0.004) discard;
+        gl_FragColor = vec4(v_color.rgb * tex.rgb, a);
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+      animGl = null;
+      return false;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      animGl = null;
+      return false;
+    }
+
+    animGlProg = prog;
+    animGlLoc = {
+      a_corner: gl.getAttribLocation(prog, "a_corner"),
+      a_home: gl.getAttribLocation(prog, "a_home"),
+      a_size: gl.getAttribLocation(prog, "a_size"),
+      a_seed: gl.getAttribLocation(prog, "a_seed"),
+      a_uv: gl.getAttribLocation(prog, "a_uv"),
+      a_color: gl.getAttribLocation(prog, "a_color"),
+      u_resolution: gl.getUniformLocation(prog, "u_resolution"),
+      u_center: gl.getUniformLocation(prog, "u_center"),
+      u_fitSize: gl.getUniformLocation(prog, "u_fitSize"),
+      u_phase: gl.getUniformLocation(prog, "u_phase"),
+      u_phaseT: gl.getUniformLocation(prog, "u_phaseT"),
+      u_atlas: gl.getUniformLocation(prog, "u_atlas"),
+    };
+    animGlStaticBuf = gl.createBuffer();
+    animGlDynBuf = gl.createBuffer();
+    animGlAtlasTex = gl.createTexture();
+    return true;
+  }
+
+  function updateAnimAtlasTexture(masks, cw, ch, atlasKey) {
+    if (!animGl || animGlAtlasKey === atlasKey) return;
+    const gl = animGl;
+    const count = Math.max(1, masks.length);
+    animAtlasCols = count;
+    const texW = count * cw;
+    const texH = ch;
+    const rgba = new Uint8Array(texW * texH * 4);
+    for (let i = 0; i < masks.length; i++) {
+      const m = masks[i];
+      const ox = i * cw;
+      for (let y = 0; y < ch; y++) {
+        const mRow = y * cw;
+        const tRow = (y * texW + ox) * 4;
+        for (let x = 0; x < cw; x++) {
+          const p = tRow + x * 4;
+          rgba[p] = 255;
+          rgba[p + 1] = 255;
+          rgba[p + 2] = 255;
+          rgba[p + 3] = m[mRow + x];
+        }
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, animGlAtlasTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texW, texH, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+    animGlAtlasKey = atlasKey;
+  }
+
+  function syncAnimVisionCells(procImageData, fit) {
+    const s = state.settings;
+    const spec = computeVisionGridSpec(
+      fit.w,
+      fit.h,
+      s.visionFontSize,
+      s.visionCols,
+      1.0,
+      s.customPixelChars,
+      null,
+      null
+    );
+    const { cw, ch, cols, rows, tokens, isCustom } = spec;
+    const { masks, sprites } = getGlyphAtlas(
+      visionFontToEffectivePt(s.visionFontSize),
+      tokens,
+      cw,
+      ch,
+      s.customPixelChars
+    );
+
+    ensureCanvasSize(workCanvas, procImageData.width, procImageData.height);
+    workCtx.putImageData(procImageData, 0, 0);
+    ensureCanvasSize(outCanvas, cols, rows);
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.drawImage(workCanvas, 0, 0, procImageData.width, procImageData.height, 0, 0, cols, rows);
+    const gridData = outCtx.getImageData(0, 0, cols, rows).data;
+
+    const outW = cols * cw;
+    const outH = rows * ch;
+    let scaleX = 1.0, scaleY = 1.0, offsetX = fit.x, offsetY = fit.y;
+    if (outW <= fit.w && outH <= fit.h) {
+      offsetX = fit.x + Math.floor((fit.w - outW) / 2);
+      offsetY = fit.y + Math.floor((fit.h - outH) / 2);
+    } else {
+      scaleX = fit.w / Math.max(1, outW);
+      scaleY = fit.h / Math.max(1, outH);
+    }
+    const charW = cw * scaleX;
+    const charH = ch * scaleY;
+
+    const totalCells = cols * rows;
+    const staticKey = `${cols}x${rows}:${offsetX.toFixed(1)},${offsetY.toFixed(1)}:${charW.toFixed(2)}x${charH.toFixed(2)}`;
+    const useGl = initAnimWebGL();
+
+    if (useGl) {
+      const gl = animGl;
+      const atlasKey = `${cw}x${ch}:${masks.length}:${s.customPixelChars || "DEFAULT"}`;
+      updateAnimAtlasTexture(masks, cw, ch, atlasKey);
+
+      const vertCount = totalCells * 6;
+      if (animGlStaticKey !== staticKey || !animGlStaticArr || animGlStaticArr.length !== vertCount * 10) {
+        animGlStaticArr = new Float32Array(vertCount * 10);
+        const corners = [
+          [-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5],
+          [-0.5, 0.5], [0.5, -0.5], [0.5, 0.5],
+        ];
+        let ptr = 0;
+        for (let ry = 0; ry < rows; ry++) {
+          const hy = offsetY + (ry + 0.5) * charH;
+          for (let cx = 0; cx < cols; cx++) {
+            const hx = offsetX + (cx + 0.5) * charW;
+            const s0 = cellHash01(cx, ry, 1);
+            const s1 = cellHash01(cx, ry, 2);
+            const s2 = cellHash01(cx, ry, 3);
+            const s3 = cellHash01(cx, ry, 4);
+            for (let k = 0; k < 6; k++) {
+              animGlStaticArr[ptr++] = corners[k][0];
+              animGlStaticArr[ptr++] = corners[k][1];
+              animGlStaticArr[ptr++] = hx;
+              animGlStaticArr[ptr++] = hy;
+              animGlStaticArr[ptr++] = charW;
+              animGlStaticArr[ptr++] = charH;
+              animGlStaticArr[ptr++] = s0;
+              animGlStaticArr[ptr++] = s1;
+              animGlStaticArr[ptr++] = s2;
+              animGlStaticArr[ptr++] = s3;
+            }
+          }
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, animGlStaticBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, animGlStaticArr, gl.STATIC_DRAW);
+        animGlStaticKey = staticKey;
+        animGlCellCount = totalCells;
+      }
+
+      if (!animGlDynArr || animGlDynArr.length !== vertCount * 6) {
+        animGlDynArr = new Float32Array(vertCount * 6);
+      }
+
+      const maxIdx = VISION_CHARS.length - 1;
+      const tokenLen = Math.max(1, masks.length);
+      const satBoost = s.saturationBoost;
+      const multLut = getMultLut(s.brightnessBoost, s.colorGamma);
+      const invAtlasCols = 1.0 / Math.max(1, animAtlasCols);
+      const uPad = 0.15 / Math.max(1, animAtlasCols * cw);
+      const vPad = 0.15 / Math.max(1, ch);
+
+      let dPtr = 0;
+      for (let ry = 0; ry < rows; ry++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const si = (ry * cols + cx) * 4;
+          const r0 = gridData[si];
+          const g0 = gridData[si + 1];
+          const b0 = gridData[si + 2];
+          let cr = 0, cg = 0, cb = 0, gray = 0;
+          const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
+          if (maxB > 0) {
+            const mult = multLut[maxB];
+            const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
+            const l = maxB / 255.0;
+            cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
+            cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
+            cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
+            gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
+          }
+
+          let mIdx;
+          if (isCustom) {
+            mIdx = gray <= 6 ? 255 : (cx % tokenLen);
+          } else {
+            const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
+            mIdx = dIdx === 0 ? 255 : dIdx;
+          }
+
+          if (mIdx === 255) {
+            for (let k = 0; k < 6; k++) {
+              animGlDynArr[dPtr++] = 0;
+              animGlDynArr[dPtr++] = 0;
+              animGlDynArr[dPtr++] = 0;
+              animGlDynArr[dPtr++] = 0;
+              animGlDynArr[dPtr++] = 0;
+              animGlDynArr[dPtr++] = 0;
+            }
+          } else {
+            const u0 = mIdx * invAtlasCols + uPad;
+            const u1 = (mIdx + 1) * invAtlasCols - uPad;
+            const v0 = vPad;
+            const v1 = 1.0 - vPad;
+            const rf = cr / 255.0, gf = cg / 255.0, bf = cb / 255.0;
+            const uvs = [
+              [u0, v0], [u1, v0], [u0, v1],
+              [u0, v1], [u1, v0], [u1, v1],
+            ];
+            for (let k = 0; k < 6; k++) {
+              animGlDynArr[dPtr++] = uvs[k][0];
+              animGlDynArr[dPtr++] = uvs[k][1];
+              animGlDynArr[dPtr++] = rf;
+              animGlDynArr[dPtr++] = gf;
+              animGlDynArr[dPtr++] = bf;
+              animGlDynArr[dPtr++] = 1.0;
+            }
+          }
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, animGlDynBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, animGlDynArr, gl.DYNAMIC_DRAW);
+    } else {
+      // 2D Canvas Fallback Data
+      anim2dMasks = masks;
+      anim2dSprites = sprites;
+      anim2dCw = cw;
+      anim2dCh = ch;
+      anim2dCols = cols;
+      anim2dRows = rows;
+      anim2dCharW = charW;
+      anim2dCharH = charH;
+      if (!anim2dHomes || anim2dHomes.length !== totalCells * 2) {
+        anim2dHomes = new Float32Array(totalCells * 2);
+        anim2dSeeds = new Float32Array(totalCells * 4);
+        anim2dMIdx = new Uint8Array(totalCells);
+        anim2dColors = new Uint8Array(totalCells * 3);
+      }
+      const maxIdx = VISION_CHARS.length - 1;
+      const tokenLen = Math.max(1, masks.length);
+      const satBoost = s.saturationBoost;
+      const multLut = getMultLut(s.brightnessBoost, s.colorGamma);
+      for (let ry = 0; ry < rows; ry++) {
+        const hy = offsetY + (ry + 0.5) * charH;
+        for (let cx = 0; cx < cols; cx++) {
+          const idx = ry * cols + cx;
+          anim2dHomes[idx * 2] = offsetX + (cx + 0.5) * charW;
+          anim2dHomes[idx * 2 + 1] = hy;
+          anim2dSeeds[idx * 4] = cellHash01(cx, ry, 1);
+          anim2dSeeds[idx * 4 + 1] = cellHash01(cx, ry, 2);
+          anim2dSeeds[idx * 4 + 2] = cellHash01(cx, ry, 3);
+          anim2dSeeds[idx * 4 + 3] = cellHash01(cx, ry, 4);
+
+          const si = idx * 4;
+          const r0 = gridData[si], g0 = gridData[si + 1], b0 = gridData[si + 2];
+          let cr = 0, cg = 0, cb = 0, gray = 0;
+          const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
+          if (maxB > 0) {
+            const mult = multLut[maxB];
+            const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
+            const l = maxB / 255.0;
+            cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
+            cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
+            cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
+            gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
+          }
+          anim2dColors[idx * 3] = cr;
+          anim2dColors[idx * 3 + 1] = cg;
+          anim2dColors[idx * 3 + 2] = cb;
+          if (isCustom) {
+            anim2dMIdx[idx] = gray <= 6 ? 255 : (cx % tokenLen);
+          } else {
+            const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
+            anim2dMIdx[idx] = dIdx === 0 ? 255 : dIdx;
+          }
+        }
+      }
+    }
+    state.introAnim.dirty = false;
+    state.introAnim.fitKey = `${fit.x},${fit.y},${fit.w},${fit.h}`;
+  }
+
+  function renderAnimCharacters(vctx, cw, ch, fit, phase, phaseT) {
+    if (animGl && animGlProg && animGlCellCount > 0) {
+      const gl = animGl;
+      ensureCanvasSize(animGlCanvas, cw, ch);
+      gl.viewport(0, 0, cw, ch);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+      gl.useProgram(animGlProg);
+      gl.uniform2f(animGlLoc.u_resolution, cw, ch);
+      gl.uniform2f(animGlLoc.u_center, fit.x + fit.w * 0.5, fit.y + fit.h * 0.5);
+      gl.uniform2f(animGlLoc.u_fitSize, fit.w, fit.h);
+      gl.uniform1f(animGlLoc.u_phase, phase);
+      gl.uniform1f(animGlLoc.u_phaseT, phaseT);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, animGlAtlasTex);
+      gl.uniform1i(animGlLoc.u_atlas, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, animGlStaticBuf);
+      const sStride = 10 * 4;
+      gl.enableVertexAttribArray(animGlLoc.a_corner);
+      gl.vertexAttribPointer(animGlLoc.a_corner, 2, gl.FLOAT, false, sStride, 0);
+      gl.enableVertexAttribArray(animGlLoc.a_home);
+      gl.vertexAttribPointer(animGlLoc.a_home, 2, gl.FLOAT, false, sStride, 8);
+      gl.enableVertexAttribArray(animGlLoc.a_size);
+      gl.vertexAttribPointer(animGlLoc.a_size, 2, gl.FLOAT, false, sStride, 16);
+      gl.enableVertexAttribArray(animGlLoc.a_seed);
+      gl.vertexAttribPointer(animGlLoc.a_seed, 4, gl.FLOAT, false, sStride, 24);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, animGlDynBuf);
+      const dStride = 6 * 4;
+      gl.enableVertexAttribArray(animGlLoc.a_uv);
+      gl.vertexAttribPointer(animGlLoc.a_uv, 2, gl.FLOAT, false, dStride, 0);
+      gl.enableVertexAttribArray(animGlLoc.a_color);
+      gl.vertexAttribPointer(animGlLoc.a_color, 4, gl.FLOAT, false, dStride, 8);
+
+      gl.drawArrays(gl.TRIANGLES, 0, animGlCellCount * 6);
+      vctx.drawImage(animGlCanvas, 0, 0);
+      return;
+    }
+
+    // 2D Canvas Fallback if WebGL unavailable
+    if (!anim2dMIdx || !anim2dHomes) return;
+    const total = anim2dCols * anim2dRows;
+    const centerX = fit.x + fit.w * 0.5;
+    const centerY = fit.y + fit.h * 0.5;
+    const halfDiag = Math.max(1.0, Math.hypot(fit.w, fit.h) * 0.5);
+    const maxReach = Math.max(cw, ch) * 0.44;
+    const chars = state.settings.customPixelChars ? parseCustomGlyphTokens(state.settings.customPixelChars) : VISION_CHARS;
+    vctx.save();
+    vctx.textAlign = "center";
+    vctx.textBaseline = "middle";
+    vctx.font = `bold ${Math.max(4, Math.round(anim2dCharH * 0.85))}px Consolas, "Courier New", monospace`;
+    for (let i = 0; i < total; i++) {
+      const mIdx = anim2dMIdx[i];
+      if (mIdx === 255) continue;
+      const hx = anim2dHomes[i * 2];
+      const hy = anim2dHomes[i * 2 + 1];
+      const s0 = anim2dSeeds[i * 4];
+      const s1 = anim2dSeeds[i * 4 + 1];
+      const s2 = anim2dSeeds[i * 4 + 2];
+      const s3 = anim2dSeeds[i * 4 + 3];
+      const dx = hx - centerX, dy = hy - centerY;
+      const dist = Math.hypot(dx, dy);
+      const ux = dist > 0.001 ? dx / dist : Math.cos(s0 * Math.PI * 2);
+      const uy = dist > 0.001 ? dy / dist : Math.sin(s0 * Math.PI * 2);
+      const jAng = (s0 - 0.5) * 1.15;
+      const ca = Math.cos(jAng), sa = Math.sin(jAng);
+      const ex = ux * ca - uy * sa, ey = ux * sa + uy * ca;
+      const expDist = (0.26 * maxReach + dist * 0.85) * (0.65 + 0.80 * s1);
+      const px = Math.max(8, Math.min(cw - 8, hx + ex * expDist));
+      const py = Math.max(8, Math.min(ch - 8, hy + ey * expDist));
+      const dNorm = Math.min(1, dist / halfDiag);
+
+      let x = hx, y = hy, rot = 0, sc = 1, alpha = 1;
+      if (phase === 0) {
+        const rev = Math.max(0, Math.min(1, (phaseT - s3 * 0.42) / 0.58));
+        alpha = rev * rev * (3 - 2 * rev);
+        sc = 0.82 + 0.18 * alpha;
+      } else if (phase === 1) {
+        const lt = Math.max(0, Math.min(1, (phaseT - dNorm * 0.14) / 0.86));
+        const ease = 1 - Math.pow(1 - lt, 3.2);
+        x = hx + (px - hx) * ease;
+        y = hy + (py - hy) * ease;
+        rot = (s2 - 0.5) * 2.2 * ease;
+        sc = 1 + 0.35 * Math.sin(ease * 2.042);
+      } else if (phase === 2) {
+        const lt = Math.max(0, Math.min(1, (phaseT - (1 - dNorm) * 0.12) / 0.88));
+        const ease = lt < 0.5 ? 4 * lt * lt * lt : 1 - Math.pow(-2 * lt + 2, 3) * 0.5;
+        const arc = Math.sin(ease * Math.PI) * expDist * 0.14 * (s0 - 0.5);
+        x = px + (hx - px) * ease - ey * arc;
+        y = py + (hy - py) * ease + ex * arc;
+        rot = (s2 - 0.5) * 2.2 * (1 - ease);
+        sc = 1 + 0.22 * Math.sin((1 - ease) * Math.PI * 0.5);
+      }
+      if (alpha <= 0.01) continue;
+      vctx.save();
+      vctx.globalAlpha = alpha;
+      vctx.translate(x, y);
+      if (rot !== 0) vctx.rotate(rot);
+      if (sc !== 1) vctx.scale(sc, sc);
+      vctx.fillStyle = `rgb(${anim2dColors[i * 3]},${anim2dColors[i * 3 + 1]},${anim2dColors[i * 3 + 2]})`;
+      vctx.fillText(chars[mIdx] || "*", 0, 0);
+      vctx.restore();
+    }
+    vctx.restore();
+  }
+
   function updateAnalysis(procImageData) {
     const { data, width, height } = procImageData;
     const n = Math.max(1, width * height);
@@ -2790,6 +3371,11 @@
     mediaCacheCtx.clearRect(0, 0, fit.w, fit.h);
 
     if (state.settings.visionMode) {
+      if (state.introAnim.active) {
+        ensureCanvasSize(animOrigCanvas, procW, procH);
+        animOrigCtx.putImageData(procData, 0, 0);
+        syncAnimVisionCells(procData, fit);
+      }
       const visObj = renderVisionSurface(procData, fit.w, fit.h);
       blitVisionCanvasToMediaCache(fit, visObj);
     } else {
@@ -2909,7 +3495,56 @@
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
 
-    if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+    if (state.introAnim.active && (state.zoom > 1.05 || !state.settings.visionMode)) {
+      state.introAnim.active = false;
+    }
+
+    if (state.introAnim.active && state.settings.visionMode) {
+      const elapsed = Math.max(0, performance.now() - state.introAnim.startMs);
+      if (elapsed >= ANIM_STAGE_5_END) {
+        state.introAnim.active = false;
+        if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+          vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+        }
+      } else {
+        if (state.introAnim.dirty || state.introAnim.fitKey !== `${fit.x},${fit.y},${fit.w},${fit.h}`) {
+          rebuildMediaCache(fit, cw, ch, fw, fh);
+        }
+        if (elapsed < ANIM_STAGE_1_END) {
+          if (animOrigCanvas.width > 0 && animOrigCanvas.height > 0) {
+            vctx.imageSmoothingEnabled = true;
+            vctx.drawImage(animOrigCanvas, 0, 0, animOrigCanvas.width, animOrigCanvas.height, fit.x, fit.y, fit.w, fit.h);
+          }
+        } else if (elapsed < ANIM_STAGE_2_END) {
+          const t2 = (elapsed - ANIM_STAGE_1_END) / (ANIM_STAGE_2_END - ANIM_STAGE_1_END);
+          const origAlpha = Math.max(0, 1.0 - t2 * 1.15);
+          if (origAlpha > 0.005 && animOrigCanvas.width > 0 && animOrigCanvas.height > 0) {
+            vctx.save();
+            vctx.globalAlpha = origAlpha;
+            vctx.imageSmoothingEnabled = true;
+            vctx.drawImage(animOrigCanvas, 0, 0, animOrigCanvas.width, animOrigCanvas.height, fit.x, fit.y, fit.w, fit.h);
+            vctx.restore();
+          }
+          renderAnimCharacters(vctx, cw, ch, fit, 0, t2);
+        } else if (elapsed < ANIM_STAGE_3_END) {
+          const t3 = (elapsed - ANIM_STAGE_2_END) / (ANIM_STAGE_3_END - ANIM_STAGE_2_END);
+          renderAnimCharacters(vctx, cw, ch, fit, 1, t3);
+        } else if (elapsed < ANIM_STAGE_4_END) {
+          const t4 = (elapsed - ANIM_STAGE_3_END) / (ANIM_STAGE_4_END - ANIM_STAGE_3_END);
+          renderAnimCharacters(vctx, cw, ch, fit, 2, t4);
+        } else {
+          const t5 = (elapsed - ANIM_STAGE_4_END) / (ANIM_STAGE_5_END - ANIM_STAGE_4_END);
+          renderAnimCharacters(vctx, cw, ch, fit, 3, t5);
+          if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+            vctx.save();
+            vctx.globalAlpha = Math.min(1, Math.max(0, t5));
+            vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
+            vctx.restore();
+          }
+        }
+        renderQueued = true;
+      }
+    } else if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
       vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
     }
 
@@ -2917,7 +3552,7 @@
     const dt = performance.now() - tStart;
     state.frameEmaMs = state.frameEmaMs * 0.9 + dt * 0.1;
     const settledNeedStillPass = wasZoomAnimating && !zoomAnimating;
-    return Boolean(videoPlaying || zoomAnimating || settledNeedStillPass || renderQueued || state.lastHighResForce);
+    return Boolean(state.introAnim.active || videoPlaying || zoomAnimating || settledNeedStillPass || renderQueued || state.lastHighResForce);
   }
 
   function renderTick() {
