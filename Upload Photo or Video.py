@@ -3,11 +3,17 @@ import math
 import os
 import queue
 import re
+import stat
 import sys
+import tempfile
 import threading
 import time
-import tkinter as tk
-from tkinter import filedialog
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except ImportError:
+    tk = None
+    filedialog = None
 import unicodedata
 import cv2
 import numpy as np
@@ -17,6 +23,10 @@ import pygame
 MAX_MEDIA_FILE_BYTES = 512 * 1024 * 1024
 MAX_IMAGE_DIM = 16384
 MAX_IMAGE_PIXELS = 89_478_485
+MAX_VIDEO_DIM = 8192
+MAX_VIDEO_PIXELS = 33_177_600
+MAX_GRAPHEME_CODEPOINTS = 12
+MAX_CUSTOM_TOKENS = 48
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 # Enable crisp DPI rendering on Windows 11 where supported
@@ -74,27 +84,27 @@ LEFT_SIDEBAR_W = 212
 RIGHT_SIDEBAR_W = 300
 CONTROL_BAR_H = 52
 
-# Pure Pitch-Black Aesthetic Studio Palette
-COL_BG = (0, 0, 0)               # #000000
-COL_PANEL = (10, 10, 13)         # #0A0A0D
-COL_CARD = (20, 20, 25)          # #141419
-COL_CARD_HOVER = (34, 34, 42)    # #22222A
-COL_BORDER = (44, 44, 52)
-COL_BORDER_LIGHT = (76, 76, 88)
-COL_GLASS_RIM = (212, 216, 224)
-COL_ACCENT = (14, 165, 233)
-COL_ACCENT_HOVER = (56, 189, 248)
-COL_ACCENT_SOFT = (18, 30, 46)
-COL_INDIGO = (56, 189, 248)
-COL_GREEN = (16, 185, 129)
-COL_GREEN_SOFT = (14, 42, 34)
-COL_AMBER = (245, 158, 11)
-COL_RED = (244, 63, 94)
-COL_RED_SOFT = (54, 18, 28)
-COL_TEXT = (250, 250, 252)       # #FAFAFC
-COL_TEXT_MUTED = (180, 184, 194)
-COL_TEXT_DIM = (118, 122, 134)
-COL_TRACK = (46, 46, 56)
+# Dark Vintage Espresso & Antique Brass Studio Palette
+COL_BG = (12, 10, 8)               # #0C0A08
+COL_PANEL = (21, 17, 13)           # #15110D
+COL_CARD = (36, 30, 24)            # #241E18
+COL_CARD_HOVER = (50, 41, 32)      # #322920
+COL_BORDER = (66, 55, 42)
+COL_BORDER_LIGHT = (104, 86, 63)
+COL_GLASS_RIM = (232, 212, 178)
+COL_ACCENT = (184, 137, 64)        # Burnished Brass
+COL_ACCENT_HOVER = (212, 168, 93)  # Antique Champagne Gold
+COL_ACCENT_SOFT = (46, 35, 22)
+COL_INDIGO = (138, 94, 32)         # Deep Bronze
+COL_GREEN = (93, 143, 114)         # Heritage Sage
+COL_GREEN_SOFT = (28, 46, 35)
+COL_AMBER = (212, 168, 93)
+COL_RED = (184, 67, 62)            # Aged Burgundy
+COL_RED_SOFT = (66, 24, 22)
+COL_TEXT = (242, 234, 220)         # #F2EADC Archival Parchment
+COL_TEXT_MUTED = (191, 178, 157)   # #BFB29D Aged Linen
+COL_TEXT_DIM = (140, 126, 104)     # #8C7E68 Muted Umber
+COL_TRACK = (68, 57, 45)           # Dark Bronze Track
 
 
 # ===========================================================================
@@ -103,24 +113,31 @@ COL_TRACK = (46, 46, 56)
 
 def choose_media_file(initial_dir=None):
     """Open a native file picker dialog so the user can select an image or video."""
+    if tk is None or filedialog is None:
+        return ""
     root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    file_path = filedialog.askopenfilename(
-        title="Upload Image or Video",
-        initialdir=initial_dir or os.getcwd(),
-        filetypes=[
-            (
-                "Images & Videos",
-                "*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.tif *.mp4 *.avi *.mov *.mkv *.webm",
-            ),
-            ("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.tif"),
-            ("Videos", "*.mp4 *.avi *.mov *.mkv *.webm"),
-            ("All Files", "*.*"),
-        ],
-    )
-    root.destroy()
-    return file_path
+    try:
+        root.withdraw()
+        root.attributes("-topmost", True)
+        file_path = filedialog.askopenfilename(
+            title="Upload Image or Video",
+            initialdir=initial_dir or os.getcwd(),
+            filetypes=[
+                (
+                    "Images & Videos",
+                    "*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.tif *.mp4 *.avi *.mov *.mkv *.webm",
+                ),
+                ("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tiff *.tif"),
+                ("Videos", "*.mp4 *.avi *.mov *.mkv *.webm"),
+                ("All Files", "*.*"),
+            ],
+        )
+        return file_path
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
 
 
 def _strip_unsafe_control_chars(raw):
@@ -137,60 +154,148 @@ def _sanitize_download_base(raw):
     return safe or "jeetu_vision"
 
 
+def _format_safe_error(exc, fallback="Operation could not be completed."):
+    """Return a concise, path-redacted error message safe for UI display."""
+    if isinstance(exc, ValueError):
+        msg = _strip_unsafe_control_chars(str(exc)).strip()
+        return msg[:140] if msg else fallback
+    if isinstance(exc, PermissionError):
+        return "Permission denied when accessing the target location."
+    if isinstance(exc, OSError):
+        return "File I/O error occurred while accessing the selected path."
+    return fallback
+
+
+def _has_dangerous_magic_prefix(header_bytes):
+    """Detect executables, scripts, archives, PDFs, SVG, HTML, or XML regardless of file extension."""
+    if not header_bytes or len(header_bytes) < 2:
+        return True
+    if header_bytes[:2] == b"MZ":
+        return True
+    if header_bytes[:4] == b"\x7fELF":
+        return True
+    if header_bytes[:4] in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        return True
+    if header_bytes[:2] == b"#!" or header_bytes[:5] == b"%PDF-" or header_bytes[:4] == b"PK\x03\x04":
+        return True
+
+    trimmed = header_bytes.lstrip(b"\xef\xbb\xbf \t\r\n")[:64].lower()
+    dangerous_prefixes = (
+        b"<svg", b"<?xml", b"<!doctype", b"<html", b"<script",
+        b"<head", b"<body", b"<iframe", b"<object", b"<embed",
+    )
+    return any(trimmed.startswith(p) for p in dangerous_prefixes)
+
+
+def detect_media_signature(header_bytes):
+    """Validate binary magic-byte signatures and return 'image', 'video', or None."""
+    if not header_bytes or len(header_bytes) < 4 or _has_dangerous_magic_prefix(header_bytes):
+        return None
+
+    # Images
+    if header_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image"
+    if header_bytes[:3] == b"\xff\xd8\xff":
+        return "image"
+    if header_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image"
+    if len(header_bytes) >= 12 and header_bytes[:4] == b"RIFF" and header_bytes[8:12] == b"WEBP":
+        return "image"
+    if header_bytes[:2] == b"BM":
+        return "image"
+    if header_bytes[:4] in (b"II*\x00", b"MM\x00*"):
+        return "image"
+
+    # Videos
+    if len(header_bytes) >= 12 and header_bytes[:4] == b"RIFF" and header_bytes[8:12] == b"AVI ":
+        return "video"
+    if header_bytes[:4] == b"\x1a\x45\xdf\xa3":
+        return "video"
+    if len(header_bytes) >= 12 and header_bytes[4:8] == b"ftyp":
+        brand = header_bytes[8:12].lower()
+        if brand in (b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"):
+            return None
+        return "video"
+    if len(header_bytes) >= 8 and header_bytes[4:8] in (b"moov", b"mdat", b"wide", b"free"):
+        return "video"
+    return None
+
+
+def _verify_regular_media_fd(real_path, expected_kind):
+    """Open path safely once via fd, check regular-file status, size bounds, and magic bytes."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    fd = os.open(real_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("Selected path is not a regular file.")
+        if st.st_size <= 0 or st.st_size > MAX_MEDIA_FILE_BYTES:
+            raise ValueError("File is empty or exceeds the 512 MB safety limit.")
+        header = os.read(fd, 4096)
+    finally:
+        os.close(fd)
+
+    sig_kind = detect_media_signature(header)
+    if sig_kind != expected_kind:
+        raise ValueError("File header signature does not match a valid supported media file.")
+
+
 def choose_save_path(default_name, initial_dir=None):
     """Open a native file save dialog for lossless Snapshot PNG output."""
+    if tk is None or filedialog is None:
+        return ""
     root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    safe_base = _sanitize_download_base(default_name)
-    file_path = filedialog.asksaveasfilename(
-        title="Download Snapshot PNG",
-        initialdir=initial_dir or os.getcwd(),
-        initialfile=f"{safe_base}.png",
-        defaultextension=".png",
-        filetypes=[("PNG Lossless (*.png)", "*.png")],
-    )
-    root.destroy()
-    return file_path
+    try:
+        root.withdraw()
+        root.attributes("-topmost", True)
+        safe_base = _sanitize_download_base(default_name)
+        file_path = filedialog.asksaveasfilename(
+            title="Download Snapshot PNG",
+            initialdir=initial_dir or os.getcwd(),
+            initialfile=f"{safe_base}.png",
+            defaultextension=".png",
+            filetypes=[("PNG Lossless (*.png)", "*.png")],
+        )
+        return file_path
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
 
 
 def load_image_upright(media_path):
-    """Load a photo safely within pixel limits and apply EXIF orientation."""
+    """Load a photo safely within strict Pillow pixel limits and apply EXIF orientation."""
     try:
         with Image.open(media_path) as img:
             w, h = img.size
             if w <= 0 or h <= 0 or w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM or (w * h) > MAX_IMAGE_PIXELS:
                 raise ValueError("Image resolution exceeds safe memory bounds (max 16384px / ~89MP).")
-            img = ImageOps.exif_transpose(img)
+            img.load()
+            try:
+                img = ImageOps.exif_transpose(img)
+            except Exception:
+                pass
             rgb = img.convert("RGB")
             return cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
     except ValueError:
         raise
     except Image.DecompressionBombError as exc:
         raise ValueError("Image exceeds safe decompression size limits.") from exc
-    except Exception:
-        frame = cv2.imread(media_path)
-        if frame is not None:
-            fh, fw = frame.shape[:2]
-            if fw <= 0 or fh <= 0 or fw > MAX_IMAGE_DIM or fh > MAX_IMAGE_DIM or (fw * fh) > MAX_IMAGE_PIXELS:
-                raise ValueError("Image resolution exceeds safe memory bounds.")
-        return frame
+    except Exception as exc:
+        raise ValueError("Cannot decode image file safely.") from exc
 
 
 def load_media(media_path):
     """Load an image or video capture safely and return (is_image, frame, cap, fps)."""
     real_path = os.path.realpath(media_path)
-    if not os.path.isfile(real_path):
-        raise ValueError(f"Selected file is not a regular file: {os.path.basename(media_path)}")
-    fsize = os.path.getsize(real_path)
-    if fsize <= 0 or fsize > MAX_MEDIA_FILE_BYTES:
-        raise ValueError("File is empty or exceeds the 512 MB safety limit.")
-
     ext = os.path.splitext(real_path)[1].lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise ValueError(f"Unsupported format '{ext}'. Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV.")
 
     is_image = ext in IMAGE_EXTENSIONS
+    _verify_regular_media_fd(real_path, "image" if is_image else "video")
+
     if is_image:
         frame = load_image_upright(real_path)
         if frame is None:
@@ -201,6 +306,12 @@ def load_media(media_path):
     if not cap.isOpened():
         raise ValueError(f"Cannot open video file: {os.path.basename(media_path)}")
 
+    prop_w = int(round(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0))
+    prop_h = int(round(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0))
+    if prop_w < 0 or prop_h < 0 or prop_w > MAX_VIDEO_DIM or prop_h > MAX_VIDEO_DIM or (prop_w * prop_h) > MAX_VIDEO_PIXELS:
+        cap.release()
+        raise ValueError("Video resolution exceeds safe memory bounds (max 8192px / 8K).")
+
     if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO"):
         cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
 
@@ -209,9 +320,13 @@ def load_media(media_path):
         fps = float(TARGET_VIDEO_FPS)
 
     ret, frame = cap.read()
-    if not ret:
+    if not ret or frame is None:
         cap.release()
         raise ValueError(f"Video contains no readable frames: {os.path.basename(media_path)}")
+    fh, fw = frame.shape[:2]
+    if fw <= 0 or fh <= 0 or fw > MAX_VIDEO_DIM or fh > MAX_VIDEO_DIM or (fw * fh) > MAX_VIDEO_PIXELS:
+        cap.release()
+        raise ValueError("Video frame dimensions exceed safe memory bounds (max 8192px / 8K).")
 
     return False, frame, cap, float(TARGET_VIDEO_FPS)
 
@@ -480,9 +595,36 @@ def _get_hi_res_emoji_sprite(tok, wide_mode, color_mode=True):
 
 
 def _normalize_custom_phrase(raw):
-    """Strip unsafe control characters and collapse whitespace while keeping spaces intact."""
-    cleaned = _strip_unsafe_control_chars(raw)
-    return " ".join(cleaned.strip().split())[:64]
+    """Strip unsafe control characters, bound Zalgo combining-mark floods, and collapse whitespace."""
+    cleaned = " ".join(_strip_unsafe_control_chars(raw).strip().split())
+    if not cleaned:
+        return ""
+    out = []
+    i = 0
+    n = len(cleaned)
+    while i < n and len(out) < MAX_CUSTOM_TOKENS:
+        ch = cleaned[i]
+        tok_chars = [ch]
+        i += 1
+        while i < n:
+            nxt = cleaned[i]
+            cp = ord(nxt)
+            if nxt == "\u200d":
+                if len(tok_chars) < MAX_GRAPHEME_CODEPOINTS - 1:
+                    tok_chars.append(nxt)
+                i += 1
+                if i < n:
+                    if len(tok_chars) < MAX_GRAPHEME_CODEPOINTS:
+                        tok_chars.append(cleaned[i])
+                    i += 1
+            elif cp in (0xFE0E, 0xFE0F, 0x20E3) or (0x1F3FB <= cp <= 0x1F3FF) or unicodedata.category(nxt) in ("Mn", "Mc"):
+                if len(tok_chars) < MAX_GRAPHEME_CODEPOINTS:
+                    tok_chars.append(nxt)
+                i += 1
+            else:
+                break
+        out.append("".join(tok_chars))
+    return "".join(out)[:64]
 
 
 def _is_word_custom_input(raw):
@@ -620,16 +762,24 @@ def _build_word_strip_slices(phrase, cell_w, cell_h):
 
 
 def _get_hi_res_word_block(phrase, slices, cell_w, cell_h):
-    """Build periodically-padded 512px + 128px proportional word strips aligned across `slices`."""
+    """Build periodically-padded high-res + 128px proportional word strips aligned across bounded `slices`."""
     word_str = _normalize_custom_phrase(phrase)
-    key = (slices, cell_w, cell_h, word_str)
+    safe_slices = max(1, min(36, int(round(slices or 1))))
+    key = (safe_slices, cell_w, cell_h, word_str)
     cached = _HI_WORD_CACHE.get(key)
     if cached is not None:
         return cached
 
-    tex_h = 512
-    slice_w = max(64, int(round(tex_h * (cell_w / max(1, cell_h)))))
-    block_w = max(slice_w, slices * slice_w)
+    base_ratio = cell_w / max(1, cell_h)
+    max_block_w = 4096
+    raw_slice_w = max(64, int(round(512 * base_ratio)))
+    tex_h = (
+        max(160, int(512 * (max_block_w / max(1, safe_slices * raw_slice_w))))
+        if (safe_slices * raw_slice_w) > max_block_w
+        else 512
+    )
+    slice_w = max(32, int(round(tex_h * base_ratio)))
+    block_w = min(max_block_w, max(slice_w, safe_slices * slice_w))
     crop = _rasterize_proportional_word_base(word_str, hi_font=int(round(tex_h * 0.90)))
     mask_u8 = np.zeros((tex_h, block_w), dtype=np.uint8)
     if crop is not None:
@@ -654,13 +804,13 @@ def _get_hi_res_word_block(phrase, slices, cell_w, cell_h):
 
     mid_h = 128
     mid_sl_w = max(16, int(round(mid_h * (slice_w / max(1, tex_h)))))
-    mid_bw = max(mid_sl_w, slices * mid_sl_w)
+    mid_bw = max(mid_sl_w, safe_slices * mid_sl_w)
     mid_mask = cv2.resize(mask_u8, (mid_bw, mid_h), interpolation=cv2.INTER_AREA)
     mid_pad = min(8, mid_bw)
     mid_padded = np.concatenate([mid_mask[:, -mid_pad:], mid_mask, mid_mask[:, :mid_pad]], axis=1)
 
-    res = (slices, slice_w, tex_h, block_w, hi_pad, hi_padded, mid_sl_w, mid_h, mid_bw, mid_pad, mid_padded)
-    if len(_HI_WORD_CACHE) > 32:
+    res = (safe_slices, slice_w, tex_h, block_w, hi_pad, hi_padded, mid_sl_w, mid_h, mid_bw, mid_pad, mid_padded)
+    if len(_HI_WORD_CACHE) > 12:
         _HI_WORD_CACHE.clear()
     _HI_WORD_CACHE[key] = res
     return res
@@ -710,8 +860,8 @@ def _compute_deep_world_grid(ref_w, fw, fh, font_pt, vision_cols, custom_raw="",
 
 
 def parse_custom_glyph_tokens(raw):
-    """Split user input into visual grapheme tokens (preserving emojis, VS16, skin tones & ZWJ)."""
-    clean = str(raw or "").strip()
+    """Split user input into visual grapheme tokens while bounding combining-mark Zalgo floods."""
+    clean = _strip_unsafe_control_chars(raw).strip()
     if not clean:
         return []
     tokens = []
@@ -719,25 +869,29 @@ def parse_custom_glyph_tokens(raw):
     n = len(clean)
     while i < n:
         ch = clean[i]
-        tok = ch
+        tok_chars = [ch]
         i += 1
         while i < n:
             nxt = clean[i]
             cp = ord(nxt)
             if nxt == "\u200d":
-                tok += nxt
+                if len(tok_chars) < MAX_GRAPHEME_CODEPOINTS - 1:
+                    tok_chars.append(nxt)
                 i += 1
                 if i < n:
-                    tok += clean[i]
+                    if len(tok_chars) < MAX_GRAPHEME_CODEPOINTS:
+                        tok_chars.append(clean[i])
                     i += 1
             elif cp in (0xFE0E, 0xFE0F, 0x20E3) or (0x1F3FB <= cp <= 0x1F3FF) or unicodedata.category(nxt) in ("Mn", "Mc"):
-                tok += nxt
+                if len(tok_chars) < MAX_GRAPHEME_CODEPOINTS:
+                    tok_chars.append(nxt)
                 i += 1
             else:
                 break
+        tok = "".join(tok_chars)
         if tok.strip():
             tokens.append(tok)
-            if len(tokens) >= 48:
+            if len(tokens) >= MAX_CUSTOM_TOKENS:
                 break
     return tokens
 
@@ -1668,13 +1822,13 @@ def _make_mini_reset_button(size, modified=False, hovered=False):
     bw = max(2, int(round(scale * 1.1)))
 
     if modified:
-        fill = (210, 38, 72, 232) if hovered else (122, 24, 52, 210)
-        border = (253, 164, 175, 255) if hovered else (244, 63, 94, 245)
-        fg = (255, 255, 255) if hovered else (255, 228, 230)
+        fill = (168, 52, 47, 232) if hovered else (116, 36, 33, 214)
+        border = (224, 122, 116, 255) if hovered else (196, 88, 82, 245)
+        fg = (255, 247, 246) if hovered else (247, 220, 217)
     else:
-        fill = (38, 38, 46, 224) if hovered else (24, 24, 30, 210)
-        border = (56, 189, 248, 255) if hovered else (255, 255, 255, 56)
-        fg = (255, 255, 255) if hovered else (228, 228, 231)
+        fill = (54, 44, 34, 226) if hovered else (34, 28, 22, 214)
+        border = (212, 168, 93, 255) if hovered else (214, 186, 140, 62)
+        fg = (255, 250, 240) if hovered else (228, 217, 197)
 
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -1868,14 +2022,22 @@ def render_mixed_ui_surface(text_str, font_size, color):
 
 
 def _get_clipboard_text():
+    if tk is None:
+        return ""
+    root = None
     try:
-        r = tk.Tk()
-        r.withdraw()
-        txt = r.clipboard_get()
-        r.destroy()
+        root = tk.Tk()
+        root.withdraw()
+        txt = root.clipboard_get()
         return str(txt)
     except Exception:
         return ""
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
 
 
 def _make_slider_knob(radius, active=False):
@@ -1890,14 +2052,14 @@ def _make_slider_knob(radius, active=False):
 
     sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     sd = ImageDraw.Draw(sh)
-    sd.ellipse([c - r, c - r + 1.5 * scale, c + r, c + r + 1.5 * scale], fill=(0, 0, 0, 110))
+    sd.ellipse([c - r, c - r + 1.5 * scale, c + r, c + r + 1.5 * scale], fill=(0, 0, 0, 125))
     sh = sh.filter(ImageFilter.GaussianBlur(radius=2.0 * scale))
     img = Image.alpha_composite(img, sh)
 
     d = ImageDraw.Draw(img)
     if active:
         gr = r + 3.5 * scale
-        d.ellipse([c - gr, c - gr, c + gr, c + gr], fill=(*COL_ACCENT, 80))
+        d.ellipse([c - gr, c - gr, c + gr, c + gr], fill=(*COL_ACCENT_HOVER, 82))
 
     d.ellipse([c - r, c - r, c + r, c + r], fill=(*COL_TEXT, 255))
     d.ellipse([c - r, c - r, c + r, c + r], outline=(*COL_ACCENT_HOVER, 255), width=2 * scale)
@@ -1906,13 +2068,18 @@ def _make_slider_knob(radius, active=False):
 
 
 def make_ambient_backdrop(w, h):
-    """Build a pure pitch-black studio backdrop with subtle neutral center depth."""
+    """Build a warm darkroom espresso studio backdrop with subtle amber-umber depth."""
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     xn = x / max(1, w)
     yn = y / max(1, h)
     canvas = np.zeros((h, w, 3), dtype=np.float32)
-    g = np.exp(-(((xn - 0.50) * 1.35) ** 2 + ((yn - 0.45) * 1.45) ** 2) * 3.2)
-    canvas += g[:, :, None] * 14.0
+    canvas[:, :, 0] = 12.0
+    canvas[:, :, 1] = 10.0
+    canvas[:, :, 2] = 8.0
+    g = np.exp(-(((xn - 0.50) * 1.35) ** 2 + ((yn - 0.42) * 1.45) ** 2) * 3.0)
+    canvas[:, :, 0] += g * 18.0
+    canvas[:, :, 1] += g * 13.0
+    canvas[:, :, 2] += g * 8.0
     rgb = np.clip(canvas, 0, 255).astype(np.uint8)
     return pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB").convert()
 
@@ -1922,8 +2089,8 @@ class UIKit:
 
     def __init__(self):
         self.fonts = {
-            "h1": _load_ttf(["segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"], 22),
-            "h2": _load_ttf(["segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"], 16),
+            "h1": _load_ttf(["georgiab.ttf", "georgia.ttf", "segoeuib.ttf", "arialbd.ttf"], 22),
+            "h2": _load_ttf(["georgiab.ttf", "georgia.ttf", "segoeuib.ttf", "arialbd.ttf"], 16),
             "body": _load_ttf(["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"], 13),
             "semi": _load_ttf(["segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"], 13),
             "small": _load_ttf(["seguisb.ttf", "segoeui.ttf", "arialbd.ttf"], 12),
@@ -1946,7 +2113,7 @@ class UIKit:
         }
         self.mini_reset_disabled = self.mini_reset_buttons[(False, False)].copy()
         _dim_ov = pygame.Surface((24, 24), pygame.SRCALPHA)
-        _dim_ov.fill((15, 17, 23, 120))
+        _dim_ov.fill((21, 17, 13, 135))
         self.mini_reset_disabled.blit(_dim_ov, (0, 0))
         self.icons = {}
         for name in ("upload", "tools", "analysis", "changes", "settings", "reset", "rotate", "save", "trash", "pause", "play", "maximize", "restore", "shape"):
@@ -2047,30 +2214,30 @@ class UIKit:
 
 def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hovered=False, enabled=True):
     if not enabled:
-        bg, border, fg = (16, 16, 20, 140), (255, 255, 255, 18), COL_TEXT_DIM
+        bg, border, fg = (24, 20, 16, 155), (214, 186, 140, 22), COL_TEXT_DIM
     elif variant == "primary":
-        bg = (56, 189, 248, 224) if hovered else (2, 132, 199, 220)
-        border = (186, 230, 253, 195) if hovered else (56, 189, 248, 165)
-        fg = (255, 255, 255)
+        bg = (152, 106, 38, 228) if hovered else (118, 80, 26, 224)
+        border = (232, 194, 126, 195) if hovered else (212, 168, 93, 165)
+        fg = (255, 250, 240)
     elif variant == "play_playing":
-        bg = (14, 165, 233, 92) if hovered else (14, 165, 233, 56)
-        border = (125, 211, 252, 205) if hovered else (56, 189, 248, 160)
-        fg = (224, 242, 254)
+        bg = (184, 137, 64, 88) if hovered else (184, 137, 64, 52)
+        border = (232, 194, 126, 205) if hovered else (212, 168, 93, 160)
+        fg = (246, 231, 203)
     elif variant == "play_paused":
-        bg = (16, 185, 129, 102) if hovered else (16, 185, 129, 62)
-        border = (110, 231, 183, 210) if hovered else (52, 211, 153, 165)
-        fg = (209, 250, 229)
+        bg = (93, 143, 114, 104) if hovered else (93, 143, 114, 62)
+        border = (154, 207, 175, 210) if hovered else (124, 179, 146, 165)
+        fg = (228, 242, 234)
     elif variant == "danger":
-        bg = (225, 29, 72, 148) if hovered else (159, 18, 57, 88)
-        border = (253, 164, 175, 195) if hovered else (244, 63, 94, 140)
-        fg = (255, 255, 255) if hovered else (255, 228, 230)
+        bg = (178, 56, 50, 156) if hovered else (136, 40, 36, 94)
+        border = (224, 122, 116, 195) if hovered else (196, 88, 82, 140)
+        fg = (255, 247, 246) if hovered else (247, 220, 217)
     elif variant == "active":
-        bg = (255, 255, 255, 28)
-        border = (255, 255, 255, 88)
-        fg = (255, 255, 255)
+        bg = (184, 137, 64, 44)
+        border = (212, 168, 93, 128)
+        fg = (255, 248, 234)
     else:
-        bg = (34, 34, 42, 210) if hovered else (22, 22, 28, 196)
-        border = (255, 255, 255, 92) if hovered else (255, 255, 255, 36)
+        bg = (50, 41, 32, 214) if hovered else (36, 30, 24, 202)
+        border = (212, 168, 93, 110) if hovered else (214, 186, 140, 44)
         fg = COL_TEXT
 
     ui.glass_rect(screen, rect, 8, bg, border, 1, top_glint=enabled)
@@ -2088,11 +2255,11 @@ def draw_button(screen, ui, rect, label, icon_name=None, variant="default", hove
 
 def draw_toggle_row(screen, ui, rect, label, checked, hovered=False, icon_name=None):
     if checked:
-        bg = (14, 165, 233, 40)
-        border = (56, 189, 248, 138)
+        bg = (184, 137, 64, 42)
+        border = (212, 168, 93, 145)
     else:
-        bg = (34, 34, 42, 198) if hovered else (20, 20, 25, 186)
-        border = (255, 255, 255, 68) if hovered else (255, 255, 255, 32)
+        bg = (50, 41, 32, 202) if hovered else (34, 28, 22, 192)
+        border = (214, 186, 140, 74) if hovered else (214, 186, 140, 38)
     ui.glass_rect(screen, rect, 8, bg, border, 1)
 
     lx = rect.x + 11
@@ -2126,7 +2293,7 @@ def draw_slider(
     btn_sz = 24
     track_w = max(60, area_rect.w - btn_sz - 10)
     track = pygame.Rect(area_rect.x, area_rect.y + 25, track_w, 6)
-    pygame.draw.rect(screen, (32, 37, 50) if disabled else COL_TRACK, track, border_radius=3)
+    pygame.draw.rect(screen, (46, 38, 30) if disabled else COL_TRACK, track, border_radius=3)
 
     target_t = max(0.0, min(1.0, (value - vmin) / max(1e-6, vmax - vmin)))
     t = target_t if visual_t is None else max(0.0, min(1.0, visual_t))
@@ -2153,7 +2320,7 @@ def draw_slider(
 
 
 def draw_histogram(screen, ui, rect, hist_tuple):
-    ui.glass_rect(screen, rect, 9, (4, 4, 6, 210), (255, 255, 255, 34), 1)
+    ui.glass_rect(screen, rect, 9, (9, 7, 6, 220), (214, 186, 140, 42), 1)
     if not hist_tuple:
         return
     r_h, g_h, b_h, l_h = hist_tuple
@@ -2162,7 +2329,7 @@ def draw_histogram(screen, ui, rect, hist_tuple):
     gw = rect.w - pad * 2
     gh = rect.h - pad * 2
     bins = len(l_h)
-    for arr, col in ((r_h, (244, 63, 94)), (g_h, (16, 185, 129)), (b_h, (56, 189, 248)), (l_h, (226, 232, 240))):
+    for arr, col in ((r_h, (217, 107, 90)), (g_h, (104, 168, 126)), (b_h, (108, 155, 210)), (l_h, (239, 228, 207))):
         pts = []
         for i in range(bins):
             x = rect.x + pad + int(round(i / max(1, bins - 1) * gw))
@@ -2389,8 +2556,8 @@ def run_viewer():
     slider_hit_rects = {}
     slider_visual = {}
     clickable_rects = {}
-    credit_font = pygame.font.SysFont("Segoe UI", 12, bold=True)
-    credit_surf = credit_font.render("Designed By Jeetu 2.0", True, (176, 188, 214))
+    credit_font = pygame.font.SysFont("Georgia", 12, bold=True, italic=True)
+    credit_surf = credit_font.render("Designed By Jeetu 2.0", True, (169, 155, 132))
     _def_settings = ProcessingSettings()
     SLIDER_SPEC = {
         "speed": ("playback_speed", 0.5, 3.0, False),
@@ -2499,8 +2666,8 @@ def run_viewer():
             return
         try:
             new_is_img, new_frame, new_cap, new_fps = load_media(path)
-        except ValueError as exc:
-            set_error(str(exc))
+        except (ValueError, OSError) as exc:
+            set_error(_format_safe_error(exc, "Unable to open selected media file."))
             return
 
         if prefetcher is not None:
@@ -2548,9 +2715,22 @@ def run_viewer():
         out_path = choose_save_path(f"{base}_snapshot", initial_dir=init_dir)
         if not out_path:
             return
+        appended_ext = False
         if not out_path.lower().endswith(".png"):
             out_path = os.path.splitext(out_path)[0] + ".png"
+            appended_ext = True
         try:
+            if os.path.islink(out_path):
+                raise ValueError("Refusing to overwrite a symbolic link target.")
+            if appended_ext and os.path.exists(out_path):
+                raise ValueError("Target PNG already exists; select the exact .png filename to overwrite.")
+            parent_dir = os.path.realpath(os.path.dirname(out_path) or os.getcwd())
+            if not os.path.isdir(parent_dir):
+                raise ValueError("Destination folder does not exist.")
+            real_out_path = os.path.join(parent_dir, os.path.basename(out_path))
+            if os.path.islink(real_out_path):
+                raise ValueError("Refusing to overwrite a symbolic link target.")
+
             proc_full = apply_image_processing(raw_frame, settings)
             fh, fw = proc_full.shape[:2]
             target_max = min(3840, max(fw, fh, 1920 if settings.vision_mode else 2560))
@@ -2630,12 +2810,27 @@ def run_viewer():
                     interp_z = cv2.INTER_AREA if (crop_bgr.shape[1] > ew or crop_bgr.shape[0] > eh) else cv2.INTER_LANCZOS4
                     export_bgr = cv2.resize(crop_bgr, (ew, eh), interpolation=interp_z)
 
-            ok = cv2.imwrite(out_path, export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-            if not ok:
-                raise IOError("Failed to write output image.")
-            status_msg = f"SAVED SNAPSHOT PNG ({export_bgr.shape[1]}x{export_bgr.shape[0]}): {os.path.basename(out_path).upper()}"
+            ok, png_buf = cv2.imencode(".png", export_bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            if not ok or png_buf is None:
+                raise IOError("Failed to encode PNG snapshot.")
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=parent_dir, prefix=".jv_snap_", suffix=".png", delete=False) as tf:
+                    tmp_path = tf.name
+                    tf.write(png_buf.tobytes())
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                os.replace(tmp_path, real_out_path)
+            except Exception:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
+            status_msg = f"SAVED SNAPSHOT PNG ({export_bgr.shape[1]}x{export_bgr.shape[0]}): {os.path.basename(real_out_path).upper()}"
         except Exception as exc:
-            set_error(f"Save failed: {exc}")
+            set_error(f"Save failed: {_format_safe_error(exc, 'Unable to save PNG snapshot.')}")
 
     def clamp_pan(px, py, z, fw, fh):
         vw = fw / max(1.0, z)
@@ -3135,8 +3330,9 @@ def run_viewer():
                         if event.key == pygame.K_BACKSPACE:
                             shape_input_text = ""
                     elif getattr(event, "unicode", "") and ord(event.unicode[0]) >= 32 and not (event.mod & pygame.KMOD_CTRL):
-                        if not pygame.event.peek(pygame.TEXTINPUT) and len(shape_input_text) < 48:
-                            shape_input_text += event.unicode
+                        clean_u = _strip_unsafe_control_chars(event.unicode)
+                        if clean_u and not pygame.event.peek(pygame.TEXTINPUT) and len(shape_input_text) < 48:
+                            shape_input_text = (shape_input_text + clean_u)[:48]
                 elif event.key == pygame.K_ESCAPE:
                     if screen_mode == "workspace" and is_maximized:
                         is_maximized = False
@@ -3260,9 +3456,9 @@ def run_viewer():
         slider_hit_rects.clear()
 
         if screen_mode == "upload":
-            # Pure Pitch-Black Studio Top Header
-            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (10, 10, 13, 232), None, 0, top_glint=False)
-            pygame.draw.line(screen, (38, 38, 46), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            # Dark Vintage Espresso Top Header
+            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (21, 17, 13, 238), None, 0, top_glint=False)
+            pygame.draw.line(screen, COL_BORDER, (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
             pygame.draw.circle(screen, COL_ACCENT_HOVER, (22, TOPBAR_H // 2), 4)
             t1 = ui.text("Jeetu Vision Lab", "h2", COL_TEXT)
             t2 = ui.text("Image & Video Analysis Platform", "small", COL_TEXT_MUTED)
@@ -3272,7 +3468,7 @@ def run_viewer():
             card_w = min(860, win_w - 80)
             card_h = min(560, win_h - 120)
             card = pygame.Rect((win_w - card_w) // 2, TOPBAR_H + (win_h - TOPBAR_H - card_h) // 2, card_w, card_h)
-            ui.glass_rect(screen, card, 14, (10, 10, 13, 224), (255, 255, 255, 34), 1)
+            ui.glass_rect(screen, card, 14, (21, 17, 13, 232), (214, 186, 140, 42), 1)
 
             if raw_frame is None:
                 drop_rect = card.inflate(-48, -48)
@@ -3281,23 +3477,23 @@ def run_viewer():
                     screen,
                     drop_rect,
                     12,
-                    (18, 18, 22, 224) if is_hov else (7, 7, 9, 214),
-                    (255, 255, 255, 92) if is_hov else (255, 255, 255, 42),
+                    (28, 22, 17, 230) if is_hov else (15, 12, 9, 220),
+                    (212, 168, 93, 120) if is_hov else (214, 186, 140, 56),
                     1,
                 )
                 clickable_rects["up_drop"] = drop_rect
 
                 cx, cy = drop_rect.centerx, drop_rect.centery - 34
-                ui.glass_rect(screen, pygame.Rect(cx - 42, cy - 42, 84, 84), 42, (24, 24, 30, 225), (255, 255, 255, 64), 1)
+                ui.glass_rect(screen, pygame.Rect(cx - 42, cy - 42, 84, 84), 42, (36, 29, 22, 232), (212, 168, 93, 92), 1)
                 screen.blit(ui.upload_hero, (cx - ui.upload_hero.get_width() // 2, cy - ui.upload_hero.get_height() // 2))
 
                 ht = ui.text("Upload Image or Video for Analysis", "h1", COL_TEXT)
                 st = ui.text("Drag and drop a file anywhere here, or browse your computer", "body", COL_TEXT_MUTED)
-                ft = ui.text("Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV", "small", (212, 212, 216))
+                ft = ui.text("Supported: PNG, JPG, JPEG, WEBP, MP4, AVI, MOV", "small", (223, 210, 188))
                 screen.blit(ht, (cx - ht.get_width() // 2, cy + 54))
                 screen.blit(st, (cx - st.get_width() // 2, cy + 86))
                 pill_r = pygame.Rect(cx - ft.get_width() // 2 - 14, cy + 112, ft.get_width() + 28, 26)
-                ui.glass_rect(screen, pill_r, 13, (22, 22, 28, 228), (255, 255, 255, 36), 1)
+                ui.glass_rect(screen, pill_r, 13, (34, 28, 22, 232), (214, 186, 140, 48), 1)
                 screen.blit(ft, (pill_r.centerx - ft.get_width() // 2, pill_r.centery - ft.get_height() // 2))
 
                 btn_r = pygame.Rect(cx - 88, cy + 150, 176, 38)
@@ -3306,7 +3502,7 @@ def run_viewer():
             else:
                 # Large preview stage with detected type, Remove, Replace, Rotate, and Open Workspace
                 prev_box = pygame.Rect(card.x + 24, card.y + 20, card.w - 48, card.h - 116)
-                ui.glass_rect(screen, prev_box, 10, (0, 0, 0, 238), (255, 255, 255, 32), 1)
+                ui.glass_rect(screen, prev_box, 10, (0, 0, 0, 240), (214, 186, 140, 38), 1)
                 rot_steps = settings.rotation_steps % 4
                 prev_src = rotate_frame(raw_frame, rot_steps) if rot_steps else raw_frame
                 frect = compute_fit_rect(prev_src.shape[1], prev_src.shape[0], prev_box.inflate(-16, -16))
@@ -3355,18 +3551,18 @@ def run_viewer():
             clickable_rects["btn_maximize"] = r_max
 
         else:
-            # --- 3-Pane Pure Black Studio Workspace ---
+            # --- 3-Pane Dark Vintage Espresso & Brass Studio Workspace ---
             # 1. Floating Top Header Bar
-            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (10, 10, 13, 232), None, 0, top_glint=False)
-            pygame.draw.line(screen, (38, 38, 46), (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
+            ui.glass_rect(screen, pygame.Rect(0, 0, win_w, TOPBAR_H), 0, (21, 17, 13, 238), None, 0, top_glint=False)
+            pygame.draw.line(screen, COL_BORDER, (0, TOPBAR_H - 1), (win_w, TOPBAR_H - 1), 1)
             pygame.draw.circle(screen, COL_ACCENT_HOVER, (18, TOPBAR_H // 2), 4)
             brand = ui.text("Jeetu Vision Lab", "h2", COL_TEXT)
             screen.blit(brand, (29, TOPBAR_H // 2 - brand.get_height() // 2))
 
             kind_tag = "IMAGE" if is_image else "VIDEO"
             badge_r = pygame.Rect(brand.get_width() + 40, 13, 52, 22)
-            ui.glass_rect(screen, badge_r, 6, (24, 24, 30, 220), (255, 255, 255, 56), 1)
-            bt = ui.text(kind_tag, "badge", (244, 244, 245))
+            ui.glass_rect(screen, badge_r, 6, (46, 35, 22, 228), (212, 168, 93, 98), 1)
+            bt = ui.text(kind_tag, "badge", (243, 223, 185))
             screen.blit(bt, (badge_r.centerx - bt.get_width() // 2, badge_r.centery - bt.get_height() // 2))
 
             max_fn_w = max(80, win_w - badge_r.right - 28)
@@ -3374,9 +3570,9 @@ def run_viewer():
             fname_surf = ui.text(fname, "semi", COL_TEXT)
             screen.blit(fname_surf, (badge_r.right + 12, TOPBAR_H // 2 - fname_surf.get_height() // 2))
 
-            # 2. Floating Black Left Sidebar
+            # 2. Floating Espresso Left Sidebar
             left_card = pygame.Rect(8, TOPBAR_H + 8, LEFT_SIDEBAR_W - 14, win_h - TOPBAR_H - 16)
-            ui.glass_rect(screen, left_card, 12, (10, 10, 13, 224), (255, 255, 255, 34), 1)
+            ui.glass_rect(screen, left_card, 12, (21, 17, 13, 230), (214, 186, 140, 40), 1)
 
             nav_items = [
                 ("nav_upload", "Upload / Replace", "upload", False),
@@ -3402,9 +3598,9 @@ def run_viewer():
             clickable_rects["nav_remove"] = r_rem_ws
             clickable_rects["nav_reset"] = r_rst_ws
 
-            # 3. Floating Black Right Inspector Card
+            # 3. Floating Espresso Right Inspector Card
             right_card = pygame.Rect(win_w - RIGHT_SIDEBAR_W + 6, TOPBAR_H + 8, RIGHT_SIDEBAR_W - 14, win_h - TOPBAR_H - 42)
-            ui.glass_rect(screen, right_card, 12, (10, 10, 13, 224), (255, 255, 255, 34), 1)
+            ui.glass_rect(screen, right_card, 12, (21, 17, 13, 230), (214, 186, 140, 40), 1)
 
             rx = right_card.x + 12
             rw = right_card.w - 24
@@ -3489,23 +3685,23 @@ def run_viewer():
 
                 # --- Custom Pixel Shape Section ---
                 shape_card = pygame.Rect(rx, cy, rw_t, 126)
-                ui.glass_rect(screen, shape_card, 10, (14, 14, 18, 220), (255, 255, 255, 34), 1)
+                ui.glass_rect(screen, shape_card, 10, (24, 19, 15, 224), (214, 186, 140, 40), 1)
                 sx, sw_in = shape_card.x + 10, shape_card.w - 20
                 sy = shape_card.y + 8
                 sh_ic = ui.icon("shape", COL_ACCENT_HOVER)
                 screen.blit(sh_ic, (sx, sy + 1))
                 screen.blit(ui.text("Custom Pixel Shape", "semi", COL_TEXT), (sx + sh_ic.get_width() + 7, sy))
                 st_txt = settings.custom_pixel_chars if settings.custom_pixel_chars else "Default"
-                st_badge = render_mixed_ui_surface(st_txt, 11, (244, 244, 245) if settings.custom_pixel_chars else COL_TEXT_MUTED)
+                st_badge = render_mixed_ui_surface(st_txt, 11, (243, 223, 185) if settings.custom_pixel_chars else COL_TEXT_MUTED)
                 bw_st = min(92, st_badge.get_width() + 12)
                 b_pill = pygame.Rect(shape_card.right - bw_st - 10, sy - 1, bw_st, 20)
-                ui.glass_rect(screen, b_pill, 5, (32, 32, 40, 220) if settings.custom_pixel_chars else (24, 24, 30, 190), (255, 255, 255, 72) if settings.custom_pixel_chars else None, 1)
+                ui.glass_rect(screen, b_pill, 5, (56, 43, 26, 226) if settings.custom_pixel_chars else (36, 30, 24, 200), (212, 168, 93, 98) if settings.custom_pixel_chars else None, 1)
                 screen.blit(st_badge, (b_pill.x + 6, b_pill.centery - st_badge.get_height() // 2))
                 sy += 26
 
                 inp_r = pygame.Rect(sx, sy, sw_in, 34)
-                inp_bord = (56, 189, 248, 220) if shape_input_focused else (255, 255, 255, 52)
-                ui.glass_rect(screen, inp_r, 7, (4, 4, 6, 235), inp_bord, 1)
+                inp_bord = (212, 168, 93, 220) if shape_input_focused else (214, 186, 140, 62)
+                ui.glass_rect(screen, inp_r, 7, (13, 11, 9, 238), inp_bord, 1)
                 clickable_rects["inp_custom_shape"] = inp_r.clip(tools_panel_body)
                 if shape_input_text:
                     txt_s = render_mixed_ui_surface(shape_input_text, 13, COL_TEXT)
@@ -3560,7 +3756,7 @@ def run_viewer():
                 if tools_max_scroll > 0:
                     sb_h = max(28, int(tools_panel_body.h * (tools_panel_body.h / max(1, total_tools_h))))
                     sb_y = tools_panel_body.y + int((tools_panel_body.h - sb_h) * (tools_scroll_y / max(1, tools_max_scroll)))
-                    pygame.draw.rect(screen, (98, 136, 198), (right_card.right - 7, sb_y, 3, sb_h), border_radius=2)
+                    pygame.draw.rect(screen, COL_ACCENT, (right_card.right - 7, sb_y, 3, sb_h), border_radius=2)
 
             elif active_tab == "analysis" and analysis_data is not None:
                 h_rect = pygame.Rect(rx, ry, rw, 128)
@@ -3577,9 +3773,9 @@ def run_viewer():
                 ]
                 for k_lbl, v_lbl in rows_info:
                     card_r = pygame.Rect(rx, ry, rw, 30)
-                    ui.glass_rect(screen, card_r, 8, (18, 18, 22, 210), (255, 255, 255, 32), 1)
+                    ui.glass_rect(screen, card_r, 8, (36, 30, 24, 215), (214, 186, 140, 38), 1)
                     screen.blit(ui.text(k_lbl, "small", COL_TEXT_MUTED), (rx + 10, card_r.centery - 7))
-                    vt = ui.text(v_lbl, "mono", (244, 244, 245))
+                    vt = ui.text(v_lbl, "mono", COL_TEXT)
                     screen.blit(vt, (card_r.right - vt.get_width() - 10, card_r.centery - vt.get_height() // 2))
                     ry += 36
 
@@ -3625,7 +3821,7 @@ def run_viewer():
                 max(200, win_w - LEFT_SIDEBAR_W - RIGHT_SIDEBAR_W - 4),
                 max(200, win_h - TOPBAR_H - CONTROL_BAR_H - 16),
             )
-            ui.glass_rect(screen, ws_rect, 12, (0, 0, 0, 240), (255, 255, 255, 32), 1)
+            ui.glass_rect(screen, ws_rect, 12, (0, 0, 0, 242), (214, 186, 140, 38), 1)
             clickable_rects["workspace"] = ws_rect
             if proc_frame is not None:
                 fast_draw = bool(active_slider or panning or zoom_animating or dragging_zoom_slider or held_zoom_dir != 0 or wheel_fast_now or not is_image)
@@ -3640,14 +3836,14 @@ def run_viewer():
             draw_button(screen, ui, r_max, "Maximize", "maximize", "default", r_max.collidepoint(mouse_pos))
             clickable_rects["btn_maximize"] = r_max
 
-            # Floating Black Bottom Workspace Control Dock
+            # Floating Espresso Bottom Workspace Control Dock
             cbar = pygame.Rect(LEFT_SIDEBAR_W + 2, win_h - CONTROL_BAR_H, ws_rect.w, CONTROL_BAR_H - 8)
-            ui.glass_rect(screen, cbar, 12, (10, 10, 13, 228), (255, 255, 255, 34), 1)
+            ui.glass_rect(screen, cbar, 12, (21, 17, 13, 232), (214, 186, 140, 40), 1)
 
             bx = cbar.x + 12
             by = cbar.centery - 15
             r_zout = pygame.Rect(bx, by, 30, 30)
-            z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", (244, 244, 245))
+            z_pct = ui.text(f"{int(round(current_zoom * 100)):,}%", "mono", COL_TEXT)
             pct_slot_w = 78
             z_pill = pygame.Rect(r_zout.right + 4, by, pct_slot_w - 2, 30)
             r_zin = pygame.Rect(z_pill.right + 4, by, 30, 30)
@@ -3658,7 +3854,7 @@ def run_viewer():
             r_100 = pygame.Rect(r_fit.right + 6, by, 54, 30)
 
             draw_button(screen, ui, r_zout, "-", None, "default", r_zout.collidepoint(mouse_pos), enabled=(target_zoom > MIN_ZOOM + 1e-4))
-            ui.glass_rect(screen, z_pill, 7, (22, 22, 28, 225), (255, 255, 255, 42), 1, top_glint=False)
+            ui.glass_rect(screen, z_pill, 7, (28, 23, 18, 230), (214, 186, 140, 54), 1, top_glint=False)
             screen.blit(z_pct, (z_pill.centerx - z_pct.get_width() // 2, z_pill.centery - z_pct.get_height() // 2))
             draw_button(screen, ui, r_zin, "+", None, "default", r_zin.collidepoint(mouse_pos), enabled=(target_zoom < MAX_ZOOM - 1e-3))
 
@@ -3735,9 +3931,9 @@ def run_viewer():
             es = ui.text(error_msg, "body", COL_TEXT)
             er = pygame.Rect((win_w - es.get_width() - 32) // 2, TOPBAR_H + 14, es.get_width() + 32, 34)
             if error_is_err:
-                ui.glass_rect(screen, er, 10, (159, 18, 57, 195), (251, 113, 133, 190), 1)
+                ui.glass_rect(screen, er, 10, (126, 36, 33, 215), (214, 108, 102, 190), 1)
             else:
-                ui.glass_rect(screen, er, 10, (6, 78, 59, 195), (52, 211, 153, 195), 1)
+                ui.glass_rect(screen, er, 10, (45, 82, 60, 215), (114, 173, 138, 195), 1)
             screen.blit(es, (er.x + 16, er.centery - es.get_height() // 2))
 
         if not is_maximized:

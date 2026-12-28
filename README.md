@@ -6,10 +6,12 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
 
 ## 📁 Files in This Repository
 
-- **`index.html`**, **`styles.css`**, **`app.js`** — Fully responsive Web Application (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
+- **`index.html`**, **`styles.css`**, **`app.js`**, **`favicon.svg`** — Fully responsive Web Application (works on Mobile touch screens with pinch-to-zoom & slide-up drawer, Laptops, and GitHub Pages without a backend server).
 - **`Upload Photo or Video.py`** — Standalone Desktop Python application (Upload Interface + 3-Pane Analysis Workspace + OpenCV/NumPy Processing & 160 FPS Vision Engine).
+- **`requirements.txt`** — Pinned Python runtime dependencies for reproducible, auditable desktop installs.
+- **`_headers`**, **`.nojekyll`**, **`SECURITY.md`**, **`.github/workflows/security.yml`** — Static security header template, vulnerability disclosure policy, Dependabot updates, and automated SAST/regression security workflows.
 - **`LICENSE`** — MIT License (Copyright © 2026 Jeetu).
-- **`README.md`** — Setup and usage guide.
+- **`README.md`** — Setup, security, and usage guide.
 
 ---
 
@@ -19,21 +21,30 @@ A cross-platform **Image & Video Analysis Platform** optimized for **mobile brow
   ```bash
   python -m http.server 8000
   ```
-- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom**, precision **`+` / `-` zoom buttons (`1%` per click, continuous smooth zoom on press-and-hold)**, **Borderless Maximize / Restore viewport mode**, and an interactive **Zoom Slider** (`100%` default & minimum, adjustable up to **`5,000x`** zoom-in with continuous high-resolution text/letter clarity at every zoom level before and beyond `6,400%` and progressive emoji texture emergence from `0x` up to `5,000x`) on laptop & phones, **Custom Pixel Shape** (construct Vision art using letters, words, numbers, symbols, or emojis; automatically switches Vision Font Size to `4pt` for text, `5pt` with `-20` Brightness for emojis, and `4pt` when default Vision Pixel Engine is enabled), **true OLED black UI (`#000000`)**, **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
+- Supports **two-finger pinch-to-zoom & touch panning** on mobile, **mouse-wheel cursor zoom**, precision **`+` / `-` zoom buttons (`1%` per click, continuous smooth zoom on press-and-hold)**, **Borderless Maximize / Restore viewport mode**, and an interactive **Zoom Slider** (`100%` default & minimum, adjustable up to **`5,000x`** zoom-in with continuous high-resolution text/letter clarity at every zoom level before and beyond `6,400%` and progressive emoji texture emergence from `0x` up to `5,000x`) on laptop & phones, **Custom Pixel Shape** (construct Vision art using letters, words, numbers, symbols, or emojis; automatically switches Vision Font Size to `4pt` for text, `5pt` with `-20` Brightness for emojis, and `4pt` when default Vision Pixel Engine is enabled), **Dark Vintage Espresso & Antique Brass studio UI** (with true optical `#000000` media viewport for zero color cast), **responsive slide-up control drawer** + **bottom navigation bar** on phones, and **3-pane desktop layout** on laptops.
 
 ---
 
 ## 💻 Run as Python Desktop App
 
-1. Install dependencies (if not already installed):
+1. Install pinned dependencies (if not already installed):
    ```bash
-   pip install opencv-python numpy pillow pygame
+   pip install -r requirements.txt
    ```
 2. Launch the application:
    ```bash
    python "Upload Photo or Video.py"
    ```
    *(Optional: pass a file directly with `python "Upload Photo or Video.py" "path/to/file.mp4"`.)*
+
+---
+
+## 🛡️ Security Architecture & Hardening
+
+- **100% Client-Side Static Web App**: Zero backend database, zero credential storage, zero third-party script CDNs (`script-src 'self'`, `connect-src 'none'`, `object-src 'none'`).
+- **Browser & Framing Protections**: Strict `<meta>` Content Security Policy (`img-src 'self' blob:`, `font-src 'self'`), `no-referrer` policy, runtime anti-clickjacking frame guard, and a `_headers` security header template (`Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Permissions-Policy`, `CSP frame-ancestors 'none'`) for static hosts/reverse proxies supporting custom headers. (For GitHub Pages, keep **Enforce HTTPS** enabled in repository settings.)
+- **Binary Magic-Byte & Resource Validation**: Both the web engine and Python desktop app verify file magic-byte signatures (rejecting renamed `.svg`, `.html`, `.xml`, PE/ELF/PDF/ZIP polyglots), enforce strict image/video resolution and decompression bounds, cap Zalgo combining-mark chains, sanitize filenames/control characters, and perform symlink-safe atomic PNG exports.
+- **Automated Verification**: Run `node --test tests/test_security_web.mjs` and `python -m unittest discover -s tests -p "test_*.py" -v` (also automated in `.github/workflows/security.yml` alongside Dependabot). See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 ---
 

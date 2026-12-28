@@ -1,0 +1,6 @@
+# Pinned runtime dependencies for the Python Desktop App ("Upload Photo or Video.py")
+# Keep pinned and audited via Dependabot / pip-audit.
+opencv-python==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+pygame==2.6.1

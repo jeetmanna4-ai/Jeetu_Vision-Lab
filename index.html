@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'; connect-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'">
   <meta name="referrer" content="no-referrer">
-  <meta name="theme-color" content="#000000">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23000'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%2338bdf8'/%3E%3C/svg%3E">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0c0a">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <title>Jeetu Vision Lab — Image & Video Analysis Platform</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -282,7 +283,7 @@
                 </span>
                 <span id="custom-shape-badge" class="shape-status-pill">Default</span>
               </div>
-              <input id="input-custom-shape" class="shape-input" type="text" maxlength="48" placeholder="Letter, word, symbol or emoji (e.g. A, LOVE, ❤️, ⭐)" aria-label="Custom pixel character or emoji">
+              <input id="input-custom-shape" class="shape-input" type="text" maxlength="48" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Letter, word, symbol or emoji (e.g. A, LOVE, ❤️, ⭐)" aria-label="Custom pixel character or emoji">
               <div class="btn-row-auto">
                 <button id="btn-apply-custom-shape" class="btn btn-primary btn-sm" type="button">
                   <svg class="ic"><use href="#icon-changes"/></svg><span>Process</span>

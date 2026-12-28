@@ -2,6 +2,52 @@
 (() => {
   "use strict";
 
+  try {
+    if (window.opener) window.opener = null;
+  } catch (_) {}
+
+  function enforceAntiClickjacking() {
+    let isFramed = false;
+    try {
+      isFramed = window.self !== window.top;
+    } catch (_) {
+      isFramed = true;
+    }
+    if (!isFramed) return false;
+    try {
+      if (window.top && window.top.location && window.top.location.origin === window.location.origin) {
+        window.top.location.replace(window.location.href);
+      }
+    } catch (_) {}
+
+    const mountBlock = () => {
+      for (const id of ["upload-screen", "workspace-screen", "file-input", "toast-banner", "hidden-video"]) {
+        const node = document.getElementById(id);
+        if (node) node.remove();
+      }
+      if (!document.body || document.getElementById("frame-block-screen")) return;
+      const overlay = document.createElement("div");
+      overlay.id = "frame-block-screen";
+      overlay.className = "frame-block-screen";
+      overlay.setAttribute("role", "alert");
+      const card = document.createElement("div");
+      card.className = "frame-block-card";
+      const heading = document.createElement("h1");
+      heading.textContent = "Embedded Framing Blocked";
+      const msg = document.createElement("p");
+      msg.textContent = "For your security, Jeetu Vision Lab cannot run inside an embedded frame. Please open this application directly in a standalone browser tab.";
+      card.append(heading, msg);
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+    };
+
+    if (document.body) mountBlock();
+    else document.addEventListener("DOMContentLoaded", mountBlock, { once: true });
+    return true;
+  }
+
+  if (enforceAntiClickjacking()) return;
+
   const TARGET_VIDEO_FPS = 160;
   const VISION_CHARS = " .:-=+*#%@";
   const EMOJI_FONT_SIZE = 5;
@@ -16,6 +62,10 @@
   const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
   const MAX_IMAGE_DIM = 16384;
   const MAX_IMAGE_PIXELS = 100000000;
+  const MAX_VIDEO_DIM = 8192;
+  const MAX_VIDEO_PIXELS = 33177600;
+  const MAX_GRAPHEME_CODEPOINTS = 12;
+  const MAX_CUSTOM_TOKENS = 48;
   const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"]);
   const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/jpg", "image/pjpeg", "image/webp", "image/bmp", "image/x-ms-bmp", "image/gif", "image/tiff"]);
   const ALLOWED_VIDEO_EXTS = new Set([".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"]);
@@ -24,6 +74,114 @@
 
   function stripUnsafeControlChars(str) {
     return String(str || "").replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+  }
+
+  function asciiAt(bytes, offset, text) {
+    if (!bytes || offset < 0 || offset + text.length > bytes.length) return false;
+    for (let i = 0; i < text.length; i++) {
+      if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+    }
+    return true;
+  }
+
+  function hasDangerousMagicPrefix(bytes) {
+    if (!bytes || bytes.length < 2) return true;
+    // Executables, scripts, archives, PDFs
+    if (bytes[0] === 0x4d && bytes[1] === 0x5a) return true; // PE / MZ
+    if (bytes.length >= 4 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) return true; // ELF
+    if (bytes.length >= 4 && (
+      (bytes[0] === 0xfe && bytes[1] === 0xed && bytes[2] === 0xfa && (bytes[3] === 0xce || bytes[3] === 0xcf)) ||
+      (bytes[0] === 0xcf && bytes[1] === 0xfa && bytes[2] === 0xed && bytes[3] === 0xfe) ||
+      (bytes[0] === 0xce && bytes[1] === 0xfa && bytes[2] === 0xed && bytes[3] === 0xfe)
+    )) return true; // Mach-O
+    if (bytes[0] === 0x23 && bytes[1] === 0x21) return true; // Shebang #!
+    if (asciiAt(bytes, 0, "%PDF-")) return true;
+    if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return true; // ZIP
+
+    // Active markup / SVG / HTML / XML (skip optional UTF-8 BOM & leading whitespace)
+    let pos = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) pos = 3;
+    while (pos < bytes.length && (bytes[pos] === 0x20 || bytes[pos] === 0x09 || bytes[pos] === 0x0a || bytes[pos] === 0x0d)) {
+      pos += 1;
+    }
+    let head = "";
+    const end = Math.min(bytes.length, pos + 64);
+    for (let i = pos; i < end; i++) {
+      const b = bytes[i];
+      if (b >= 0x20 && b <= 0x7e) head += String.fromCharCode(b).toLowerCase();
+      else break;
+    }
+    if (
+      head.startsWith("<svg") ||
+      head.startsWith("<?xml") ||
+      head.startsWith("<!doctype") ||
+      head.startsWith("<html") ||
+      head.startsWith("<script") ||
+      head.startsWith("<head") ||
+      head.startsWith("<body") ||
+      head.startsWith("<iframe") ||
+      head.startsWith("<object") ||
+      head.startsWith("<embed")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function detectMediaSignature(bytes) {
+    if (!bytes || bytes.length < 4 || hasDangerousMagicPrefix(bytes)) return null;
+
+    // Images
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+        bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+      return "image"; // PNG
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return "image"; // JPEG
+    }
+    if (bytes.length >= 6 && (asciiAt(bytes, 0, "GIF87a") || asciiAt(bytes, 0, "GIF89a"))) {
+      return "image"; // GIF
+    }
+    if (bytes.length >= 12 && asciiAt(bytes, 0, "RIFF") && asciiAt(bytes, 8, "WEBP")) {
+      return "image"; // WEBP
+    }
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+      return "image"; // BMP
+    }
+    if ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+        (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a)) {
+      return "image"; // TIFF
+    }
+
+    // Videos
+    if (bytes.length >= 12 && asciiAt(bytes, 0, "RIFF") && asciiAt(bytes, 8, "AVI ")) {
+      return "video"; // AVI
+    }
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      return "video"; // WebM / MKV (EBML)
+    }
+    if (bytes.length >= 12 && asciiAt(bytes, 4, "ftyp")) {
+      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+      const nonVideoBrands = new Set(["avif", "avis", "heic", "heix", "hevc", "hevx", "mif1", "msf1"]);
+      return nonVideoBrands.has(brand) ? null : "video"; // MP4 / MOV / M4V
+    }
+    if (bytes.length >= 8 && (asciiAt(bytes, 4, "moov") || asciiAt(bytes, 4, "mdat") || asciiAt(bytes, 4, "wide") || asciiAt(bytes, 4, "free"))) {
+      return "video"; // Classic MOV atom layout
+    }
+    return null;
+  }
+
+  const uploadBurstTimestamps = [];
+  function checkUploadRateLimit() {
+    const now = performance.now();
+    while (uploadBurstTimestamps.length > 0 && now - uploadBurstTimestamps[0] > 2500) {
+      uploadBurstTimestamps.shift();
+    }
+    if (uploadBurstTimestamps.length >= 8) {
+      return false;
+    }
+    uploadBurstTimestamps.push(now);
+    return true;
   }
 
   function sanitizeDisplayFilename(raw) {
@@ -182,13 +340,6 @@
     mediaCacheDirty: true,
     cachedFit: null,
     frameEmaMs: 8.0,
-    introAnim: {
-      active: false,
-      startMs: 0,
-      prevStatus: "",
-      dirty: true,
-      fitKey: "",
-    },
   };
 
   // Offscreen canvases for fast proxy processing & Vision engine
@@ -198,14 +349,12 @@
   const outCanvas = document.createElement("canvas");
   const visionCanvas = document.createElement("canvas");
   const mediaCacheCanvas = document.createElement("canvas");
-  const animOrigCanvas = document.createElement("canvas");
   const origCtx = origCanvas.getContext("2d", { willReadFrequently: true });
   const rotCtx = rotCanvas.getContext("2d", { willReadFrequently: true });
   const workCtx = workCanvas.getContext("2d", { willReadFrequently: true });
   const outCtx = outCanvas.getContext("2d", { willReadFrequently: true });
   const visionCtx = visionCanvas.getContext("2d");
   const mediaCacheCtx = mediaCacheCanvas.getContext("2d");
-  const animOrigCtx = animOrigCanvas.getContext("2d");
   const glyphAtlasCache = new Map();
   const sliderDom = new Map();
 
@@ -696,8 +845,12 @@
   }
 
   function handleFile(file) {
-    if (!file) return;
-    if (typeof file.size === "number" && (file.size <= 0 || file.size > MAX_UPLOAD_BYTES)) {
+    if (!file || typeof file.slice !== "function") return;
+    if (!checkUploadRateLimit()) {
+      showToast("Too many rapid file uploads. Please wait a moment and try again.", "error");
+      return;
+    }
+    if (typeof file.size !== "number" || file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
       showToast("File is empty or exceeds the 250 MB safety limit.", "error");
       return;
     }
@@ -720,69 +873,92 @@
 
     cleanupMediaUrls();
     const loadId = activeMediaLoadId;
-    state.filename = cleanName.toUpperCase();
-    state.objectUrl = URL.createObjectURL(file);
-    state.settings = { ...DEFAULTS };
-    if (el.inputCustomShape) el.inputCustomShape.value = "";
-    state.isImage = isImg;
 
-    if (isImg) {
-      const img = new Image();
-      img.onload = () => {
-        if (loadId !== activeMediaLoadId) return;
-        const nw = Number(img.naturalWidth) || 0;
-        const nh = Number(img.naturalHeight) || 0;
-        if (nw <= 0 || nh <= 0 || nw > MAX_IMAGE_DIM || nh > MAX_IMAGE_DIM || (nw * nh) > MAX_IMAGE_PIXELS) {
+    file.slice(0, 4096).arrayBuffer().then(buf => {
+      if (loadId !== activeMediaLoadId) return;
+      const sigKind = detectMediaSignature(new Uint8Array(buf));
+      const expectedKind = isImg ? "image" : "video";
+      if (!sigKind || sigKind !== expectedKind) {
+        showToast("File header signature does not match a valid supported media file.", "error");
+        return;
+      }
+
+      state.filename = cleanName.toUpperCase();
+      state.objectUrl = URL.createObjectURL(file);
+      state.settings = { ...DEFAULTS };
+      if (el.inputCustomShape) el.inputCustomShape.value = "";
+      state.isImage = isImg;
+
+      if (isImg) {
+        const img = new Image();
+        img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        img.onload = () => {
+          if (loadId !== activeMediaLoadId) return;
+          const nw = Number(img.naturalWidth) || 0;
+          const nh = Number(img.naturalHeight) || 0;
+          if (nw <= 0 || nh <= 0 || nw > MAX_IMAGE_DIM || nh > MAX_IMAGE_DIM || (nw * nh) > MAX_IMAGE_PIXELS) {
+            cleanupMediaUrls();
+            showToast("Image dimensions exceed safe memory bounds (max 16384px / 100MP).", "error");
+            return;
+          }
+          state.srcWidth = nw;
+          state.srcHeight = nh;
+          origCanvas.width = state.srcWidth;
+          origCanvas.height = state.srcHeight;
+          origCtx.drawImage(img, 0, 0);
+          refreshRotatedCanvas();
+
+          el.previewImg.src = state.objectUrl;
+          el.previewImg.classList.remove("hidden");
+          el.previewVid.classList.add("hidden");
+          el.previewVid.removeAttribute("src");
+          el.dropzone.classList.add("hidden");
+          el.previewWrap.classList.remove("hidden");
+          updateUploadPreviewTransform();
+          state.statusText = `LOADED IMAGE: ${state.filename}`;
+          if (state.mode === "workspace") enterWorkspace();
+        };
+        img.onerror = () => {
+          if (loadId !== activeMediaLoadId) return;
           cleanupMediaUrls();
-          showToast("Image dimensions exceed safe memory bounds (max 16384px / 100MP).", "error");
-          return;
-        }
-        state.srcWidth = nw;
-        state.srcHeight = nh;
-        origCanvas.width = state.srcWidth;
-        origCanvas.height = state.srcHeight;
-        origCtx.drawImage(img, 0, 0);
-        refreshRotatedCanvas();
-
-        el.previewImg.src = state.objectUrl;
-        el.previewImg.classList.remove("hidden");
-        el.previewVid.classList.add("hidden");
-        el.previewVid.removeAttribute("src");
-        el.dropzone.classList.add("hidden");
-        el.previewWrap.classList.remove("hidden");
-        updateUploadPreviewTransform();
-        state.statusText = `LOADED IMAGE: ${state.filename}`;
-        if (state.mode === "workspace") enterWorkspace();
-      };
-      img.onerror = () => {
-        if (loadId !== activeMediaLoadId) return;
-        cleanupMediaUrls();
-        showToast("Failed to decode the selected image.");
-      };
-      img.src = state.objectUrl;
-    } else {
-      el.previewVid.src = state.objectUrl;
-      el.previewVid.onloadedmetadata = () => {
-        if (loadId !== activeMediaLoadId) return;
-        state.srcWidth = el.previewVid.videoWidth || 640;
-        state.srcHeight = el.previewVid.videoHeight || 360;
-        el.previewVid.classList.remove("hidden");
-        el.previewImg.classList.add("hidden");
-        el.previewImg.removeAttribute("src");
-        el.dropzone.classList.add("hidden");
-        el.previewWrap.classList.remove("hidden");
-        updateUploadPreviewTransform();
-        el.previewVid.playbackRate = DEFAULTS.speed;
-        el.previewVid.play().catch(() => {});
-        state.statusText = `LOADED VIDEO (1x • ${TARGET_VIDEO_FPS} FPS): ${state.filename}`;
-        if (state.mode === "workspace") enterWorkspace();
-      };
-      el.previewVid.onerror = () => {
-        if (loadId !== activeMediaLoadId) return;
-        cleanupMediaUrls();
-        showToast("Unsupported or unreadable video file in this browser.");
-      };
-    }
+          showToast("Failed to decode the selected image.");
+        };
+        img.src = state.objectUrl;
+      } else {
+        el.previewVid.src = state.objectUrl;
+        el.previewVid.onloadedmetadata = () => {
+          if (loadId !== activeMediaLoadId) return;
+          const vw = Number(el.previewVid.videoWidth) || 0;
+          const vh = Number(el.previewVid.videoHeight) || 0;
+          if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0 || vw > MAX_VIDEO_DIM || vh > MAX_VIDEO_DIM || (vw * vh) > MAX_VIDEO_PIXELS) {
+            cleanupMediaUrls();
+            showToast("Video dimensions are invalid or exceed safe memory limits (max 8192px / 8K).", "error");
+            return;
+          }
+          state.srcWidth = vw;
+          state.srcHeight = vh;
+          el.previewVid.classList.remove("hidden");
+          el.previewImg.classList.add("hidden");
+          el.previewImg.removeAttribute("src");
+          el.dropzone.classList.add("hidden");
+          el.previewWrap.classList.remove("hidden");
+          updateUploadPreviewTransform();
+          el.previewVid.playbackRate = DEFAULTS.speed;
+          el.previewVid.play().catch(() => {});
+          state.statusText = `LOADED VIDEO (1x • ${TARGET_VIDEO_FPS} FPS): ${state.filename}`;
+          if (state.mode === "workspace") enterWorkspace();
+        };
+        el.previewVid.onerror = () => {
+          if (loadId !== activeMediaLoadId) return;
+          cleanupMediaUrls();
+          showToast("Unsupported or unreadable video file in this browser.");
+        };
+      }
+    }).catch(() => {
+      if (loadId !== activeMediaLoadId) return;
+      showToast("Unable to read the selected file safely.", "error");
+    });
   }
 
   function cleanupMediaUrls() {
@@ -807,6 +983,7 @@
     procCache.data = null;
     _procScratch = null;
     _sharpScratch = null;
+    _directImgData = null;
     mediaCacheCanvas.width = 0;
     mediaCacheCanvas.height = 0;
     if (state.objectUrl) {
@@ -819,7 +996,6 @@
     cleanupMediaUrls();
     state.isMaximized = false;
     state.mode = "upload";
-    state.introAnim.active = false;
     state.filename = "";
     state.srcWidth = 0;
     state.srcHeight = 0;
@@ -846,11 +1022,6 @@
     state.videoUserPaused = false;
     state.lastVideoTime = -1;
     state.mediaCacheDirty = true;
-    state.introAnim.active = Boolean(state.settings.visionMode);
-    state.introAnim.startMs = performance.now();
-    state.introAnim.dirty = true;
-    state.introAnim.fitKey = "";
-    animGlStaticKey = "";
 
     if (state.isImage) {
       refreshRotatedCanvas();
@@ -1134,8 +1305,27 @@
     return _boostOut;
   }
 
+  function boundGraphemeCombiningMarks(str) {
+    let segs;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      const seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      segs = [...seg.segment(str)].map(s => s.segment);
+    } else {
+      segs = Array.from(str);
+    }
+    const out = [];
+    for (const tok of segs) {
+      const cps = Array.from(tok);
+      out.push(cps.length > MAX_GRAPHEME_CODEPOINTS ? cps.slice(0, MAX_GRAPHEME_CODEPOINTS).join("") : tok);
+      if (out.length >= MAX_CUSTOM_TOKENS) break;
+    }
+    return out.join("");
+  }
+
   function normalizeCustomPhrase(raw) {
-    return stripUnsafeControlChars(raw).trim().replace(/\s+/g, " ").slice(0, 64);
+    const clean = stripUnsafeControlChars(raw).trim().replace(/\s+/g, " ");
+    if (!clean) return "";
+    return boundGraphemeCombiningMarks(clean).slice(0, 64);
   }
 
   function parseCustomGlyphTokens(raw) {
@@ -1148,7 +1338,7 @@
     } else {
       segs = Array.from(clean);
     }
-    return segs.filter(t => t.trim().length > 0).slice(0, 48);
+    return segs.filter(t => t.trim().length > 0).slice(0, MAX_CUSTOM_TOKENS);
   }
 
   function isWordCustomInput(raw) {
@@ -1341,7 +1531,7 @@
       sp.midAlpha = midAlpha;
       sp.midColorRgba = mcctx.getImageData(0, 0, midW, midH).data;
     }
-    if (hiResAtlasCache.size > 48) hiResAtlasCache.clear();
+    if (hiResAtlasCache.size > 24) hiResAtlasCache.clear();
     hiResAtlasCache.set(cacheKey, sp);
     return sp;
   }
@@ -1597,7 +1787,7 @@
     }
 
     const entry = { cw, ch, masks, sprites, isWordStrip: true, slices };
-    if (glyphAtlasCache.size > 80) glyphAtlasCache.clear();
+    if (glyphAtlasCache.size > 32) glyphAtlasCache.clear();
     glyphAtlasCache.set(cacheKey, entry);
     return entry;
   }
@@ -1607,9 +1797,15 @@
     const cacheKey = `hiword:${slices}:${cw}x${ch}:${wordStr}`;
     if (wordStripCache.has(cacheKey)) return wordStripCache.get(cacheKey);
 
-    const texH = 768;
-    const sliceW = Math.max(64, Math.round(texH * (cw / Math.max(1, ch))));
-    const blockW = Math.max(sliceW, slices * sliceW);
+    const safeSlices = Math.max(1, Math.min(36, Math.round(slices || 1)));
+    const baseSliceRatio = cw / Math.max(1, ch);
+    const maxBlockW = 4096;
+    const rawSliceW = Math.max(64, Math.round(768 * baseSliceRatio));
+    const texH = (safeSlices * rawSliceW) > maxBlockW
+      ? Math.max(160, Math.floor(768 * (maxBlockW / Math.max(1, safeSlices * rawSliceW))))
+      : 768;
+    const sliceW = Math.max(32, Math.round(texH * baseSliceRatio));
+    const blockW = Math.min(maxBlockW, Math.max(sliceW, safeSlices * sliceW));
 
     const tmpH = Math.round(texH * 1.6);
     const hiFont = Math.round(texH * 0.90);
@@ -1684,8 +1880,8 @@
     const midAlpha = new Uint8Array(midBlockW * midH);
     for (let p = 0; p < midBlockW * midH; p++) midAlpha[p] = md[p * 4 + 3];
 
-    const res = { slices, sliceW, texH, blockW, hiWordCanvas, hiAlpha, midSliceW, midH, midBlockW, midWordCanvas, midAlpha };
-    if (wordStripCache.size > 32) wordStripCache.clear();
+    const res = { slices: safeSlices, sliceW, texH, blockW, hiWordCanvas, hiAlpha, midSliceW, midH, midBlockW, midWordCanvas, midAlpha };
+    if (wordStripCache.size > 12) wordStripCache.clear();
     wordStripCache.set(cacheKey, res);
     return res;
   }
@@ -1956,7 +2152,7 @@
     }
 
     const entry = { cw, ch, masks, sprites };
-    if (glyphAtlasCache.size > 80) glyphAtlasCache.clear();
+    if (glyphAtlasCache.size > 32) glyphAtlasCache.clear();
     glyphAtlasCache.set(cacheKey, entry);
     return entry;
   }
@@ -2173,572 +2369,6 @@
     }
   }
 
-  // ---------------- ASCII Character Explosion & Reconstruction Engine ----------------
-  const ANIM_STAGE_1_END = 550;   // Stage 1: Original Image/Video (0 - 550ms)
-  const ANIM_STAGE_2_END = 1200;  // Stage 2: ASCII Conversion (550 - 1200ms)
-  const ANIM_STAGE_3_END = 2450;  // Stage 3: Character Explosion (1200 - 2450ms)
-  const ANIM_STAGE_4_END = 3750;  // Stage 4: Character Collection (2450 - 3750ms)
-  const ANIM_STAGE_5_END = 4200;  // Stage 5: Final Reconstruction (3750 - 4200ms)
-
-  function cellHash01(cx, ry, salt) {
-    let h = (cx * 374761393 + ry * 668265263 + salt * 1442695041) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    h = (h ^ (h >>> 16)) >>> 0;
-    return h / 4294967295.0;
-  }
-
-  const animGlCanvas = document.createElement("canvas");
-  let animGl = null;
-  let animGlInitTried = false;
-  let animGlProg = null;
-  let animGlLoc = null;
-  let animGlStaticBuf = null;
-  let animGlDynBuf = null;
-  let animGlAtlasTex = null;
-  let animGlAtlasKey = "";
-  let animGlStaticKey = "";
-  let animGlCellCount = 0;
-  let animGlStaticArr = null;
-  let animGlDynArr = null;
-  let animAtlasCols = 1;
-  let anim2dMasks = null;
-  let anim2dSprites = null;
-  let anim2dCw = 0;
-  let anim2dCh = 0;
-  let anim2dCols = 0;
-  let anim2dRows = 0;
-  let anim2dHomes = null;
-  let anim2dSeeds = null;
-  let anim2dMIdx = null;
-  let anim2dColors = null;
-  let anim2dCharW = 0;
-  let anim2dCharH = 0;
-
-  function initAnimWebGL() {
-    if (animGlInitTried) return Boolean(animGl);
-    animGlInitTried = true;
-    try {
-      animGl = animGlCanvas.getContext("webgl", {
-        alpha: true,
-        premultipliedAlpha: false,
-        antialias: true,
-        depth: false,
-        stencil: false,
-      });
-    } catch (_) {
-      animGl = null;
-    }
-    if (!animGl) return false;
-    const gl = animGl;
-
-    const vsSrc = `
-      attribute vec2 a_corner;
-      attribute vec2 a_home;
-      attribute vec2 a_size;
-      attribute vec4 a_seed;
-      attribute vec2 a_uv;
-      attribute vec4 a_color;
-
-      uniform vec2 u_resolution;
-      uniform vec2 u_center;
-      uniform vec2 u_fitSize;
-      uniform float u_phase;
-      uniform float u_phaseT;
-
-      varying vec2 v_uv;
-      varying vec4 v_color;
-
-      void main() {
-        if (a_color.a <= 0.001) {
-          gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
-          v_uv = vec2(0.0);
-          v_color = vec4(0.0);
-          return;
-        }
-
-        vec2 dir = a_home - u_center;
-        float dist = length(dir);
-        vec2 unitDir = dist > 0.001 ? (dir / dist) : vec2(cos(a_seed.x * 6.2831853), sin(a_seed.x * 6.2831853));
-        float jitterAng = (a_seed.x - 0.5) * 1.15;
-        float ca = cos(jitterAng);
-        float sa = sin(jitterAng);
-        vec2 expDir = vec2(unitDir.x * ca - unitDir.y * sa, unitDir.x * sa + unitDir.y * ca);
-
-        float maxReach = max(u_resolution.x, u_resolution.y) * 0.44;
-        float explodeDist = (0.26 * maxReach + dist * 0.85) * (0.65 + 0.80 * a_seed.y);
-        vec2 rawPeak = a_home + expDir * explodeDist;
-        vec2 margin = max(a_size * 0.6, vec2(6.0));
-        vec2 peakPos = clamp(rawPeak, margin, max(margin, u_resolution - margin));
-
-        float halfDiag = max(1.0, length(u_fitSize) * 0.5);
-        float dNorm = clamp(dist / halfDiag, 0.0, 1.0);
-
-        vec2 pos = a_home;
-        float rot = 0.0;
-        float sc = 1.0;
-        float alpha = a_color.a;
-
-        if (u_phase < 0.5) {
-          // Stage 2: ASCII Conversion reveal
-          float startT = a_seed.w * 0.42;
-          float reveal = clamp((u_phaseT - startT) / 0.58, 0.0, 1.0);
-          reveal = reveal * reveal * (3.0 - 2.0 * reveal);
-          sc = 0.82 + 0.18 * reveal;
-          alpha *= reveal;
-        } else if (u_phase < 1.5) {
-          // Stage 3: Character Explosion outward
-          float localT = clamp((u_phaseT - dNorm * 0.14) / 0.86, 0.0, 1.0);
-          float ease = 1.0 - pow(1.0 - localT, 3.2);
-          pos = mix(a_home, peakPos, ease);
-          rot = (a_seed.z - 0.5) * 2.2 * ease;
-          sc = 1.0 + 0.35 * sin(ease * 2.042);
-        } else if (u_phase < 2.5) {
-          // Stage 4: Character Collection back to original coordinates
-          float localT = clamp((u_phaseT - (1.0 - dNorm) * 0.12) / 0.88, 0.0, 1.0);
-          float ease = localT < 0.5
-            ? 4.0 * localT * localT * localT
-            : 1.0 - pow(-2.0 * localT + 2.0, 3.0) * 0.5;
-          vec2 perp = vec2(-expDir.y, expDir.x);
-          float arc = sin(ease * 3.14159265) * explodeDist * 0.14 * (a_seed.x - 0.5);
-          pos = mix(peakPos, a_home, ease) + perp * arc;
-          rot = (a_seed.z - 0.5) * 2.2 * (1.0 - ease);
-          sc = 1.0 + 0.22 * sin((1.0 - ease) * 1.5707963);
-        }
-
-        float cr = cos(rot);
-        float sr = sin(rot);
-        vec2 localOff = a_corner * (a_size * sc);
-        vec2 rotOff = vec2(localOff.x * cr - localOff.y * sr, localOff.x * sr + localOff.y * cr);
-        vec2 finalPx = pos + rotOff;
-
-        vec2 clip = (finalPx / u_resolution) * 2.0 - 1.0;
-        gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
-        v_uv = a_uv;
-        v_color = vec4(a_color.rgb, alpha);
-      }
-    `;
-
-    const fsSrc = `
-      precision mediump float;
-      uniform sampler2D u_atlas;
-      varying vec2 v_uv;
-      varying vec4 v_color;
-      void main() {
-        vec4 tex = texture2D(u_atlas, v_uv);
-        float a = tex.a * v_color.a;
-        if (a <= 0.004) discard;
-        gl_FragColor = vec4(v_color.rgb * tex.rgb, a);
-      }
-    `;
-
-    function compile(type, src) {
-      const sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        gl.deleteShader(sh);
-        return null;
-      }
-      return sh;
-    }
-
-    const vs = compile(gl.VERTEX_SHADER, vsSrc);
-    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) {
-      animGl = null;
-      return false;
-    }
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      animGl = null;
-      return false;
-    }
-
-    animGlProg = prog;
-    animGlLoc = {
-      a_corner: gl.getAttribLocation(prog, "a_corner"),
-      a_home: gl.getAttribLocation(prog, "a_home"),
-      a_size: gl.getAttribLocation(prog, "a_size"),
-      a_seed: gl.getAttribLocation(prog, "a_seed"),
-      a_uv: gl.getAttribLocation(prog, "a_uv"),
-      a_color: gl.getAttribLocation(prog, "a_color"),
-      u_resolution: gl.getUniformLocation(prog, "u_resolution"),
-      u_center: gl.getUniformLocation(prog, "u_center"),
-      u_fitSize: gl.getUniformLocation(prog, "u_fitSize"),
-      u_phase: gl.getUniformLocation(prog, "u_phase"),
-      u_phaseT: gl.getUniformLocation(prog, "u_phaseT"),
-      u_atlas: gl.getUniformLocation(prog, "u_atlas"),
-    };
-    animGlStaticBuf = gl.createBuffer();
-    animGlDynBuf = gl.createBuffer();
-    animGlAtlasTex = gl.createTexture();
-    return true;
-  }
-
-  function updateAnimAtlasTexture(masks, cw, ch, atlasKey) {
-    if (!animGl || animGlAtlasKey === atlasKey) return;
-    const gl = animGl;
-    const count = Math.max(1, masks.length);
-    animAtlasCols = count;
-    const texW = count * cw;
-    const texH = ch;
-    const rgba = new Uint8Array(texW * texH * 4);
-    for (let i = 0; i < masks.length; i++) {
-      const m = masks[i];
-      const ox = i * cw;
-      for (let y = 0; y < ch; y++) {
-        const mRow = y * cw;
-        const tRow = (y * texW + ox) * 4;
-        for (let x = 0; x < cw; x++) {
-          const p = tRow + x * 4;
-          rgba[p] = 255;
-          rgba[p + 1] = 255;
-          rgba[p + 2] = 255;
-          rgba[p + 3] = m[mRow + x];
-        }
-      }
-    }
-    gl.bindTexture(gl.TEXTURE_2D, animGlAtlasTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texW, texH, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-    animGlAtlasKey = atlasKey;
-  }
-
-  function syncAnimVisionCells(procImageData, fit) {
-    const s = state.settings;
-    const spec = computeVisionGridSpec(
-      fit.w,
-      fit.h,
-      s.visionFontSize,
-      s.visionCols,
-      1.0,
-      s.customPixelChars,
-      null,
-      null
-    );
-    const { cw, ch, cols, rows, tokens, isCustom } = spec;
-    const { masks, sprites } = getGlyphAtlas(
-      visionFontToEffectivePt(s.visionFontSize),
-      tokens,
-      cw,
-      ch,
-      s.customPixelChars
-    );
-
-    ensureCanvasSize(workCanvas, procImageData.width, procImageData.height);
-    workCtx.putImageData(procImageData, 0, 0);
-    ensureCanvasSize(outCanvas, cols, rows);
-    outCtx.imageSmoothingEnabled = true;
-    outCtx.drawImage(workCanvas, 0, 0, procImageData.width, procImageData.height, 0, 0, cols, rows);
-    const gridData = outCtx.getImageData(0, 0, cols, rows).data;
-
-    const outW = cols * cw;
-    const outH = rows * ch;
-    let scaleX = 1.0, scaleY = 1.0, offsetX = fit.x, offsetY = fit.y;
-    if (outW <= fit.w && outH <= fit.h) {
-      offsetX = fit.x + Math.floor((fit.w - outW) / 2);
-      offsetY = fit.y + Math.floor((fit.h - outH) / 2);
-    } else {
-      scaleX = fit.w / Math.max(1, outW);
-      scaleY = fit.h / Math.max(1, outH);
-    }
-    const charW = cw * scaleX;
-    const charH = ch * scaleY;
-
-    const totalCells = cols * rows;
-    const staticKey = `${cols}x${rows}:${offsetX.toFixed(1)},${offsetY.toFixed(1)}:${charW.toFixed(2)}x${charH.toFixed(2)}`;
-    const useGl = initAnimWebGL();
-
-    if (useGl) {
-      const gl = animGl;
-      const atlasKey = `${cw}x${ch}:${masks.length}:${s.customPixelChars || "DEFAULT"}`;
-      updateAnimAtlasTexture(masks, cw, ch, atlasKey);
-
-      const vertCount = totalCells * 6;
-      if (animGlStaticKey !== staticKey || !animGlStaticArr || animGlStaticArr.length !== vertCount * 10) {
-        animGlStaticArr = new Float32Array(vertCount * 10);
-        const corners = [
-          [-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5],
-          [-0.5, 0.5], [0.5, -0.5], [0.5, 0.5],
-        ];
-        let ptr = 0;
-        for (let ry = 0; ry < rows; ry++) {
-          const hy = offsetY + (ry + 0.5) * charH;
-          for (let cx = 0; cx < cols; cx++) {
-            const hx = offsetX + (cx + 0.5) * charW;
-            const s0 = cellHash01(cx, ry, 1);
-            const s1 = cellHash01(cx, ry, 2);
-            const s2 = cellHash01(cx, ry, 3);
-            const s3 = cellHash01(cx, ry, 4);
-            for (let k = 0; k < 6; k++) {
-              animGlStaticArr[ptr++] = corners[k][0];
-              animGlStaticArr[ptr++] = corners[k][1];
-              animGlStaticArr[ptr++] = hx;
-              animGlStaticArr[ptr++] = hy;
-              animGlStaticArr[ptr++] = charW;
-              animGlStaticArr[ptr++] = charH;
-              animGlStaticArr[ptr++] = s0;
-              animGlStaticArr[ptr++] = s1;
-              animGlStaticArr[ptr++] = s2;
-              animGlStaticArr[ptr++] = s3;
-            }
-          }
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER, animGlStaticBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, animGlStaticArr, gl.STATIC_DRAW);
-        animGlStaticKey = staticKey;
-        animGlCellCount = totalCells;
-      }
-
-      if (!animGlDynArr || animGlDynArr.length !== vertCount * 6) {
-        animGlDynArr = new Float32Array(vertCount * 6);
-      }
-
-      const maxIdx = VISION_CHARS.length - 1;
-      const tokenLen = Math.max(1, masks.length);
-      const satBoost = s.saturationBoost;
-      const multLut = getMultLut(s.brightnessBoost, s.colorGamma);
-      const invAtlasCols = 1.0 / Math.max(1, animAtlasCols);
-      const uPad = 0.15 / Math.max(1, animAtlasCols * cw);
-      const vPad = 0.15 / Math.max(1, ch);
-
-      let dPtr = 0;
-      for (let ry = 0; ry < rows; ry++) {
-        for (let cx = 0; cx < cols; cx++) {
-          const si = (ry * cols + cx) * 4;
-          const r0 = gridData[si];
-          const g0 = gridData[si + 1];
-          const b0 = gridData[si + 2];
-          let cr = 0, cg = 0, cb = 0, gray = 0;
-          const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
-          if (maxB > 0) {
-            const mult = multLut[maxB];
-            const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
-            const l = maxB / 255.0;
-            cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
-            cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
-            cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
-            gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
-          }
-
-          let mIdx;
-          if (isCustom) {
-            mIdx = gray <= 6 ? 255 : (cx % tokenLen);
-          } else {
-            const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
-            mIdx = dIdx === 0 ? 255 : dIdx;
-          }
-
-          if (mIdx === 255) {
-            for (let k = 0; k < 6; k++) {
-              animGlDynArr[dPtr++] = 0;
-              animGlDynArr[dPtr++] = 0;
-              animGlDynArr[dPtr++] = 0;
-              animGlDynArr[dPtr++] = 0;
-              animGlDynArr[dPtr++] = 0;
-              animGlDynArr[dPtr++] = 0;
-            }
-          } else {
-            const u0 = mIdx * invAtlasCols + uPad;
-            const u1 = (mIdx + 1) * invAtlasCols - uPad;
-            const v0 = vPad;
-            const v1 = 1.0 - vPad;
-            const rf = cr / 255.0, gf = cg / 255.0, bf = cb / 255.0;
-            const uvs = [
-              [u0, v0], [u1, v0], [u0, v1],
-              [u0, v1], [u1, v0], [u1, v1],
-            ];
-            for (let k = 0; k < 6; k++) {
-              animGlDynArr[dPtr++] = uvs[k][0];
-              animGlDynArr[dPtr++] = uvs[k][1];
-              animGlDynArr[dPtr++] = rf;
-              animGlDynArr[dPtr++] = gf;
-              animGlDynArr[dPtr++] = bf;
-              animGlDynArr[dPtr++] = 1.0;
-            }
-          }
-        }
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, animGlDynBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, animGlDynArr, gl.DYNAMIC_DRAW);
-    } else {
-      // 2D Canvas Fallback Data
-      anim2dMasks = masks;
-      anim2dSprites = sprites;
-      anim2dCw = cw;
-      anim2dCh = ch;
-      anim2dCols = cols;
-      anim2dRows = rows;
-      anim2dCharW = charW;
-      anim2dCharH = charH;
-      if (!anim2dHomes || anim2dHomes.length !== totalCells * 2) {
-        anim2dHomes = new Float32Array(totalCells * 2);
-        anim2dSeeds = new Float32Array(totalCells * 4);
-        anim2dMIdx = new Uint8Array(totalCells);
-        anim2dColors = new Uint8Array(totalCells * 3);
-      }
-      const maxIdx = VISION_CHARS.length - 1;
-      const tokenLen = Math.max(1, masks.length);
-      const satBoost = s.saturationBoost;
-      const multLut = getMultLut(s.brightnessBoost, s.colorGamma);
-      for (let ry = 0; ry < rows; ry++) {
-        const hy = offsetY + (ry + 0.5) * charH;
-        for (let cx = 0; cx < cols; cx++) {
-          const idx = ry * cols + cx;
-          anim2dHomes[idx * 2] = offsetX + (cx + 0.5) * charW;
-          anim2dHomes[idx * 2 + 1] = hy;
-          anim2dSeeds[idx * 4] = cellHash01(cx, ry, 1);
-          anim2dSeeds[idx * 4 + 1] = cellHash01(cx, ry, 2);
-          anim2dSeeds[idx * 4 + 2] = cellHash01(cx, ry, 3);
-          anim2dSeeds[idx * 4 + 3] = cellHash01(cx, ry, 4);
-
-          const si = idx * 4;
-          const r0 = gridData[si], g0 = gridData[si + 1], b0 = gridData[si + 2];
-          let cr = 0, cg = 0, cb = 0, gray = 0;
-          const maxB = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
-          if (maxB > 0) {
-            const mult = multLut[maxB];
-            const rf = r0 / 255.0, gf = g0 / 255.0, bf = b0 / 255.0;
-            const l = maxB / 255.0;
-            cr = Math.max(0, Math.min(255, Math.round(((rf - l) * satBoost + l) * mult * 255.0)));
-            cg = Math.max(0, Math.min(255, Math.round(((gf - l) * satBoost + l) * mult * 255.0)));
-            cb = Math.max(0, Math.min(255, Math.round(((bf - l) * satBoost + l) * mult * 255.0)));
-            gray = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
-          }
-          anim2dColors[idx * 3] = cr;
-          anim2dColors[idx * 3 + 1] = cg;
-          anim2dColors[idx * 3 + 2] = cb;
-          if (isCustom) {
-            anim2dMIdx[idx] = gray <= 6 ? 255 : (cx % tokenLen);
-          } else {
-            const dIdx = Math.min(maxIdx, Math.max(0, Math.round((gray / 255) * maxIdx)));
-            anim2dMIdx[idx] = dIdx === 0 ? 255 : dIdx;
-          }
-        }
-      }
-    }
-    state.introAnim.dirty = false;
-    state.introAnim.fitKey = `${fit.x},${fit.y},${fit.w},${fit.h}`;
-  }
-
-  function renderAnimCharacters(vctx, cw, ch, fit, phase, phaseT) {
-    if (animGl && animGlProg && animGlCellCount > 0) {
-      const gl = animGl;
-      ensureCanvasSize(animGlCanvas, cw, ch);
-      gl.viewport(0, 0, cw, ch);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-      gl.useProgram(animGlProg);
-      gl.uniform2f(animGlLoc.u_resolution, cw, ch);
-      gl.uniform2f(animGlLoc.u_center, fit.x + fit.w * 0.5, fit.y + fit.h * 0.5);
-      gl.uniform2f(animGlLoc.u_fitSize, fit.w, fit.h);
-      gl.uniform1f(animGlLoc.u_phase, phase);
-      gl.uniform1f(animGlLoc.u_phaseT, phaseT);
-
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, animGlAtlasTex);
-      gl.uniform1i(animGlLoc.u_atlas, 0);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, animGlStaticBuf);
-      const sStride = 10 * 4;
-      gl.enableVertexAttribArray(animGlLoc.a_corner);
-      gl.vertexAttribPointer(animGlLoc.a_corner, 2, gl.FLOAT, false, sStride, 0);
-      gl.enableVertexAttribArray(animGlLoc.a_home);
-      gl.vertexAttribPointer(animGlLoc.a_home, 2, gl.FLOAT, false, sStride, 8);
-      gl.enableVertexAttribArray(animGlLoc.a_size);
-      gl.vertexAttribPointer(animGlLoc.a_size, 2, gl.FLOAT, false, sStride, 16);
-      gl.enableVertexAttribArray(animGlLoc.a_seed);
-      gl.vertexAttribPointer(animGlLoc.a_seed, 4, gl.FLOAT, false, sStride, 24);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, animGlDynBuf);
-      const dStride = 6 * 4;
-      gl.enableVertexAttribArray(animGlLoc.a_uv);
-      gl.vertexAttribPointer(animGlLoc.a_uv, 2, gl.FLOAT, false, dStride, 0);
-      gl.enableVertexAttribArray(animGlLoc.a_color);
-      gl.vertexAttribPointer(animGlLoc.a_color, 4, gl.FLOAT, false, dStride, 8);
-
-      gl.drawArrays(gl.TRIANGLES, 0, animGlCellCount * 6);
-      vctx.drawImage(animGlCanvas, 0, 0);
-      return;
-    }
-
-    // 2D Canvas Fallback if WebGL unavailable
-    if (!anim2dMIdx || !anim2dHomes) return;
-    const total = anim2dCols * anim2dRows;
-    const centerX = fit.x + fit.w * 0.5;
-    const centerY = fit.y + fit.h * 0.5;
-    const halfDiag = Math.max(1.0, Math.hypot(fit.w, fit.h) * 0.5);
-    const maxReach = Math.max(cw, ch) * 0.44;
-    const chars = state.settings.customPixelChars ? parseCustomGlyphTokens(state.settings.customPixelChars) : VISION_CHARS;
-    vctx.save();
-    vctx.textAlign = "center";
-    vctx.textBaseline = "middle";
-    vctx.font = `bold ${Math.max(4, Math.round(anim2dCharH * 0.85))}px Consolas, "Courier New", monospace`;
-    for (let i = 0; i < total; i++) {
-      const mIdx = anim2dMIdx[i];
-      if (mIdx === 255) continue;
-      const hx = anim2dHomes[i * 2];
-      const hy = anim2dHomes[i * 2 + 1];
-      const s0 = anim2dSeeds[i * 4];
-      const s1 = anim2dSeeds[i * 4 + 1];
-      const s2 = anim2dSeeds[i * 4 + 2];
-      const s3 = anim2dSeeds[i * 4 + 3];
-      const dx = hx - centerX, dy = hy - centerY;
-      const dist = Math.hypot(dx, dy);
-      const ux = dist > 0.001 ? dx / dist : Math.cos(s0 * Math.PI * 2);
-      const uy = dist > 0.001 ? dy / dist : Math.sin(s0 * Math.PI * 2);
-      const jAng = (s0 - 0.5) * 1.15;
-      const ca = Math.cos(jAng), sa = Math.sin(jAng);
-      const ex = ux * ca - uy * sa, ey = ux * sa + uy * ca;
-      const expDist = (0.26 * maxReach + dist * 0.85) * (0.65 + 0.80 * s1);
-      const px = Math.max(8, Math.min(cw - 8, hx + ex * expDist));
-      const py = Math.max(8, Math.min(ch - 8, hy + ey * expDist));
-      const dNorm = Math.min(1, dist / halfDiag);
-
-      let x = hx, y = hy, rot = 0, sc = 1, alpha = 1;
-      if (phase === 0) {
-        const rev = Math.max(0, Math.min(1, (phaseT - s3 * 0.42) / 0.58));
-        alpha = rev * rev * (3 - 2 * rev);
-        sc = 0.82 + 0.18 * alpha;
-      } else if (phase === 1) {
-        const lt = Math.max(0, Math.min(1, (phaseT - dNorm * 0.14) / 0.86));
-        const ease = 1 - Math.pow(1 - lt, 3.2);
-        x = hx + (px - hx) * ease;
-        y = hy + (py - hy) * ease;
-        rot = (s2 - 0.5) * 2.2 * ease;
-        sc = 1 + 0.35 * Math.sin(ease * 2.042);
-      } else if (phase === 2) {
-        const lt = Math.max(0, Math.min(1, (phaseT - (1 - dNorm) * 0.12) / 0.88));
-        const ease = lt < 0.5 ? 4 * lt * lt * lt : 1 - Math.pow(-2 * lt + 2, 3) * 0.5;
-        const arc = Math.sin(ease * Math.PI) * expDist * 0.14 * (s0 - 0.5);
-        x = px + (hx - px) * ease - ey * arc;
-        y = py + (hy - py) * ease + ex * arc;
-        rot = (s2 - 0.5) * 2.2 * (1 - ease);
-        sc = 1 + 0.22 * Math.sin((1 - ease) * Math.PI * 0.5);
-      }
-      if (alpha <= 0.01) continue;
-      vctx.save();
-      vctx.globalAlpha = alpha;
-      vctx.translate(x, y);
-      if (rot !== 0) vctx.rotate(rot);
-      if (sc !== 1) vctx.scale(sc, sc);
-      vctx.fillStyle = `rgb(${anim2dColors[i * 3]},${anim2dColors[i * 3 + 1]},${anim2dColors[i * 3 + 2]})`;
-      vctx.fillText(chars[mIdx] || "*", 0, 0);
-      vctx.restore();
-    }
-    vctx.restore();
-  }
-
   function updateAnalysis(procImageData) {
     const { data, width, height } = procImageData;
     const n = Math.max(1, width * height);
@@ -2792,7 +2422,7 @@
     const hw = el.histCanvas.width;
     const hh = el.histCanvas.height;
     hctx.clearRect(0, 0, hw, hh);
-    hctx.fillStyle = "#000000";
+    hctx.fillStyle = "#090706";
     hctx.fillRect(0, 0, hw, hh);
     let maxVal = 1;
     for (let i = 0; i < 64; i++) {
@@ -2802,10 +2432,10 @@
     const gw = hw - pad * 2;
     const gh = hh - pad * 2;
     for (const [arr, col, lw] of [
-      [rHist, "#ef4444", 1.2],
-      [gHist, "#22c55e", 1.2],
-      [bHist, "#3b82f6", 1.2],
-      [lHist, "#e2e8f0", 1.8],
+      [rHist, "#d96b5a", 1.2],
+      [gHist, "#68a87e", 1.2],
+      [bHist, "#6c9bd2", 1.2],
+      [lHist, "#efe4cf", 1.8],
     ]) {
       hctx.beginPath();
       hctx.strokeStyle = col;
@@ -3252,8 +2882,9 @@
     mctx.putImageData(_deepImgData, 0, 0);
   }
 
+  let _directImgData = null;
+
   function renderDirectExtremePixels(fit, fw, fh, dstCanvas = mediaCacheCanvas) {
-    const s = state.settings;
     const vw = fw / Math.max(1.0, state.zoom);
     const vh = fh / Math.max(1.0, state.zoom);
     const sx0 = Math.max(0, state.panX);
@@ -3271,10 +2902,12 @@
     const rawPatch = rotCanvas.getContext("2d", { willReadFrequently: true }).getImageData(ix0, iy0, sw, sh);
     const procPatch = processPixels(rawPatch).data;
 
-    dstCanvas.width = fit.w;
-    dstCanvas.height = fit.h;
+    ensureCanvasSize(dstCanvas, fit.w, fit.h);
     const mctx = dstCanvas.getContext("2d");
-    const outImg = mctx.createImageData(fit.w, fit.h);
+    if (!_directImgData || _directImgData.width !== fit.w || _directImgData.height !== fit.h) {
+      _directImgData = mctx.createImageData(fit.w, fit.h);
+    }
+    const outImg = _directImgData;
     const dst = outImg.data;
     const outW = fit.w;
     const outH = fit.h;
@@ -3371,11 +3004,6 @@
     mediaCacheCtx.clearRect(0, 0, fit.w, fit.h);
 
     if (state.settings.visionMode) {
-      if (state.introAnim.active) {
-        ensureCanvasSize(animOrigCanvas, procW, procH);
-        animOrigCtx.putImageData(procData, 0, 0);
-        syncAnimVisionCells(procData, fit);
-      }
       const visObj = renderVisionSurface(procData, fit.w, fit.h);
       blitVisionCanvasToMediaCache(fit, visObj);
     } else {
@@ -3495,56 +3123,7 @@
     const vctx = el.viewerCanvas.getContext("2d");
     vctx.clearRect(0, 0, cw, ch);
 
-    if (state.introAnim.active && (state.zoom > 1.05 || !state.settings.visionMode)) {
-      state.introAnim.active = false;
-    }
-
-    if (state.introAnim.active && state.settings.visionMode) {
-      const elapsed = Math.max(0, performance.now() - state.introAnim.startMs);
-      if (elapsed >= ANIM_STAGE_5_END) {
-        state.introAnim.active = false;
-        if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-          vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-        }
-      } else {
-        if (state.introAnim.dirty || state.introAnim.fitKey !== `${fit.x},${fit.y},${fit.w},${fit.h}`) {
-          rebuildMediaCache(fit, cw, ch, fw, fh);
-        }
-        if (elapsed < ANIM_STAGE_1_END) {
-          if (animOrigCanvas.width > 0 && animOrigCanvas.height > 0) {
-            vctx.imageSmoothingEnabled = true;
-            vctx.drawImage(animOrigCanvas, 0, 0, animOrigCanvas.width, animOrigCanvas.height, fit.x, fit.y, fit.w, fit.h);
-          }
-        } else if (elapsed < ANIM_STAGE_2_END) {
-          const t2 = (elapsed - ANIM_STAGE_1_END) / (ANIM_STAGE_2_END - ANIM_STAGE_1_END);
-          const origAlpha = Math.max(0, 1.0 - t2 * 1.15);
-          if (origAlpha > 0.005 && animOrigCanvas.width > 0 && animOrigCanvas.height > 0) {
-            vctx.save();
-            vctx.globalAlpha = origAlpha;
-            vctx.imageSmoothingEnabled = true;
-            vctx.drawImage(animOrigCanvas, 0, 0, animOrigCanvas.width, animOrigCanvas.height, fit.x, fit.y, fit.w, fit.h);
-            vctx.restore();
-          }
-          renderAnimCharacters(vctx, cw, ch, fit, 0, t2);
-        } else if (elapsed < ANIM_STAGE_3_END) {
-          const t3 = (elapsed - ANIM_STAGE_2_END) / (ANIM_STAGE_3_END - ANIM_STAGE_2_END);
-          renderAnimCharacters(vctx, cw, ch, fit, 1, t3);
-        } else if (elapsed < ANIM_STAGE_4_END) {
-          const t4 = (elapsed - ANIM_STAGE_3_END) / (ANIM_STAGE_4_END - ANIM_STAGE_3_END);
-          renderAnimCharacters(vctx, cw, ch, fit, 2, t4);
-        } else {
-          const t5 = (elapsed - ANIM_STAGE_4_END) / (ANIM_STAGE_5_END - ANIM_STAGE_4_END);
-          renderAnimCharacters(vctx, cw, ch, fit, 3, t5);
-          if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
-            vctx.save();
-            vctx.globalAlpha = Math.min(1, Math.max(0, t5));
-            vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
-            vctx.restore();
-          }
-        }
-        renderQueued = true;
-      }
-    } else if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
+    if (mediaCacheCanvas.width > 0 && mediaCacheCanvas.height > 0) {
       vctx.drawImage(mediaCacheCanvas, 0, 0, mediaCacheCanvas.width, mediaCacheCanvas.height, fit.x, fit.y, fit.w, fit.h);
     }
 
@@ -3552,7 +3131,7 @@
     const dt = performance.now() - tStart;
     state.frameEmaMs = state.frameEmaMs * 0.9 + dt * 0.1;
     const settledNeedStillPass = wasZoomAnimating && !zoomAnimating;
-    return Boolean(state.introAnim.active || videoPlaying || zoomAnimating || settledNeedStillPass || renderQueued || state.lastHighResForce);
+    return Boolean(videoPlaying || zoomAnimating || settledNeedStillPass || renderQueued || state.lastHighResForce);
   }
 
   function renderTick() {
@@ -3694,9 +3273,13 @@
   document.addEventListener("drop", e => {
     e.preventDefault();
     el.dropzone.classList.remove("drag-over");
-    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
-      handleFile(e.dataTransfer.files[0]);
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) return;
+    if (files.length > 1) {
+      showToast("Please drop one image or video file at a time.", "error");
+      return;
     }
+    handleFile(files[0]);
   });
 
   document.querySelectorAll(".nav-btn[data-tab]").forEach(btn => {
@@ -3947,6 +3530,7 @@
     const url = URL.createObjectURL(blob);
     a.href = url;
     a.download = filename;
+    a.rel = "noopener noreferrer";
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -4104,6 +3688,13 @@
   if (el.playPauseBtn) {
     el.playPauseBtn.addEventListener("click", toggleVideoPlayPause);
   }
+  el.hiddenVideo.addEventListener("error", () => {
+    if (state.mode === "workspace" && !state.isImage) {
+      cleanupMediaUrls();
+      unloadMedia();
+      showToast("Video playback failed due to corrupted or unsupported stream data.", "error");
+    }
+  });
   for (const evName of ["loadeddata", "seeked", "play", "playing", "pause", "ended"]) {
     el.hiddenVideo.addEventListener(evName, () => {
       if (evName === "play" || evName === "playing") {
